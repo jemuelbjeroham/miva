@@ -202,6 +202,18 @@ async def test_idle_meeting_never_connects_live(bus, clock, tmp_path):
     h.close()
 
 
+async def test_hallucinated_wake_word_in_partial_only_never_wakes(bus, clock, tmp_path):
+    """Live log 2026-11-28: interim "MIVA Hey, you are in listening mode." -> final without "MIVA"."""
+    h = Harness(bus, clock, tmp_path)
+    h.audio(1.0)
+    h.say("MIVA Hey, you are listening", final=False)
+    h.say("MIVA Hey, you are in listening mode.", final=False)
+    h.say("Hey, you are in listening mode.")
+    await h.settle()
+    assert h.ctl.wakes == 0 and h.responder.sessions == [] and h.state.state == ConvState.LISTENING
+    h.close()
+
+
 async def test_wake_connects_once_with_context_keyframes_and_buffered_audio(bus, clock, tmp_path):
     h = Harness(bus, clock, tmp_path)
     for i in range(4):
@@ -209,9 +221,10 @@ async def test_wake_connects_once_with_context_keyframes_and_buffered_audio(bus,
     h.say("side B is eighteen minutes short")
     wake_ts = clock.now()
     h.audio(1.0, t0=wake_ts)
-    h.say("MIVA, what's on screen", final=False)  # partial: early wake
+    h.say("MIVA, what's on screen", final=False)  # partial: never wakes on its own
     await h.settle()
-    h.say("MIVA, what's on screen right now?")  # final of the same utterance must not wake twice
+    assert h.ctl.wakes == 0
+    h.say("MIVA, what's on screen right now?")  # the final confirms the wake word
     await h.settle()
     assert len(h.responder.sessions) == 1 and h.ctl.wakes == 1
     s = h.responder.sessions[0]
@@ -226,7 +239,7 @@ async def test_wake_connects_once_with_context_keyframes_and_buffered_audio(bus,
 async def test_engaged_window_expiry_closes_live(bus, clock, tmp_path):
     h = Harness(bus, clock, tmp_path)
     h.audio(0.5)
-    h.say("MIVA, status", final=False)
+    h.say("MIVA, status")
     await h.settle()
     timer = asyncio.create_task(h.ctl.run_timer(every_s=0.5))
     for _ in range(30):
@@ -247,7 +260,7 @@ async def test_stop_flushes_and_closes(bus, clock, tmp_path):
 
     h.ctl.on_stop = on_stop
     h.audio(0.5)
-    h.say("MIVA, copy side A to B", final=False)
+    h.say("MIVA, copy side A to B")
     await h.settle()
     h.say("wait, stop")
     await h.settle()
@@ -259,7 +272,7 @@ async def test_stop_flushes_and_closes(bus, clock, tmp_path):
 async def test_human_voice_while_miva_talks_flushes_playback(bus, clock, tmp_path):
     h = Harness(bus, clock, tmp_path, reply=[b"\x01\x00" * 800] * 20, finish_turn=False)
     h.audio(0.5)
-    h.say("MIVA, explain the incident", final=False)
+    h.say("MIVA, explain the incident")
     await h.settle()
     assert h.ctl._speaking
     flushes = h.out.flushes
@@ -272,7 +285,7 @@ async def test_human_voice_while_miva_talks_flushes_playback(bus, clock, tmp_pat
 async def test_live_interrupted_event_flushes(bus, clock, tmp_path):
     h = Harness(bus, clock, tmp_path, reply=[])
     h.audio(0.5)
-    h.say("MIVA, hi", final=False)
+    h.say("MIVA, hi")
     await h.settle()
     await h.responder.sessions[0].interrupt()
     await h.settle()
@@ -287,7 +300,7 @@ async def test_failed_live_connect_returns_to_listening(bus, clock, tmp_path):
         raise ConnectionError("no live")
 
     h.responder.connect = boom
-    h.say("MIVA, hello", final=False)
+    h.say("MIVA, hello")
     await h.settle()
     assert h.state.state == ConvState.LISTENING and h.ctl.session is None
     h.close()

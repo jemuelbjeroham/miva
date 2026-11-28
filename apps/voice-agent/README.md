@@ -45,7 +45,7 @@ backoff). pHash / JPEG work runs in a thread pool.
 | Rule | Where |
 |---|---|
 | No Gemini Live connection while idle; connect on "MIVA…", close after the engaged window | `conversation/controller.py`, `state.py` |
-| Wake word must start the utterance (hey/ok prefixes allowed) | `conversation/wake.py` |
+| Wake word must start the utterance (hey/ok prefixes allowed), checked on the final transcript only | `conversation/wake.py`, `conversation/controller.py` |
 | One other person in the call and no highlight: speech is attributed to them at LOW trust | `diarization/attributor.py` |
 | On wake: context sources run concurrently with a 250 ms budget; slow ones are skipped | `conversation/context.py` |
 | Latest **3** keyframes (redacted) + recent transcript go with the question | `KeyframeSource`, `TranscriptSource` |

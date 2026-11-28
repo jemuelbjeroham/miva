@@ -1,6 +1,8 @@
 """Conversation controller: the only component allowed to open Gemini Live.
 
-LISTENING: watch partial + final transcripts for the wake word. Zero Live calls.
+LISTENING: watch FINAL transcripts for the wake word. Zero Live calls. Partials are never trusted to wake:
+           the streaming transcriber (biased by its "MIVA" vocabulary) hallucinates "MIVA" at the start of
+           interims and drops it from the final (seen live 2026-11-28). The final costs ~1 s but never lies.
 On wake  : in PARALLEL -> (a) assemble context, (b) connect Live. Then send context (+ latest keyframes),
            then the buffered audio from just before the wake word, then live meeting audio.
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
@@ -59,7 +61,6 @@ class ConversationController:
         self.out, self.clock, self.output_rate, self.pre_wake_s = audio_out, clock, output_rate, pre_wake_s
         self.on_stop = on_stop
         self.session: ResponderSession | None = None
-        self._woken_segments: set[str] = set()
         self._speaking = False
         self._pump: asyncio.Task | None = None
         self.wakes = 0
@@ -77,10 +78,6 @@ class ConversationController:
             if self._speaking and p.text:
                 await self.out.flush()  # any human voice while MIVA talks -> MIVA stops
                 self._speaking = False
-            if self.state.state == ConvState.LISTENING and p.segment_id not in self._woken_segments:
-                if (m := self.wake.match(p.text)) is not None:
-                    self._woken_segments.add(p.segment_id)
-                    await self._on_wake(WakeTrigger(p.ts, "unknown (pending attribution)", m.query))
 
     async def run_utterances(self) -> None:
         async for ev in self.utterances:
