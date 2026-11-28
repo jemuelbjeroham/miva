@@ -81,6 +81,21 @@ async def test_transcriber_closes_after_idle(bus, clock, directory, tmp_path):
     task.cancel()
 
 
+async def test_dropped_transcriber_stream_reopens_on_next_speech(bus, clock, directory, tmp_path):
+    tr = FakeTranscriber(["first line", "second line"])
+    p, _ = _pipeline(bus, clock, directory, tr, tmp_path)
+    utts = bus.subscribe(UTTERANCE)
+    task = asyncio.create_task(p.run())
+    _feed(bus, tone(200, 1.0) + silence(1.0), clock.now())
+    assert (await utts.get(2)).utterance.text == "first line"
+    await tr.streams[0].drop()
+    await asyncio.sleep(0.05)
+    _feed(bus, tone(200, 1.0) + silence(1.0), clock.now() + timedelta(seconds=3))
+    assert (await utts.get(2)).utterance.text == "second line", "MIVA keeps transcribing after a drop"
+    assert tr.opens == 2
+    task.cancel()
+
+
 async def test_gemini_stream_emits_one_final_with_full_text():
     """Replays the server messages observed from gemini-3.5-transcribe-live (2026-11-28)."""
     from google.genai import types

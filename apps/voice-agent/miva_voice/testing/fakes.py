@@ -34,6 +34,7 @@ class FakeTranscriberStream:
         self.bytes_sent = 0
         self.segments = 0
         self.closed = False
+        self.dropped = False
         self._text = ""
 
     async def begin_segment(self) -> None:
@@ -44,7 +45,14 @@ class FakeTranscriberStream:
             await self.q.put(TranscriptResult(" ".join(words[: max(1, len(words) // 2)]), False))
 
     async def send(self, pcm: bytes) -> None:
+        if self.dropped:
+            raise ConnectionError("1008 The operation was aborted.")
         self.bytes_sent += len(pcm)
+
+    async def drop(self) -> None:
+        """Simulate the server closing the stream (as Gemini Live did with 1008 on 2026-11-28)."""
+        self.dropped = True
+        await self.q.put(None)
 
     async def end_segment(self) -> None:
         await self.q.put(TranscriptResult(self._text, True))

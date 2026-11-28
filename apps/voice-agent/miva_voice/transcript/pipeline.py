@@ -72,6 +72,16 @@ class TranscriptionPipeline:
             await self._close_stream()
 
     async def _on_vad(self, ev) -> None:
+        try:
+            await self._handle_vad(ev)
+        except Exception:
+            # The socket died before the reader noticed (e.g. Gemini closed it with 1008). Drop it; the next
+            # speech segment opens a fresh stream instead of MIVA going deaf for the rest of the call.
+            log.exception("transcriber send failed; reopening on next speech")
+            await self._close_stream()
+            self._salvage()
+
+    async def _handle_vad(self, ev) -> None:
         if isinstance(ev, SegmentStarted):
             stream = await self._ensure_stream()
             self._segments.append(ev.segment)
@@ -109,6 +119,19 @@ class TranscriptionPipeline:
                 self._finish(seg, self._text.pop(seg.segment_id, "").strip())
                 if not self._segments:
                     self._drained.set()
+        if stream is self._stream:  # results ended without us closing it: the server dropped the stream
+            log.warning("transcriber stream ended unexpectedly; reopening on next speech")
+            self._stream, self._reader = None, None
+            self._salvage()
+            with contextlib.suppress(Exception):
+                await stream.close()
+
+    def _salvage(self) -> None:
+        """Keep what was heard of segments whose final will never arrive (their partial text, if any)."""
+        while self._segments:
+            seg = self._segments.popleft()
+            self._finish(seg, self._text.pop(seg.segment_id, "").strip())
+        self._drained.set()
 
     def _finish(self, seg: SpeechSegment, text: str) -> None:
         if not text:
