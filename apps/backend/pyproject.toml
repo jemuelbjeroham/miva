@@ -1,0 +1,35 @@
+[project]
+name = "miva-backend"
+version = "0.1.0"
+description = "MIVA backend: FastAPI app that connects the voice agent, UI, MCP server and simulator. Hosts the orchestrator and reasoning agents."
+requires-python = ">=3.12"
+dependencies = [
+  "miva-contracts",
+  "miva-config",
+  "fastapi>=0.111",
+  "uvicorn[standard]>=0.30",
+  "websockets>=12",
+  "httpx>=0.27",
+  "pyyaml>=6",
+  "google-genai",
+  "langgraph>=0.2",
+  "langchain-core>=0.3",
+  "langchain-google-genai>=2",
+  "miva-observability",
+  "google-cloud-firestore>=2.16",
+  "google-apps-meet",
+  "mcp",
+  "tenacity>=8",
+]
+
+[tool.uv.sources]
+miva-contracts = { workspace = true }
+miva-config = { workspace = true }
+miva-observability = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["miva_backend"]

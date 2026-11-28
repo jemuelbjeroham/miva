@@ -1,0 +1,132 @@
+import asyncio
+from datetime import timedelta
+
+from miva_contracts import SpeakerTrust
+from miva_voice.audio.pcm import silence, tone
+from miva_voice.audio.vad import EnergyVad, VadSegmenter
+from miva_voice.core.events import AudioChunk, Participant, RosterSnapshot
+from miva_voice.core.topics import AUDIO_MIX, PARTIAL, UTTERANCE
+from miva_voice.diarization.attributor import SpeakerAttributor
+from miva_voice.diarization.identity import IdentityResolver
+from miva_voice.diarization.roster import RosterState
+from miva_voice.diarization.timeline import IntervalTimeline
+from miva_voice.testing.fakes import FakeTranscriber
+from miva_voice.transcript.ledger import JsonlSink, TranscriptLedger
+from miva_voice.transcript.pipeline import TranscriptionPipeline
+
+
+def _pipeline(bus, clock, directory, transcriber, tmp_path, idle_close_s=20.0):
+    tl, roster = IntervalTimeline(), RosterState()
+    roster.update(RosterSnapshot(clock.now(), (Participant("p-asha", "Asha Rao"),)))
+    tl.observe(clock.now(), frozenset({"p-asha"}))
+    attr = SpeakerAttributor(tl, roster, IdentityResolver(directory, meeting_domain_restricted=True))
+    ledger = TranscriptLedger(bus, sinks=[JsonlSink(tmp_path / "t.jsonl")])
+    p = TranscriptionPipeline(
+        audio=bus.subscribe(AUDIO_MIX),
+        segmenter=VadSegmenter(EnergyVad()),
+        transcriber=transcriber,
+        attributor=attr,
+        ledger=ledger,
+        bus=bus,
+        clock=clock,
+        session_id="MEET-1",
+        incident_id="INC-7",
+        idle_close_s=idle_close_s,
+    )
+    return p, ledger
+
+
+def _feed(bus, pcm, t0, ms=100):
+    step = 2 * 16_000 * ms // 1000
+    for i in range(0, len(pcm), step):
+        bus.publish(AUDIO_MIX, AudioChunk("mix", pcm[i : i + step], 16_000, t0 + timedelta(seconds=i / 32_000)))
+
+
+async def test_speech_becomes_attributed_utterance(bus, clock, directory, tmp_path):
+    tr = FakeTranscriber(["CH07 side B looks short"])
+    p, ledger = _pipeline(bus, clock, directory, tr, tmp_path)
+    utts, partials = bus.subscribe(UTTERANCE), bus.subscribe(PARTIAL)
+    task = asyncio.create_task(p.run())
+    _feed(bus, silence(0.5) + tone(200, 1.2) + silence(1.0), clock.now())
+    u = (await utts.get(2)).utterance
+    assert u.text == "CH07 side B looks short"
+    assert u.speaker.display_name == "Asha Rao" and u.speaker.trust == SpeakerTrust.MEDIUM
+    assert u.incident_id == "INC-7" and u.session_id == "MEET-1" and u.end_ts > u.ts
+    assert (await partials.get(1)).text.startswith("CH07")
+    assert (tmp_path / "t.jsonl").read_text().count("CH07") == 1
+    assert len(ledger) == 1
+    task.cancel()
+
+
+async def test_silence_never_opens_the_transcriber(bus, clock, directory, tmp_path):
+    tr = FakeTranscriber()
+    p, _ = _pipeline(bus, clock, directory, tr, tmp_path)
+    task = asyncio.create_task(p.run())
+    _feed(bus, silence(3.0), clock.now())
+    await asyncio.sleep(0.05)
+    assert tr.opens == 0, "idle meeting must cost nothing"
+    task.cancel()
+
+
+async def test_transcriber_closes_after_idle(bus, clock, directory, tmp_path):
+    tr = FakeTranscriber(["hello"])
+    p, _ = _pipeline(bus, clock, directory, tr, tmp_path, idle_close_s=5)
+    utts = bus.subscribe(UTTERANCE)
+    task = asyncio.create_task(p.run())
+    _feed(bus, tone(200, 1.0) + silence(1.0), clock.now())
+    await utts.get(2)
+    clock.advance(6)
+    await p._maybe_close_idle()
+    assert tr.streams[0].closed
+    task.cancel()
+
+
+async def test_gemini_stream_emits_one_final_with_full_text():
+    """Replays the server messages observed from gemini-3.5-transcribe-live (2026-11-28)."""
+    from google.genai import types
+    from miva_voice.transcription.gemini_live import _GeminiStream
+
+    def sc(**kw):
+        return types.LiveServerMessage(server_content=types.LiveServerContent(**kw))
+
+    msgs = [
+        sc(interim_input_transcription=types.Transcription(text="MIVA")),
+        sc(interim_input_transcription=types.Transcription(text="Miva, what is the")),
+        sc(input_transcription=types.Transcription(text="MIVA, what is the status of channel two?")),
+        sc(generation_complete=True),
+        sc(turn_complete=True),
+    ]
+
+    class Session:
+        async def send_realtime_input(self, **kw):
+            pass
+
+        async def receive(self):
+            for m in msgs:
+                yield m
+            await asyncio.sleep(3600)
+
+    class CM:
+        async def __aexit__(self, *a):
+            pass
+
+    stream = _GeminiStream(CM(), Session(), 16_000)
+    await stream.begin_segment()
+    got = []
+    async for r in stream.results():
+        got.append(r)
+        if r.is_final:
+            break
+    await stream.close()
+    assert [r.is_final for r in got] == [False, False, True]
+    assert got[-1].text == "MIVA, what is the status of channel two?"
+
+
+def test_join_handles_case_changes_between_cumulative_interims():
+    from miva_voice.transcript.pipeline import _join
+
+    t = ""
+    for part in ["MIVA", "Miva, what", "Miva, what is the"]:
+        t = _join(t, part)
+    assert t == "Miva, what is the"
+    assert _join("hello", "there") == "hello there"

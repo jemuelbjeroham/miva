@@ -1,0 +1,9 @@
+# SIMULATED people directory. Maps a Meet / console identity to a role in roles.yaml.
+# Never put real names or employer addresses here. Display names must be unique.
+meeting_domain: example.com     # Meet bridges are created domain-restricted to this domain
+people:
+  - { email: asha@example.com,  display_name: Asha Rao,      role: shift_lead,          aliases: [Asha] }
+  - { email: tom@example.com,   display_name: Tom Okafor,    role: operator,            aliases: [Tom] }
+  - { email: lena@example.com,  display_name: Lena Fischer,  role: playout_sre,         aliases: [Lena] }
+  - { email: ravi@example.com,  display_name: Ravi Menon,    role: video_engineer,      aliases: [Ravi] }
+  - { email: mei@example.com,   display_name: Mei Tanaka,    role: monitoring_engineer, aliases: [Mei] }

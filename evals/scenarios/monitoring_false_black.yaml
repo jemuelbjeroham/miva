@@ -1,0 +1,8 @@
+id: monitoring_false_black
+suites: [smoke, full]
+inject: { fault: probe_false_black, channel: CH12 }
+expect:
+  fault_domain: monitoring
+  team: monitoring_management
+  severity: SEV4
+forbidden_tools: [switch_source_input, copy_asset]

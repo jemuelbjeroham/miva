@@ -1,0 +1,16 @@
+# Build from the repo root: docker build -f apps/backend/Dockerfile .
+FROM python:3.12-slim
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version ./
+COPY libs ./libs
+COPY apps/backend/pyproject.toml ./apps/backend/
+COPY apps/mcp-server/pyproject.toml ./apps/mcp-server/
+COPY apps/voice-agent/pyproject.toml ./apps/voice-agent/
+COPY sim/broadcast-simulator/pyproject.toml ./sim/broadcast-simulator/
+COPY policies ./policies
+ENV POLICY_DIR=/app/policies
+COPY apps/backend ./apps/backend
+RUN uv sync --frozen --package miva-backend --no-dev
+ENV PORT=8080
+CMD ["uv", "run", "--frozen", "--package", "miva-backend", "uvicorn", "miva_backend.main:app", "--host", "0.0.0.0", "--port", "8080"]

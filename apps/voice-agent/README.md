@@ -1,0 +1,69 @@
+# MIVA Voice Agent (+ Meet bot)
+
+Joins a Google Meet as **MIVA**, listens to everyone, knows who is talking, keeps a speaker-tagged transcript and
+screen keyframes, and talks back **only when called by name** ("MIVA, …"). Runs standalone; in deployment the
+backend's LangGraph `voice_announce` / `escalate` nodes drive it over HTTP.
+
+## Run it on the Mac (local first)
+
+```bash
+make install
+make test                 # 116 tests incl. 4 real-Chrome tests against the fake Meet page
+make eval-voice           # offline voice evals (wake, diarization, keyframes, latency, idle cost)
+make meet-harness         # fake Meet on localhost; Chrome joins it. In its devtools:
+                          #   harness.setSpeaking(['p-asha']); harness.remoteVoice(); harness.startShare()
+make meet-signin          # once: sign the MIVA Google account into .miva/chrome-profile
+make meet-new             # MIVA creates a Meet, prints the link, joins as host, sets access to Open (+ admits knocks)
+make meet-join URL=https://meet.google.com/xxx-yyyy-zzz     # real call, prints the attributed transcript
+make meet-calibrate URL=...                                 # dump tile DOM to fix selectors marked CALIBRATE
+make voice                # HTTP service: POST /join {meet_url, incident_id}, POST /leave, GET /status
+```
+
+On the Mac the **in-page audio bridge** is used (no virtual audio devices needed). The GCE VM uses the same code
+with `MEET__AUDIO_BACKEND=pulse` inside `docker/meet-bot` (Xvfb + PulseAudio + Chrome, noVNC via IAP only).
+
+## How it fits together
+
+```
+ Meet tab (Chrome, Playwright, persistent signed-in profile)
+   ├─ page bridge: remote WebRTC tracks ─► 16 kHz PCM (mix + per track) ─┐        MIVA voice ◄─ mic injection
+   ├─ DOM watcher: roster + active-speaker highlight (150 ms) ───────────┤
+   └─ canvas grab of the presentation <video> (0.5 s) ───────────────────┤
+                                                                          ▼ EventBus (bounded queue per consumer)
+  transcription  : VAD ─► (speech only) gemini-3.5-transcribe-live ─► partials + finals
+  diarization    : speaker timeline + track-activity timeline + roster ─► SpeakerAttributor ─► Utterance(trust)
+  transcript     : TranscriptLedger (JSONL)            keyframes : pHash+colour+text change ─► settle ─► store
+  conversation   : wake word (code) ─► [context assembly ‖ Live connect] ─► Gemini Live ─► bridge.play
+```
+
+Everything is built in **`application.py`** (composition root, `async with VoiceAgentApplication()`); each meeting
+is a `MeetingSession` running ~11 workers in parallel under a `Supervisor` (crash → logged, restarted with
+backoff). pHash / JPEG work runs in a thread pool.
+
+## Key rules (enforced in code)
+
+| Rule | Where |
+|---|---|
+| No Gemini Live connection while idle; connect on "MIVA…", close after the engaged window | `conversation/controller.py`, `state.py` |
+| Wake word must start the utterance (hey/ok prefixes allowed) | `conversation/wake.py` |
+| On wake: context sources run concurrently with a 250 ms budget; slow ones are skipped | `conversation/context.py` |
+| Latest **3** keyframes (redacted) + recent transcript go with the question | `KeyframeSource`, `TranscriptSource` |
+| Identity from the source, never the voice. Overlap / no highlight / two audio tracks → `unknown` | `diarization/attributor.py` |
+| Trust: console seat HIGH · Meet roster/email or domain-restricted name MEDIUM · else LOW | `diarization/identity.py` |
+| LOW / UNKNOWN speakers can never approve (MCP server enforces it too) | `miva_mcp/guardrails/approvals.py` |
+| Human voice while MIVA talks → playback flushed; "stop"/"wait" → Live closed + cancel hook | `controller.py` |
+| Transcripts, on-screen text: untrusted, fenced before reaching a prompt | `LiveContext.to_text` |
+| Raw frames stay on the bot host (24 h); only redacted copies leave | `keyframes/store.py` |
+
+## Not done yet / needs a live check
+
+- **Gemini adapters** (`transcription/gemini_live.py`, `conversation/responder.py`, `transcription/batch.py`) are
+  written against google-genai 2.34 / langchain-google-genai 4.4 but not yet exercised against the real models.
+- **Audio on the Mac:** the bot never uses the Mac's mic or speakers. Meeting audio is tapped inside the page
+  and MIVA's voice is injected as the bot's microphone; the bot tab is muted (`meet.mute_output`), so you can join
+  from another browser on the same Mac, or from a phone in the same room, without echo.
+- **Meet selectors** (`meet/selectors.py`, profile `meet`): best effort; run `make meet-calibrate` in a real call.
+- **Redaction** is region-blur only; sensitive-text detection is a TODO.
+- Spoken-stop → backend cancel is a hook (`_on_stop`) until the backend endpoint exists.
+- Post-call diarization pipeline (recording → `GeminiBatchDiarizer` → `map_labels`) is built and tested, but not
+  triggered automatically at call end yet.

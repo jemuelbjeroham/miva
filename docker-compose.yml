@@ -1,0 +1,52 @@
+# Local dev: all components + GCP emulators. Build context is the repo root (uv workspace).
+services:
+  firestore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud emulators firestore start --host-port=0.0.0.0:8085
+    ports: ["8085:8085"]
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud emulators pubsub start --host-port=0.0.0.0:8086
+    ports: ["8086:8086"]
+
+  simulator:            # simulated broadcast estate (not MIVA)
+    build: { context: ., dockerfile: sim/broadcast-simulator/Dockerfile }
+    env_file: .env
+    environment: { PUBSUB_EMULATOR_HOST: pubsub:8086, BACKEND_URL: http://backend:8080 }
+    ports: ["8001:8080"]
+    depends_on: [pubsub]
+
+  mcp-server:           # MIVA MCP server: tools + guardrails
+    build: { context: ., dockerfile: apps/mcp-server/Dockerfile }
+    env_file: .env
+    environment: { SIMULATOR_URL: http://simulator:8080 }
+    ports: ["8020:8080"]
+    depends_on: [simulator]
+
+  backend:              # MIVA backend: orchestrator, reasoning agents, monitor, RAG
+    build: { context: ., dockerfile: apps/backend/Dockerfile }
+    env_file: .env
+    environment:
+      FIRESTORE_EMULATOR_HOST: firestore:8085
+      PUBSUB_EMULATOR_HOST: pubsub:8086
+      MCP_URL: http://mcp-server:8080
+      SIMULATOR_URL: http://simulator:8080
+    ports: ["8000:8080"]
+    depends_on: [firestore, pubsub, mcp-server]
+
+  voice-agent:          # MIVA voice agent: Gemini Live (console transport)
+    build: { context: ., dockerfile: apps/voice-agent/Dockerfile }
+    env_file: .env
+    environment: { BACKEND_URL: http://backend:8080, MCP_URL: http://mcp-server:8080 }
+    ports: ["8010:8080"]
+    depends_on: [backend, mcp-server]
+
+  ui:                   # MIVA UI: operator console
+    build: { context: apps/ui }
+    environment:
+      VITE_BACKEND_URL: http://localhost:8000
+      VITE_VOICE_URL: ws://localhost:8010
+      VITE_SIMULATOR_URL: http://localhost:8001
+    ports: ["5173:5173"]
+    depends_on: [backend, voice-agent]
+  # The Meet transport runs outside compose: it needs a signed-in Google account and audio devices.

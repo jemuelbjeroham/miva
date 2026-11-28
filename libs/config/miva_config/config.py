@@ -1,0 +1,181 @@
+"""MIVA configuration — the one place to change project, model and runtime settings.
+
+- Values in this file are checked in. Edit them here.
+- Secrets (API keys, tokens, webhook URLs, accounts) live in `.env` only, which is git-ignored.
+  See `.env.example` for the list.
+- Any value here can still be overridden by an environment variable of the same name in UPPER_CASE
+  (docker compose and Cloud Run use this for service URLs). Don't put non-secrets in `.env`.
+  Nested groups use a double underscore: MEET__HEADLESS=true, LOGGING__LEVEL=DEBUG.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RUNTIME_DIR = REPO_ROOT / ".miva"  # local runtime state (logs, Chrome profile, keyframes); git-ignored
+
+
+# ==================================================================== Observability
+class LoggingSettings(BaseModel):
+    level: str = "INFO"
+    dir: Path = RUNTIME_DIR / "logs"  # one sub-folder per service
+    json_format: bool = True  # JSON lines (Cloud Logging compatible); False -> human-readable console
+    to_console: bool = True
+    to_file: bool = True
+    rotation: Literal["size", "time"] = "size"
+    max_bytes: int = 50 * 1024 * 1024  # size rotation
+    when: str = "midnight"  # time rotation
+    backup_count: int = 14  # rotated files kept (gzip-compressed)
+    sinks: list[str] = Field(default_factory=list)  # extra log sinks, e.g. ["otlp"]
+
+
+class TracingSettings(BaseModel):
+    exporters: list[str] = Field(default_factory=list)  # "console" | "otlp" | "langfuse"
+    sample_ratio: float = 1.0
+    otlp_endpoint: str = "http://localhost:4318"  # generic OTLP/HTTP collector (traces: /v1/traces, logs: /v1/logs)
+    langfuse_host: str = "https://cloud.langfuse.com"  # or your self-hosted Langfuse
+
+
+# ==================================================================== Voice agent
+class MeetSettings(BaseModel):
+    chrome_channel: str = "chrome"  # installed Google Chrome; "chromium" for Playwright's bundled build
+    chrome_profile_dir: Path = RUNTIME_DIR / "chrome-profile"  # signed-in MIVA account lives here
+    headless: bool = False  # local Mac: visible window. VM: false too, but under Xvfb
+    # None = the page fills Chrome's window (local Mac: fits your screen, resizable). The VM sets 1920x1080 so the
+    # Xvfb window and the page match.
+    viewport_width: int | None = None
+    viewport_height: int | None = None
+    audio_backend: Literal["page", "pulse"] = "page"  # page = in-browser hooks (Mac + Linux); pulse = Linux VM
+    selector_profile: Literal["meet", "fake"] = "meet"  # "fake" = local harness page (tests, offline dev)
+    bot_display_name: str = "MIVA"
+    # Mute the bot's tab output. The page bridge taps audio inside the page, so nothing needs to reach the Mac
+    # speakers; muting stops the meeting echoing back into a phone or laptop joined from the same room.
+    mute_output: bool = True
+    # Click "Admit" for anyone in the lobby. Off by default; `make meet-new` turns it on for meetings MIVA creates.
+    auto_admit: bool = False
+    auto_admit_poll_s: float = 1.0
+    join_timeout_s: float = 60.0
+    speaker_poll_ms: int = 150
+    roster_poll_s: float = 2.0
+
+
+class AudioSettings(BaseModel):
+    sample_rate: int = 16_000  # Gemini Live input: 16 kHz mono PCM16
+    output_sample_rate: int = 24_000  # Gemini Live output
+    frame_ms: int = 30
+    vad_threshold_dbfs: float = -45.0
+    vad_min_speech_ms: int = 240
+    vad_hangover_ms: int = 600  # silence that ends a speech segment
+    ring_buffer_s: float = 30.0  # rolling audio kept for "MIVA, ..." hand-off
+
+
+class KeyframeSettings(BaseModel):
+    poll_interval_s: float = 0.5
+    phash_threshold: int = 8  # bits out of 64 (layout)
+    color_threshold: float = 8.0  # mean abs diff of a 32x18 colour thumbnail, 0..255 (same-template slides)
+    fine_change_ratio: float = 0.002  # share of changed pixels at 320x180 (new text; ~2+ lines)
+    settle_frames: int = 3  # consecutive matching frames before a change is saved
+    min_interval_s: float = 3.0
+    retention_hours: int = 24
+    store_dir: Path = RUNTIME_DIR / "keyframes"
+    jpeg_quality: int = 80
+    send_latest_n: int = 3  # keyframes attached when someone calls MIVA
+
+
+class ConversationSettings(BaseModel):
+    wake_words: list[str] = Field(default_factory=lambda: ["miva", "meeva", "mee va", "neva"])
+    engaged_window_s: float = 25.0
+    recent_transcript_s: float = 120.0
+    context_budget_ms: int = 250  # each context source must answer within this or is skipped
+    pre_wake_audio_s: float = 0.4  # audio kept before the wake word starts
+    transcriber_idle_close_s: float = 20.0  # close the streaming transcriber after this much silence
+    live_warm: bool = False  # never keep Gemini Live open while idle
+    transcript_dir: Path = RUNTIME_DIR / "transcripts"  # JSONL per meeting session
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=REPO_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", env_nested_delimiter="__"
+    )
+
+    # ---------------------------------------------------------------- Google Cloud
+    google_cloud_project: str = "your-project-id"  # TODO: set your GCP project ID
+    google_cloud_location: str = "us-central1"
+    # Local Mac: Gemini Developer API with GOOGLE_API_KEY. Cloud Run sets GOOGLE_GENAI_USE_VERTEXAI=true (ADC).
+    google_genai_use_vertexai: bool = False
+
+    # ---------------------------------------------------------------- Gemini models
+    # Verify against https://ai.google.dev/gemini-api/docs/models (and Vertex availability) before changing.
+    gemini_live_model: str = "gemini-3.8-live"  # voice agent: low-latency audio-to-audio
+    gemini_planner_model: str = "gemini-3.8-flash"  # planner: reasoning over evidence + RAG
+    gemini_scribe_model: str = "gemini-3.8-flash"  # scribe: reviews, runbooks, rules
+    gemini_executor_model: str = "gemini-3.5-flash-lite"  # executor: small, fast, follows the plan
+    gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
+    gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
+    gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization
+
+    # ---------------------------------------------------------------- Jev (TypeSafe)
+    typesafe_api_base: str = "https://api.typesafe.ai"
+    jev_min_confidence: float = 0.75  # below this -> Gemini fallback, then human
+
+    # ---------------------------------------------------------------- Safety (enforced in the MCP server)
+    agent_actions_enabled: bool = True  # kill switch default
+    approval_token_ttl_seconds: int = 30
+    max_actions_per_incident: int = 10
+    policy_dir: Path = REPO_ROOT / "policies"
+
+    # ---------------------------------------------------------------- Component wiring (local defaults)
+    backend_url: str = "http://localhost:8000"
+    voice_agent_url: str = "http://localhost:8010"
+    mcp_url: str = "http://localhost:8020"
+    simulator_url: str = "http://localhost:8001"
+    mcp_host: str = "127.0.0.1"  # MCP DNS-rebinding guard; 0.0.0.0 in containers
+
+    # ---------------------------------------------------------------- Groups
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    tracing: TracingSettings = Field(default_factory=TracingSettings)
+    meet: MeetSettings = Field(default_factory=MeetSettings)
+    audio: AudioSettings = Field(default_factory=AudioSettings)
+    keyframes: KeyframeSettings = Field(default_factory=KeyframeSettings)
+    conversation: ConversationSettings = Field(default_factory=ConversationSettings)
+
+    # ---------------------------------------------------------------- Local emulators
+    # Google client libs read these from os.environ; compose sets them for containers.
+    firestore_emulator_host: str = "localhost:8085"
+    pubsub_emulator_host: str = "localhost:8086"
+
+    # ================================================================ Secrets — from .env ONLY
+    google_api_key: SecretStr | None = None  # only if google_genai_use_vertexai is False
+    typesafe_api_key: SecretStr | None = None
+    mcp_internal_token: SecretStr | None = None  # backend -> MCP server /internal/*
+    google_chat_webhook_url: SecretStr | None = None
+    meet_bot_google_account: str | None = None  # reference: the signed-in account the Meet transport uses
+    meet_bot_token: SecretStr | None = None  # backend -> meet bot POST /join (bearer)
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+
+    @field_validator(
+        "google_api_key",
+        "typesafe_api_key",
+        "mcp_internal_token",
+        "google_chat_webhook_url",
+        "meet_bot_google_account",
+        "langfuse_public_key",
+        "langfuse_secret_key",
+        "meet_bot_token",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+
+@lru_cache
+def settings() -> Settings:
+    return Settings()

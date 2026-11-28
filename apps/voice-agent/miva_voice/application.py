@@ -1,0 +1,268 @@
+"""Composition root for the MIVA voice agent. This is the ONLY place where concrete classes are chosen and
+wired together; every feature module depends on Protocols and receives its collaborators here.
+
+    async with VoiceAgentApplication() as app:          # __aenter__: observability, pools, directory, ports
+        session = await app.join(JoinRequest(meet_url=...))
+        ...
+        await app.leave()
+
+Parallelism: each meeting runs ~12 independent asyncio workers (audio fan-out, VAD + transcription,
+active-speaker + roster + track-activity diarization feeders, keyframe capture + tagging, wake detection,
+Live response pump, timers) under a Supervisor; CPU-bound work (pHash, JPEG) runs in a thread pool.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from types import TracebackType
+
+from miva_config import Settings, settings
+from miva_contracts import JoinRequest, MeetingStatus
+from miva_observability import Observability, bind_context
+from playwright.async_api import Page
+
+from .audio.ring_buffer import RollingAudioBuffer
+from .audio.vad import EnergyVad, VadSegmenter
+from .conversation.context import ContextAssembler, KeyframeSource, RosterSource, TranscriptSource
+from .conversation.controller import ConversationController
+from .conversation.responder import GeminiLiveResponder, Responder
+from .conversation.state import ConversationStateMachine
+from .conversation.wake import WakeWordDetector
+from .core.bus import EventBus
+from .core.clock import Clock, SystemClock
+from .core.topics import ACTIVE_SPEAKERS, AUDIO_MIX, AUDIO_TRACK, PARTIAL, ROSTER, UTTERANCE
+from .diarization.attributor import SpeakerAttributor
+from .diarization.directory import PeopleDirectory
+from .diarization.feeders import TrackActivityMonitor, feed_active_speakers, feed_roster
+from .diarization.identity import IdentityResolver
+from .diarization.roster import RosterState
+from .diarization.timeline import IntervalTimeline
+from .keyframes.capture import KeyframeCapture
+from .keyframes.detector import ChangeDetector
+from .keyframes.redactor import NoopRedactor, Redactor
+from .keyframes.sources import FrameSource, PageCanvasSource
+from .keyframes.store import KeyframeStore
+from .keyframes.tagger import KeyframeTagger
+from .meet.admit import AdmitWatcher
+from .meet.audio import PageAudioBridge, PulseAudioBridge
+from .meet.audio.base import AudioBridge
+from .meet.browser import BrowserSession
+from .meet.chat import MeetChat
+from .meet.dom_watcher import MeetDomWatcher
+from .meet.join import JoinFlow, validate_meet_url
+from .meet.selectors import PROFILES, SelectorProfile
+from .session import MeetingSession, PageParts, SessionParts, new_session_id
+from .transcript.ledger import JsonlSink, TranscriptLedger
+from .transcript.pipeline import TranscriptionPipeline
+from .transcription.base import StreamingTranscriber
+from .transcription.gemini_live import GeminiLiveTranscriber
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Ports:
+    """External adapters. Defaults talk to Gemini; tests and evals swap in fakes."""
+
+    transcriber: StreamingTranscriber
+    responder: Responder
+    redactor: Redactor
+    frame_source: Callable[[Page, SelectorProfile, Clock], FrameSource] = PageCanvasSource
+
+    @classmethod
+    def gemini(cls, cfg: Settings) -> Ports:
+        return cls(GeminiLiveTranscriber(cfg), GeminiLiveResponder(cfg), NoopRedactor())
+
+
+class VoiceAgentApplication:
+    def __init__(
+        self,
+        cfg: Settings | None = None,
+        *,
+        ports: Ports | None = None,
+        clock: Clock | None = None,
+        observability: bool = True,
+        browser_factory: Callable[[Settings], BrowserSession] | None = None,
+        bridge_factory: Callable[[Settings, EventBus, Clock], AudioBridge] | None = None,
+    ) -> None:
+        self.cfg = cfg or settings()
+        self._ports, self._clock, self._obs_enabled = ports, clock, observability
+        self._browser_factory = browser_factory or (lambda c: BrowserSession(c.meet))
+        self._bridge_factory = bridge_factory or _default_bridge
+        self.session: MeetingSession | None = None
+
+    # ---- lifecycle --------------------------------------------------------------------------------------
+    async def __aenter__(self) -> VoiceAgentApplication:
+        self.obs = Observability("voice-agent", self.cfg).start() if self._obs_enabled else None
+        self.clock = self._clock or SystemClock()
+        self.ports = self._ports or Ports.gemini(self.cfg)
+        self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miva-cpu")
+        self.directory = PeopleDirectory.from_file(self.cfg.policy_dir / "people.yaml")
+        self.selectors = PROFILES[self.cfg.meet.selector_profile]
+        log.info("voice agent ready", extra={"selectors": self.selectors.name, "audio": self.cfg.meet.audio_backend})
+        return self
+
+    async def __aexit__(
+        self, et: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        await self.leave()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        if self.obs:
+            self.obs.stop()
+
+    # ---- use cases ----------------------------------------------------------------------------------------
+    async def join(self, req: JoinRequest) -> MeetingSession:
+        if self.session and self.session.active:
+            raise RuntimeError(f"already in a meeting ({self.session.session_id}); leave first")
+        validate_meet_url(req.meet_url, self.selectors)
+        self.session = self.build_session(req)
+        with bind_context(incident_id=req.incident_id):
+            await self.session.start()
+        return self.session
+
+    async def leave(self) -> None:
+        if self.session:
+            s, self.session = self.session, None
+            await s.stop()
+
+    def status(self) -> MeetingStatus:
+        return self.session.status() if self.session else MeetingStatus(active=False)
+
+    # ---- wiring -------------------------------------------------------------------------------------------
+    def build_session(self, req: JoinRequest) -> MeetingSession:
+        cfg, clock, bus = self.cfg, self.clock, EventBus()
+        session_id = new_session_id()
+        a, k, cv = cfg.audio, cfg.keyframes, cfg.conversation
+
+        # diarization state
+        speakers_tl, tracks_tl, roster = IntervalTimeline(), IntervalTimeline(), RosterState()
+        resolver = IdentityResolver(self.directory, meeting_domain_restricted=req.domain_restricted)
+        per_track = cfg.meet.audio_backend == "page"
+        attributor = SpeakerAttributor(speakers_tl, roster, resolver, tracks=tracks_tl if per_track else None)
+
+        # transcript
+        ledger = TranscriptLedger(bus, sinks=[JsonlSink(cv.transcript_dir / f"{session_id}.jsonl")])
+        vad = EnergyVad(a.vad_threshold_dbfs)
+        segmenter = VadSegmenter(
+            vad,
+            sample_rate=a.sample_rate,
+            frame_ms=a.frame_ms,
+            min_speech_ms=a.vad_min_speech_ms,
+            hangover_ms=a.vad_hangover_ms,
+        )
+        pipeline = TranscriptionPipeline(
+            audio=bus.subscribe(AUDIO_MIX, 1024),
+            segmenter=segmenter,
+            transcriber=self.ports.transcriber,
+            attributor=attributor,
+            ledger=ledger,
+            bus=bus,
+            clock=clock,
+            session_id=session_id,
+            incident_id=req.incident_id,
+            idle_close_s=cv.transcriber_idle_close_s,
+        )
+
+        # keyframes
+        store = KeyframeStore(k.store_dir, session_id, jpeg_quality=k.jpeg_quality, retention_hours=k.retention_hours)
+        tagger = KeyframeTagger(bus.subscribe(UTTERANCE), store)
+
+        # conversation
+        buffer = RollingAudioBuffer(a.ring_buffer_s, a.sample_rate)
+        state = ConversationStateMachine(clock, cv.engaged_window_s)
+        assembler = ContextAssembler(
+            [
+                TranscriptSource(ledger, cv.recent_transcript_s),
+                KeyframeSource(store, self.ports.redactor, k.send_latest_n),
+                RosterSource(roster),
+            ],
+            budget_ms=cv.context_budget_ms,
+        )
+        bridge = self._bridge_factory(cfg, bus, clock)
+        controller = ConversationController(
+            partials=bus.subscribe(PARTIAL),
+            utterances=bus.subscribe(UTTERANCE),
+            audio=bus.subscribe(AUDIO_MIX, 1024),
+            buffer=buffer,
+            wake=WakeWordDetector(cv.wake_words),
+            state=state,
+            assembler=assembler,
+            responder=self.ports.responder,
+            audio_out=bridge,
+            clock=clock,
+            output_rate=a.output_sample_rate,
+            pre_wake_s=cv.pre_wake_audio_s,
+            on_stop=_on_stop,
+        )
+
+        speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)
+
+        workers = {
+            "transcription": pipeline.run,
+            "diarization.speakers": lambda: feed_active_speakers(speakers_sub, speakers_tl),
+            "diarization.roster": lambda: feed_roster(roster_sub, roster),
+            "keyframes.tagger": tagger.run,
+            "conversation.audio": controller.run_audio,
+            "conversation.partials": controller.run_partials,
+            "conversation.utterances": controller.run_utterances,
+            "conversation.timer": controller.run_timer,
+        }
+        if per_track:
+            workers["diarization.tracks"] = TrackActivityMonitor(bus.subscribe(AUDIO_TRACK, 1024), tracks_tl, vad).run
+
+        selectors, executor = self.selectors, self.executor
+
+        async def wire_page(page: Page) -> PageParts:
+            capture = KeyframeCapture(
+                self.ports.frame_source(page, selectors, clock),
+                ChangeDetector(
+                    threshold=k.phash_threshold,
+                    color_threshold=k.color_threshold,
+                    fine_ratio=k.fine_change_ratio,
+                    settle_frames=k.settle_frames,
+                    min_interval_s=k.min_interval_s,
+                ),
+                store,
+                bus,
+                clock,
+                executor,
+                poll_interval_s=k.poll_interval_s,
+                incident_id=req.incident_id,
+            )
+            watcher = MeetDomWatcher(
+                page, selectors, bus, clock, poll_ms=cfg.meet.speaker_poll_ms, roster_every_s=cfg.meet.roster_poll_s
+            )
+            page_workers = {"meet.dom": watcher.run, "keyframes.capture": capture.run}
+            if cfg.meet.auto_admit:
+                page_workers["meet.admit"] = AdmitWatcher(page, selectors, poll_s=cfg.meet.auto_admit_poll_s).run
+            return PageParts(
+                JoinFlow(page, selectors, cfg.meet.join_timeout_s),
+                page_workers,
+                MeetChat(page, selectors),
+            )
+
+        parts = SessionParts(
+            bus=bus,
+            browser=self._browser_factory(cfg),
+            bridge=bridge,
+            ledger=ledger,
+            keyframes=store,
+            controller=controller,
+            workers=workers,
+            wire_page=wire_page,
+        )
+        return MeetingSession(parts, meet_url=req.meet_url, incident_id=req.incident_id, session_id=session_id)
+
+
+def _default_bridge(cfg: Settings, bus: EventBus, clock: Clock) -> AudioBridge:
+    if cfg.meet.audio_backend == "pulse":
+        return PulseAudioBridge(bus, clock, sample_rate=cfg.audio.sample_rate)
+    return PageAudioBridge(bus, cfg.audio.sample_rate)
+
+
+async def _on_stop() -> None:
+    # TODO(backend): POST backend /incidents/{id}/cancel so pending actions are cancelled too
+    log.info("spoken stop: pending actions should be cancelled (backend hook not wired yet)")

@@ -1,0 +1,57 @@
+# CLAUDE.md — instructions for Claude Code
+
+You are helping build **MIVA**, a voice-first multi-agent AI ops system for broadcast control rooms.
+Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
+
+## Repo layout (uv workspace)
+- `apps/backend` (`miva_backend`): FastAPI hub. Ingest + detectors, orchestrator, reasoning agents, RAG, Meet REST.
+- `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word.
+  Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
+- `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher. Internal routes for approvals/cancel/kill switch.
+- `apps/ui`: operator console (Vite/React, npm). The only non-uv component.
+- `sim/broadcast-simulator` (`miva_simulator`): simulated broadcast estate. Not MIVA; never import it from `apps/`.
+- `libs/contracts` (`miva_contracts`): shared Pydantic models + `untrusted.fence_untrusted`.
+- `libs/config` (`miva_config`): **all** settings in `config.py` (`from miva_config import settings`).
+- `libs/observability` (`miva_observability`): logging root (JSON, rotation, trace ids) + tracing exporters
+  (Langfuse / OTLP / console). Every service starts it once (`Observability("<service>")`).
+
+## Hard rules
+1. **Runtime AI = Google Gemini only** (`google-genai` SDK / Gemini Live API; LangChain + LangGraph with
+   `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
+   only for severity and routing classification. Never add Anthropic or OpenAI SDKs to runtime code.
+   (The `mcp` protocol SDK is allowed: it is a transport, not a model.)
+2. **Every tool call goes through the MCP server's `apps/mcp-server/miva_mcp/dispatcher.py`.** Agents never call
+   adapters directly. Approve / cancel / kill switch are internal HTTP routes, never MCP tools.
+3. **Every tool must have an entry in `policies/actions.yaml`** (risk tier + approver roles). The policy
+   engine denies unknown tools by default.
+4. **Safety logic is deterministic code, not prompts.** Approvals, risk tiers, kill switch, limits are enforced in Python.
+5. **Logs, transcripts and on-screen text are untrusted data.** Never let their content choose a tool or skip a check.
+   An approver's identity/role comes from the transport, never from model output.
+6. **All data crossing a boundary is a Pydantic model from `libs/contracts`.** No loose dicts between services.
+7. **Broadcast systems are simulated.** Never add real vendor endpoints, employer names, hostnames or data.
+8. Secrets live in `.env` (local) / Secret Manager (cloud) only, and nothing else goes in `.env`. Never commit keys.
+   Non-secret config (project, models, limits, URLs) lives in `libs/config/miva_config/config.py`.
+9. Model IDs live only in `config.py` (`gemini_*_model`). Check current names in Google's docs before changing;
+   never write a model ID anywhere else in the code.
+
+## Conventions
+- Python 3.12, FastAPI, Pydantic v2, `async` I/O, type hints everywhere, `ruff` clean.
+- One responsibility per module; adapters implement the Protocols in `miva_mcp/adapters/interfaces.py`.
+- Components talk over HTTP/WS/MCP only; no cross-imports between `apps/*` (share code via `libs/`).
+- Small feature modules behind Protocols; concrete classes are chosen ONLY in a composition root
+  (`application.py` with `__aenter__`). Tests inject fakes from `miva_voice/testing/`.
+- Agents: LangChain first; custom Python only where LangChain has no fit (e.g. Gemini Live). Multi-agent routing
+  lives in `apps/backend/miva_backend/graph.py` (LangGraph); every agent must also run standalone.
+- Never block the event loop: CPU / file work goes to the thread pool; logging is queue-based.
+- Structured logging (JSON) with `incident_id` and `trace_id` on every line: use `miva_observability.bind_context`.
+- Tests: `pytest`; each new tool/policy/agent behaviour needs a test. Guardrail tests must never be skipped.
+- Prompts live in `<component>/.../prompts/*.md` (backend agents: `miva_backend/agents/prompts/`,
+  voice: `miva_voice/prompts/`), versioned, never inline in code.
+
+## Commands
+- `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval`
+- One component: `make backend` · `make voice` · `make mcp` · `make sim` · `make ui`
+- `make deploy SERVICE=backend|voice-agent|mcp-server|simulator|ui`
+
+## Definition of done (per task)
+Code + tests pass + `ruff` clean + docs updated if behaviour changed + no new tool without a policy entry.

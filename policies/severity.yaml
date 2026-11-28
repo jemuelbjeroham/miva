@@ -1,0 +1,5 @@
+levels:
+  SEV1: { description: "On-air impact now (dead air, black, silence)", page: true,  meet_bridge: true }
+  SEV2: { description: "On-air impact imminent (< 60 min)",            page: true,  meet_bridge: true }
+  SEV3: { description: "Degraded redundancy, no imminent impact",      page: false, meet_bridge: false }
+  SEV4: { description: "Monitoring noise / informational",             page: false, meet_bridge: false }

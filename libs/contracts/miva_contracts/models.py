@@ -1,0 +1,234 @@
+"""Shared Pydantic contracts. Everything that crosses a service or agent boundary is one of these."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex[:8]}"
+
+
+class Side(StrEnum):
+    A = "A"
+    B = "B"
+
+
+class FaultDomain(StrEnum):
+    SOURCE = "source"
+    PLAYOUT = "playout"
+    MONITORING = "monitoring"
+
+
+class Team(StrEnum):
+    VIDEO_ENGINEERING = "video_engineering"
+    PLAYOUT_SRE = "playout_sre"
+    MONITORING_MANAGEMENT = "monitoring_management"
+    CONTROL_ROOM = "control_room"
+
+
+class Severity(StrEnum):
+    SEV1 = "SEV1"
+    SEV2 = "SEV2"
+    SEV3 = "SEV3"
+    SEV4 = "SEV4"
+
+
+class RiskTier(StrEnum):
+    READ_ONLY = "read_only"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    FORBIDDEN = "forbidden"
+
+
+class IncidentStatus(StrEnum):
+    DETECTED = "detected"
+    CONFIRMING = "confirming"
+    TRIAGED = "triaged"
+    PLANNING = "planning"
+    EXECUTING = "executing"
+    ESCALATED = "escalated"
+    MITIGATED = "mitigated"
+    REVIEW = "review"
+    CLOSED = "closed"
+
+
+# ---------- telemetry ----------
+class LogEvent(BaseModel):
+    ts: datetime = Field(default_factory=_now)
+    system: str  # e.g. "playout", "ingest", "probe", "source"
+    channel: str | None = None
+    side: Side | None = None
+    level: str = "INFO"
+    message: str  # UNTRUSTED text
+    attrs: dict[str, Any] = Field(default_factory=dict)
+
+
+class Signal(BaseModel):
+    """Emitted by the monitor when a detector fires."""
+
+    id: str = Field(default_factory=lambda: _id("SIG"))
+    ts: datetime = Field(default_factory=_now)
+    detector: str
+    channel: str | None = None
+    summary: str
+    evidence: list[LogEvent] = Field(default_factory=list)
+
+
+# ---------- people & speech ----------
+class SpeakerTrust(StrEnum):
+    """How sure we are about who is talking. Identity comes from the source, never from the voice."""
+
+    HIGH = "high"  # console: one signed-in seat per person
+    MEDIUM = "medium"  # Meet: single active speaker, domain-restricted meeting, roster match
+    LOW = "low"  # Meet: name only / not on the roster
+    UNKNOWN = "unknown"  # overlapping speech or no active-speaker signal
+
+
+APPROVAL_TRUST = frozenset({SpeakerTrust.HIGH, SpeakerTrust.MEDIUM})
+
+
+class Speaker(BaseModel):
+    speaker_id: str  # stable per stream / Meet participant
+    display_name: str
+    role: str | None = None  # must match policies/roles.yaml
+    email: str | None = None
+    trust: SpeakerTrust = SpeakerTrust.UNKNOWN
+
+    @classmethod
+    def unknown(cls) -> Speaker:
+        return cls(speaker_id="unknown", display_name="Unknown speaker")
+
+
+class Utterance(BaseModel):
+    id: str = Field(default_factory=lambda: _id("UTT"))
+    ts: datetime = Field(default_factory=_now)  # speech start
+    end_ts: datetime | None = None
+    speaker: Speaker
+    text: str  # UNTRUSTED text
+    source: str = "console"  # "console" | "meet"
+    session_id: str | None = None
+    incident_id: str | None = None
+    is_final: bool = True
+    overlap: bool = False  # more than one person talking: never usable for approvals
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class KeyframeRef(BaseModel):
+    """A settled screen-share frame. Pixels stay on the bot host; only redacted copies ever leave it."""
+
+    id: str = Field(default_factory=lambda: _id("KF"))
+    ts: datetime = Field(default_factory=_now)
+    session_id: str
+    incident_id: str | None = None
+    phash: str
+    presenter: str | None = None
+    width: int
+    height: int
+    path: str  # local path on the bot host
+    tagged: bool = False  # someone pointed at it ("look at this", "on screen")
+
+
+# ---------- classification (Jev) ----------
+class Classification(BaseModel):
+    label: str
+    confidence: float = Field(ge=0, le=1)
+    model: str  # "jev" or "gemini-fallback"
+
+
+# ---------- planning ----------
+class PlanStep(BaseModel):
+    n: int
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    purpose: str
+    expected: str | None = None  # what success looks like, used by the executor to detect surprises
+
+
+class Plan(BaseModel):
+    id: str = Field(default_factory=lambda: _id("PLAN"))
+    incident_id: str
+    hypothesis: str
+    steps: list[PlanStep]
+    citations: list[str] = Field(default_factory=list)  # RAG doc ids
+
+
+# ---------- actions & approvals ----------
+class ActionRequest(BaseModel):
+    incident_id: str
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    requested_by: str  # agent name
+
+
+class PendingAction(BaseModel):
+    token: str
+    request: ActionRequest
+    readback: str  # what MIVA says aloud before asking for approval
+    approver_roles: list[str]
+    expires_at: datetime
+
+
+class Approval(BaseModel):
+    token: str
+    speaker: Speaker
+    approved: bool
+    ts: datetime = Field(default_factory=_now)
+
+
+class ActionResult(BaseModel):
+    ok: bool
+    tool: str
+    output: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    status: str = "done"  # "done" | "pending_approval" | "denied"
+    pending: PendingAction | None = None
+
+
+# ---------- incidents ----------
+class TimelineEntry(BaseModel):
+    ts: datetime = Field(default_factory=_now)
+    actor: str
+    event: str
+
+
+class Incident(BaseModel):
+    id: str = Field(default_factory=lambda: _id("INC"))
+    created_at: datetime = Field(default_factory=_now)
+    status: IncidentStatus = IncidentStatus.DETECTED
+    channel: str | None = None
+    summary: str
+    severity: Classification | None = None
+    fault_domain: Classification | None = None
+    owning_team: Team | None = None
+    signal_ids: list[str] = Field(default_factory=list)
+    meet_uri: str | None = None
+    timeline: list[TimelineEntry] = Field(default_factory=list)
+
+
+# ---------- voice agent / meet bot ----------
+class JoinRequest(BaseModel):
+    meet_url: str
+    incident_id: str | None = None
+    domain_restricted: bool = True  # MIVA created the space (createSpace) with domain-only access
+
+
+class MeetingStatus(BaseModel):
+    active: bool
+    session_id: str | None = None
+    meet_url: str | None = None
+    incident_id: str | None = None
+    conversation_state: str | None = None
+    workers: list[str] = Field(default_factory=list)
+    utterances: int = 0
+    keyframes: int = 0

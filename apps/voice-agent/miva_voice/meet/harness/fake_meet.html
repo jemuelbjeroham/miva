@@ -1,0 +1,123 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fake Meet (MIVA harness)</title>
+<style>
+ body{font-family:system-ui;margin:0;background:#202124;color:#e8eaed}
+ #prejoin,#call{padding:16px} #call{display:none}
+ .tiles{display:flex;gap:8px;flex-wrap:wrap}
+ .tile{width:220px;height:124px;background:#3c4043;border-radius:8px;position:relative;border:3px solid transparent}
+ .tile[data-speaking="true"]{border-color:#8ab4f8} .name{position:absolute;bottom:6px;left:8px}
+ #presentation-tile{display:none;margin-top:8px} #presentation-tile video{width:960px;height:540px;background:#000}
+ #chat{margin-top:8px} #chat-input{display:none}
+</style></head>
+<body>
+<div id="prejoin">
+  <p>Ready to join?</p>
+  <button id="dismiss">Got it</button> <button id="camera-off">Turn off camera</button> <button id="join">Join now</button>
+</div>
+<div id="call">
+  <span id="in-call">In call</span> <button id="leave">Leave call</button> <button id="host-controls">Host controls</button>
+  <div id="host-panel" style="display:none">
+    <label><input type="radio" name="accessType" value="open">Open</label>
+    <label><input type="radio" name="accessType" value="trusted" checked>Trusted</label>
+    <button id="host-close">Close</button>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div id="presentation-tile"><div>Presenting: <span id="presenter"></span></div><video autoplay muted playsinline></video></div>
+  <div id="chat"><button id="chat-toggle">Chat with everyone</button><textarea id="chat-input"></textarea><ul id="chat-log"></ul></div>
+</div>
+<script>
+const PEOPLE = [
+  { id: 'p-asha', name: 'Asha Rao' }, { id: 'p-tom', name: 'Tom Okafor' },
+  { id: 'p-x', name: 'Guest 4821' }, { id: 'p-self', name: 'MIVA', self: true },
+];
+const H = window.harness = { joined: false, mic: null, micAnalyser: null, chat: [] };
+
+function renderTiles() {
+  const root = document.getElementById('tiles'); root.innerHTML = '';
+  for (const p of PEOPLE) {
+    const t = document.createElement('div'); t.className = 'tile';
+    t.setAttribute('data-participant-id', p.id);
+    if (p.self) t.setAttribute('data-self', 'true');
+    t.innerHTML = `<span class="name">${p.name}</span>`; root.appendChild(t);
+  }
+}
+H.setSpeaking = (ids) => document.querySelectorAll('.tile').forEach(t =>
+  t.setAttribute('data-speaking', ids.includes(t.getAttribute('data-participant-id')) ? 'true' : 'false'));
+
+// ---- lobby: someone knocks; the bot (host) must click Admit
+H.knock = (name, id = 'p-' + Math.random().toString(36).slice(2, 7)) => {
+  const box = document.createElement('div'); box.className = 'lobby';
+  box.innerHTML = `<span>${name} wants to join</span> <button class="admit">Admit</button> <button class="deny">Deny entry</button>`;
+  box.querySelector('.admit').onclick = () => { PEOPLE.push({ id, name }); renderTiles(); box.remove(); };
+  box.querySelector('.deny').onclick = () => box.remove();
+  document.getElementById('call').appendChild(box); return id;
+};
+document.getElementById('host-controls').onclick = () => { document.getElementById('host-panel').style.display = 'block'; };
+document.getElementById('host-close').onclick = () => { document.getElementById('host-panel').style.display = 'none'; };
+H.access = () => document.querySelector('input[name=accessType]:checked').value;
+H.names = () => [...document.querySelectorAll('.tile .name')].map(e => e.textContent);
+
+document.getElementById('join').onclick = async () => {
+  H.mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const ac = new AudioContext(); H.micCtx = ac;
+  H.micAnalyser = ac.createAnalyser(); ac.createMediaStreamSource(H.mic).connect(H.micAnalyser);
+  document.getElementById('prejoin').style.display = 'none';
+  document.getElementById('call').style.display = 'block';
+  renderTiles(); H.joined = true;
+};
+document.getElementById('leave').onclick = () => { H.left = true; document.getElementById('call').style.display = 'none'; };
+H.micLevel = () => {
+  if (!H.micAnalyser) return 0; const a = new Float32Array(H.micAnalyser.fftSize);
+  H.micAnalyser.getFloatTimeDomainData(a); return Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
+};
+
+// ---- remote audio: a real WebRTC loopback so the bridge's RTCPeerConnection hook sees a remote track.
+// harness.attachRemote = false: don't play it through an element (real Meet behaviour; the bridge must cope).
+H.remoteVoice = async (freq = 220, seconds = 1.5, gain = 0.4) => {
+  const ac = new AudioContext(), osc = ac.createOscillator(), g = ac.createGain(), dst = ac.createMediaStreamDestination();
+  osc.frequency.value = freq; g.gain.value = gain; osc.connect(g).connect(dst);
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
+  const got = new Promise(r => b.addEventListener('track', ev => { if (H.attachRemote !== false) { const el = new Audio(); el.srcObject = new MediaStream([ev.track]); el.muted = true; el.play(); } r(); }));
+  dst.stream.getTracks().forEach(t => a.addTrack(t, dst.stream));
+  await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+  osc.start(); await got; setTimeout(() => { osc.stop(); }, seconds * 1000);
+  H.pcs = (H.pcs || []).concat([a, b]); return true;
+};
+
+// ---- remote audio the way real Meet plays it (2026-11-28): decoded by the page and played through its own
+// AudioContext; no WebRTC track carries samples. The bridge must tap AudioContext playout.
+H.playoutVoice = (freq = 300, seconds = 1.5, gain = 0.4) => {
+  const ac = new AudioContext(), osc = ac.createOscillator(), g = ac.createGain();
+  osc.frequency.value = freq; g.gain.value = gain; osc.connect(g); g.connect(ac.destination);
+  osc.start(); setTimeout(() => { osc.stop(); ac.close(); }, seconds * 1000); return true;
+};
+
+// ---- screen share: canvas slides -> MediaStream -> <video>
+const canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720;
+let slide = 0;
+function draw() {
+  const g = canvas.getContext('2d');
+  const hue = (slide * 67) % 360;
+  g.fillStyle = `hsl(${hue},60%,${slide % 2 ? 25 : 70}%)`; g.fillRect(0, 0, 1280, 720);
+  g.fillStyle = slide % 2 ? '#fff' : '#000'; g.font = 'bold 96px sans-serif'; g.fillText('Slide ' + slide, 80, 200);
+  for (let i = 0; i <= slide; i++) g.fillRect(80 + (i * 97) % 1000, 300 + ((i * 53) % 300), 60 + (i * 31) % 200, 40);
+}
+H.startShare = (presenter = 'Asha Rao') => {
+  draw(); const tile = document.getElementById('presentation-tile'); tile.style.display = 'block';
+  document.getElementById('presenter').textContent = presenter;
+  tile.querySelector('video').srcObject = canvas.captureStream(10);
+  H.timer = setInterval(draw, 100);
+};
+H.setSlide = (n) => { slide = n; draw(); };
+H.stopShare = () => { clearInterval(H.timer); const t = document.getElementById('presentation-tile'); t.style.display = 'none'; t.querySelector('video').srcObject = null; };
+
+// ---- chat
+document.getElementById('chat-toggle').onclick = () => { document.getElementById('chat-input').style.display = 'block'; };
+document.getElementById('chat-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); H.chat.push(e.target.value); const li = document.createElement('li'); li.textContent = e.target.value; document.getElementById('chat-log').appendChild(li); e.target.value = ''; }
+});
+</script>
+</body></html>

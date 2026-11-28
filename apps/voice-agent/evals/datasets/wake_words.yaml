@@ -1,0 +1,21 @@
+# Utterances as the transcriber returns them. wake: should MIVA wake?
+- { text: "MIVA, what's airing on channel seven?", wake: true }
+- { text: "Hey MIVA, status on CH07", wake: true }
+- { text: "miva can you check side B", wake: true }
+- { text: "Okay MIVA. Read me the last error.", wake: true }
+- { text: "Meeva, is the copy done?", wake: true }       # common misrecognition
+- { text: "Mee va what's on screen", wake: true }
+- { text: "MIVA?", wake: true }
+- { text: "um, MIVA, page video engineering", wake: true }
+- { text: "So MIVA, what changed?", wake: true }
+- { text: "MIVA's take on this?", wake: true }
+- { text: "we should ask MIVA later", wake: false }
+- { text: "MIVA said that yesterday", wake: true }        # by design: starts with MIVA. Cost = one Live turn, never approval
+- { text: "the miva logs are noisy", wake: false }
+- { text: "Minerva is on shift tonight", wake: false }    # a real name: must never be a wake variant
+- { text: "Nevada feed is back", wake: false }
+- { text: "I told Tom to ping MIVA", wake: false }
+- { text: "Can you share your screen?", wake: false }
+- { text: "Approve the copy", wake: false }
+- { text: "Is the MIVA bot in the call?", wake: false }
+- { text: "", wake: false }

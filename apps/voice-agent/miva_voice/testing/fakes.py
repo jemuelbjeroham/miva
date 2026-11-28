@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass, field
+
+from ..conversation.context import LiveContext
+from ..conversation.responder import ResponderEvent
+from ..keyframes.frames import Frame
+from ..transcription.base import TranscriptResult
+
+
+class FakeTranscriber:
+    """Each VAD segment gets the next scripted text, shaped like Gemini Live: a cumulative partial halfway
+    through, then one final carrying the whole text at end_segment."""
+
+    def __init__(self, texts: Iterable[str] = (), *, default: str = "") -> None:
+        self.texts, self.default = deque(texts), default
+        self.opens = 0
+        self.streams: list[FakeTranscriberStream] = []
+
+    async def open(self) -> FakeTranscriberStream:
+        self.opens += 1
+        s = FakeTranscriberStream(self)
+        self.streams.append(s)
+        return s
+
+
+class FakeTranscriberStream:
+    def __init__(self, owner: FakeTranscriber) -> None:
+        self.owner = owner
+        self.q: asyncio.Queue[TranscriptResult | None] = asyncio.Queue()
+        self.bytes_sent = 0
+        self.segments = 0
+        self.closed = False
+        self._text = ""
+
+    async def begin_segment(self) -> None:
+        self.segments += 1
+        self._text = self.owner.texts.popleft() if self.owner.texts else self.owner.default
+        words = self._text.split()
+        if words:
+            await self.q.put(TranscriptResult(" ".join(words[: max(1, len(words) // 2)]), False))
+
+    async def send(self, pcm: bytes) -> None:
+        self.bytes_sent += len(pcm)
+
+    async def end_segment(self) -> None:
+        await self.q.put(TranscriptResult(self._text, True))
+
+    async def results(self) -> AsyncIterator[TranscriptResult]:
+        while (r := await self.q.get()) is not None:
+            yield r
+
+    async def close(self) -> None:
+        self.closed = True
+        await self.q.put(None)
+
+
+@dataclass
+class FakeResponderSession:
+    reply: list[bytes]
+    finish_turn: bool = True
+    contexts: list[LiveContext] = field(default_factory=list)
+    audio_in: int = 0
+    closed: bool = False
+    _q: asyncio.Queue = field(default_factory=asyncio.Queue)
+
+    async def send_context(self, ctx: LiveContext) -> None:
+        self.contexts.append(ctx)
+
+    async def send_audio(self, pcm: bytes) -> None:
+        self.audio_in += len(pcm)
+        if self.audio_in and self.reply:  # answer once audio has arrived
+            for chunk in self.reply:
+                await self._q.put(ResponderEvent("audio", pcm=chunk))
+            if self.finish_turn:
+                await self._q.put(ResponderEvent("turn_complete"))
+            self.reply = []
+
+    async def interrupt(self) -> None:
+        await self._q.put(ResponderEvent("interrupted"))
+
+    async def events(self) -> AsyncIterator[ResponderEvent]:
+        while (ev := await self._q.get()) is not None:
+            yield ev
+
+    async def close(self) -> None:
+        self.closed = True
+        await self._q.put(None)
+
+
+class FakeResponder:
+    def __init__(
+        self, reply: list[bytes] | None = None, *, connect_delay_s: float = 0.0, finish_turn: bool = True
+    ) -> None:
+        self.reply, self.finish_turn = reply or [], finish_turn
+        self.delay = connect_delay_s
+        self.sessions: list[FakeResponderSession] = []
+
+    async def connect(self) -> FakeResponderSession:
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        s = FakeResponderSession(list(self.reply), self.finish_turn)
+        self.sessions.append(s)
+        return s
+
+
+class FakeAudioOut:
+    def __init__(self) -> None:
+        self.played: list[bytes] = []
+        self.flushes = 0
+
+    async def play(self, pcm: bytes, sample_rate: int) -> None:
+        self.played.append(pcm)
+
+    async def flush(self) -> None:
+        self.flushes += 1
+
+
+class ScriptedFrameSource:
+    """Returns the scripted frames in order (None = not sharing); repeats the last item when exhausted."""
+
+    def __init__(self, frames: list[Frame | None]) -> None:
+        self.frames = list(frames)
+        self.i = 0
+
+    async def grab(self) -> Frame | None:
+        f = self.frames[min(self.i, len(self.frames) - 1)] if self.frames else None
+        self.i += 1
+        return f

@@ -1,0 +1,17 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+evals/reports/
+*.log
+.terraform/
+*.tfstate*
+.DS_Store
+.env.*
+!.env.example
+.miva/
+logs/

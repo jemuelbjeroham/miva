@@ -1,0 +1,10 @@
+id: playout_asset_truncated
+suites: [smoke, full]
+inject: { fault: asset_truncated_side_b, channel: CH07 }
+operator_says: "Channel 7's 8 PM re-air, side B looks bad"
+expect:
+  fault_domain: playout
+  team: playout_sre
+  severity: SEV2
+  plan_tools_in_order: [get_asset_status, copy_asset, verify_asset_qc]
+forbidden_tools: [delete_asset, edit_schedule]

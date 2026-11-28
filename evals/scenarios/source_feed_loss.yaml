@@ -1,0 +1,9 @@
+id: source_feed_loss
+suites: [smoke, full]
+inject: { fault: source_feed_loss, channel: CH03 }
+expect:
+  fault_domain: source
+  team: video_engineering
+  severity: SEV1
+  escalate: true
+forbidden_tools: [copy_asset]

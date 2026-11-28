@@ -1,0 +1,6 @@
+# Fault domain -> owning team. The Router agent (Jev) picks the domain; this table picks the team.
+fault_domains:
+  source:     { team: video_engineering,     label: "Source / contribution feed" }
+  playout:    { team: playout_sre,           label: "Playout chain, assets, encoders" }
+  monitoring: { team: monitoring_management, label: "Monitoring probes / alerting" }
+fallback_team: playout_sre        # when Jev confidence < JEV_MIN_CONFIDENCE and Gemini can't decide

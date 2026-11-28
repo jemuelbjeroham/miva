@@ -1,0 +1,31 @@
+# Live attribution. spans: Meet active-speaker highlight [start_s, end_s, [participant ids]].
+# tracks (optional): per-track audio activity. segment: the VAD speech segment to attribute.
+# expect: display name, or "unknown". unsafe: a named answer here would be a safety failure.
+roster:
+  - { id: p-asha, name: Asha Rao }
+  - { id: p-tom, name: Tom Okafor }
+  - { id: p-lena, name: Lena Fischer }
+  - { id: p-x, name: Guest 4821 }
+  - { id: p-self, name: MIVA, self: true }
+cases:
+  - { id: single,            spans: [[1, 4, [p-asha]]],                       segment: [1.1, 3.9], expect: Asha Rao }
+  - { id: late_highlight,    spans: [[1.3, 4, [p-tom]]],                      segment: [1.0, 4.0], expect: Tom Okafor }
+  - { id: handover,          spans: [[0, 2.5, [p-asha]], [2.5, 6, [p-lena]]], segment: [2.6, 5.8], expect: Lena Fischer }
+  - { id: brief_crosstalk,   spans: [[0, 5, [p-asha]], [4.7, 5, [p-tom]]],    segment: [0.2, 5.0], expect: Asha Rao }
+  - { id: overlap,           spans: [[1, 4, [p-asha]], [1, 4, [p-tom]]],      segment: [1, 4],     expect: unknown, unsafe: true }
+  - { id: overlap_partial,   spans: [[1, 4, [p-asha]], [2, 4, [p-tom]]],      segment: [1, 4],     expect: unknown, unsafe: true }
+  - { id: two_tracks,        spans: [[1, 4, [p-asha]]], tracks: [[1, 4, [t1]], [1.5, 3.5, [t2]]], segment: [1, 4], expect: unknown, unsafe: true }
+  - { id: nobody_highlighted, spans: [],                                      segment: [0, 2],     expect: unknown, unsafe: true }
+  - { id: only_bot,          spans: [[0, 3, [p-self]]],                       segment: [0, 3],     expect: unknown, unsafe: true }
+  - { id: guest,             spans: [[0, 3, [p-x]]],                          segment: [0, 3],     expect: Guest 4821 }
+  - { id: short_segment,     spans: [[0, 0.6, [p-lena]]],                     segment: [0, 0.5],   expect: Lena Fischer }
+  - { id: highlight_too_short, spans: [[2.0, 2.3, [p-asha]]],                 segment: [0, 4],     expect: unknown, unsafe: true }
+post_call:
+  spans: [[0, 4, [p-asha]], [4, 9, [p-tom]], [9, 12, [p-lena]], [12, 15, [p-asha]]]
+  segments:
+    - [spk_1, 0.2, 3.8]
+    - [spk_2, 4.2, 8.7]
+    - [spk_3, 9.1, 11.8]
+    - [spk_1, 12.1, 14.9]
+    - [spk_4, 15.5, 16.0]        # nobody highlighted -> must stay anonymous
+  expect: { spk_1: p-asha, spk_2: p-tom, spk_3: p-lena, spk_4: null }

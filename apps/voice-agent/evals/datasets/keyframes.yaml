@@ -1,0 +1,32 @@
+# Screen-share sequences sampled every 0.5 s. Item kinds:
+#   [slide, n, count]        n-th slide held for `count` frames (expected keyframe once settled)
+#   [jitter, n, count]       same slide with compression noise (must NOT create a keyframe)
+#   [scroll, n, count]       slide n scrolling (transition frames: must NOT be saved)
+#   [none, 0, count]         not sharing
+#   [text, n, count]         slide n with 3 new log lines (text-only change: expected keyframe)
+#   [cursor, n, count]       slide n with a moved mouse pointer (must NOT create a keyframe)
+sequences:
+  - id: three_slides
+    frames: [[slide, 1, 4], [slide, 2, 8], [slide, 3, 8]]
+    expect: [1, 2, 3]
+  - id: noisy_hold
+    frames: [[slide, 4, 3], [jitter, 4, 12]]
+    expect: [4]
+  - id: scroll_then_settle
+    frames: [[slide, 5, 8], [scroll, 6, 4], [slide, 7, 8]]
+    expect: [5, 7]
+  - id: share_restart
+    frames: [[slide, 8, 4], [none, 0, 3], [slide, 8, 4]]
+    expect: [8, 8]
+  - id: fast_clicking
+    frames: [[slide, 1, 1], [slide, 2, 1], [slide, 3, 1], [slide, 9, 10]]
+    expect: [9]
+  - id: same_template_slides
+    frames: [[slide, 5, 6], [slide, 7, 6], [slide, 3, 6]]
+    expect: [5, 7, 3]
+  - id: new_log_lines
+    frames: [[slide, 2, 6], [text, 2, 8]]
+    expect: [2, 102]
+  - id: cursor_moves
+    frames: [[slide, 4, 6], [cursor, 4, 8]]
+    expect: [4]

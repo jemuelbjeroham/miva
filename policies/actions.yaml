@@ -1,0 +1,24 @@
+# Every tool the agents can call. Unknown tools are DENIED by default.
+# tier: read_only | low | medium | high | forbidden
+# approver_roles: who may approve (medium/high only). Approval must come from an identified speaker.
+tools:
+  get_schedule:            { tier: read_only }
+  get_asset_status:        { tier: read_only }
+  query_logs:              { tier: read_only }
+  get_source_feed_health:  { tier: read_only }
+  get_probe_health:        { tier: read_only }
+  search_knowledge:        { tier: read_only }
+  create_incident:         { tier: low }
+  update_incident:         { tier: low }
+  notify_team_chat:        { tier: low }
+  page_team:               { tier: low }
+  create_meet_bridge:      { tier: low }
+  verify_asset_qc:         { tier: read_only }
+  copy_asset:              { tier: medium, approver_roles: [operator, shift_lead, playout_sre] }
+  restart_probe:           { tier: medium, approver_roles: [monitoring_engineer, shift_lead] }
+  switch_source_input:     { tier: high,   approver_roles: [video_engineer, shift_lead] }
+  publish_runbook:         { tier: medium, approver_roles: [playout_sre, video_engineer, monitoring_engineer] }
+  publish_alert_rule:      { tier: high,   approver_roles: [monitoring_engineer] }
+  publish_routing_rule:    { tier: high,   approver_roles: [shift_lead] }
+  delete_asset:            { tier: forbidden }
+  edit_schedule:           { tier: forbidden }

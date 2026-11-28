@@ -1,0 +1,64 @@
+# Components: backend | voice-agent | mcp-server | simulator | ui
+SERVICE ?= backend
+DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE))
+IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
+CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
+
+.PHONY: install test test-fast lint fmt dev eval eval-full eval-voice backend voice mcp sim ui deploy \
+        meet-signin meet-harness meet-new meet-join meet-calibrate
+
+install:
+	uv sync --all-packages
+
+test:
+	uv run pytest -q
+
+test-fast:                      # skip the real-Chrome tests
+	uv run pytest -q -m "not browser"
+
+lint:
+	uv run ruff check . && uv run ruff format --check .
+
+fmt:
+	uv run ruff check --fix . && uv run ruff format .
+
+dev:
+	docker compose up --build
+
+# Run one component locally without Docker
+backend:
+	uv run --package miva-backend uvicorn miva_backend.main:app --reload --port 8000
+voice:
+	uv run --package miva-voice-agent uvicorn miva_voice.main:app --reload --port 8010
+mcp:
+	uv run --package miva-mcp-server uvicorn miva_mcp.main:app --reload --port 8020
+sim:
+	uv run --package miva-simulator uvicorn miva_simulator.main:app --reload --port 8001
+ui:
+	cd apps/ui && npm run dev
+
+eval:
+	uv run python -m evals.runners.run_scenarios --suite smoke
+
+eval-full:
+	uv run python -m evals.runners.run_scenarios --suite full
+
+SUITE ?= offline
+eval-voice:                     # voice agent evaluated on its own
+	cd apps/voice-agent/evals && uv run python -m voice_evals --suite $(SUITE)
+
+# ---- Meet bot, local Mac (visible Chrome, in-page audio bridge) ------------------------------------
+meet-signin:                    # one-time: sign the MIVA Google account into .miva/chrome-profile
+	uv run --package miva-voice-agent python -m miva_voice signin
+meet-harness:                   # fake Meet page on localhost; no Google needed
+	uv run --package miva-voice-agent python -m miva_voice harness
+meet-new:                       # MIVA creates a Meet, prints the link, and joins it
+	uv run --package miva-voice-agent python -m miva_voice new
+meet-join:                      # make meet-join URL=https://meet.google.com/xxx-yyyy-zzz
+	uv run --package miva-voice-agent python -m miva_voice join $(URL)
+meet-calibrate:                 # dump Meet tile DOM to fix selectors marked CALIBRATE
+	uv run --package miva-voice-agent python -m miva_voice calibrate $(URL)
+
+deploy:
+	docker build -f $(DIR)/Dockerfile -t $(IMAGE) $(CTX) && docker push $(IMAGE)
+	gcloud run deploy miva-$(SERVICE) --image $(IMAGE) --region $$GOOGLE_CLOUD_LOCATION --update-env-vars GOOGLE_GENAI_USE_VERTEXAI=true

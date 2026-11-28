@@ -1,0 +1,6 @@
+roles:
+  operator:            { team: control_room }
+  shift_lead:          { team: control_room }
+  playout_sre:         { team: playout_sre }
+  video_engineer:      { team: video_engineering }
+  monitoring_engineer: { team: monitoring_management }

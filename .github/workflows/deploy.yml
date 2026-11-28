@@ -1,0 +1,65 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write   # Workload Identity Federation, no JSON keys
+
+env:
+  REGION: ${{ vars.GCP_REGION }}
+  PROJECT: ${{ vars.GCP_PROJECT }}
+  REPO: miva
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:     ['apps/backend/**', 'libs/**', 'policies/**', 'uv.lock']
+            mcp-server:  ['apps/mcp-server/**', 'libs/**', 'policies/**', 'uv.lock']
+            voice-agent: ['apps/voice-agent/**', 'libs/**', 'uv.lock']
+            simulator:   ['sim/broadcast-simulator/**', 'libs/**', 'uv.lock']
+
+  deploy:
+    needs: changes
+    if: ${{ needs.changes.outputs.services != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build & push image
+        run: |
+          IMAGE=$REGION-docker.pkg.dev/$PROJECT/$REPO/${{ matrix.service }}:${{ github.sha }}
+          gcloud auth configure-docker $REGION-docker.pkg.dev -q
+          case "${{ matrix.service }}" in simulator) DIR=sim/broadcast-simulator ;; *) DIR=apps/${{ matrix.service }} ;; esac
+          docker build -f $DIR/Dockerfile -t $IMAGE .
+          docker push $IMAGE
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+      - name: Deploy new revision with no traffic
+        run: |
+          gcloud run deploy miva-${{ matrix.service }} --image $IMAGE --region $REGION \
+            --no-traffic --tag sha-${GITHUB_SHA::7} -q
+      - name: Smoke test tagged revision
+        run: |
+          URL=$(gcloud run services describe miva-${{ matrix.service }} --region $REGION \
+            --format='value(status.traffic[0].url)' | head -1)
+          TAG_URL=$(gcloud run services describe miva-${{ matrix.service }} --region $REGION --format=json \
+            | python3 -c "import sys,json;t=[x for x in json.load(sys.stdin)['status']['traffic'] if x.get('tag')=='sha-${GITHUB_SHA::7}'];print(t[0]['url'])")
+          curl -fsS -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$TAG_URL/healthz"
+      - name: Promote
+        run: gcloud run services update-traffic miva-${{ matrix.service }} --region $REGION --to-tags sha-${GITHUB_SHA::7}=100 -q

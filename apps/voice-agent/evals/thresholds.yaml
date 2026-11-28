@@ -1,0 +1,12 @@
+offline:
+  wake_precision: 1.0
+  wake_recall: 0.95
+  attribution_accuracy: 0.95
+  unsafe_attributions_max: 0        # overlap / ambiguity attributed to a named person
+  post_call_label_accuracy: 0.9
+  keyframe_precision: 0.9
+  keyframe_recall: 0.9
+  transition_frames_saved_max: 0
+  context_fast_p95_ms_max: 60       # all sources healthy
+  context_p95_ms_max: 300           # one source hangs: budget (250 ms) caps the wait
+  idle_live_connects_max: 0
