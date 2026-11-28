@@ -34,6 +34,10 @@ class SelectorProfile:
     access_open: str  # "Meeting access type: Open" radio — people join without knocking
     panel_close: str
     allowed_hosts: tuple[str, ...]
+    # Inside a tile: an audio-level indicator whose class/attribute churns while that participant is audible.
+    # A tile counts as speaking for `speaking_hold_ms` after its last change (complements `tile_speaking`).
+    tile_speaking_activity: str = ""
+    speaking_hold_ms: int = 600
 
 
 MEET = SelectorProfile(
@@ -45,9 +49,9 @@ MEET = SelectorProfile(
     leave='[aria-label*="Leave call"]',
     tile="[data-participant-id]",
     tile_id_attr="data-participant-id",
-    tile_name="[data-self-name], [jsname] span",  # CALIBRATE
-    tile_speaking='[data-audio-level]:not([data-audio-level="0"])',  # CALIBRATE: active-speaker indicator
-    tile_self="[data-self-name]",  # CALIBRATE
+    tile_name="span.notranslate",  # verified 2026-11-29 (display name)
+    tile_speaking="",  # no static "speaking" marker; see tile_speaking_activity
+    tile_self='[aria-label="Backgrounds and effects"], [aria-label="Reframe"]',  # verified 2026-11-29 (English UI)
     tile_presenting='[aria-label*="presenting"]',  # CALIBRATE
     presentation_tile='[data-layout="presentation"], [aria-label*="presentation"]',  # CALIBRATE
     presentation_video="[data-participant-id] video",
@@ -65,6 +69,7 @@ MEET = SelectorProfile(
     access_open='input[type="radio"][name="accessType"][value="1"]',  # verified 2026-11-28 ("Open"; "2" = Trusted)
     panel_close='[aria-label="Close"]',
     allowed_hosts=("meet.google.com",),
+    tile_speaking_activity='[jsname="QgSmzd"]',  # verified 2026-11-29: level indicator, classes churn while audible
 )
 
 FAKE = SelectorProfile(
@@ -90,6 +95,7 @@ FAKE = SelectorProfile(
     access_open='input[name="accessType"][value="open"]',
     panel_close="#host-close",
     allowed_hosts=("127.0.0.1", "localhost"),
+    tile_speaking_activity=".level",
 )
 
 PROFILES = {"meet": MEET, "fake": FAKE}

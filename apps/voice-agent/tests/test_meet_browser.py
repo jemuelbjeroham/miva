@@ -229,3 +229,30 @@ async def test_calibration_probe_reports_names_and_speaking_changes(browser, har
     assert talking["p-asha"]["changed"][0]["count"] == 1
     assert "data-speaking" in format_sample(list(talking.values()))
     assert all(not t["changed"] for t in await probe.sample()), "counts reset after each sample"
+
+
+async def test_dom_watcher_detects_speaking_from_level_indicator_activity(browser, harness, bus):
+    """Real Meet (calibrated 2026-11-29) has no static speaking marker; the level indicator churns instead."""
+    page, _ = await _page_with_bridge(browser, bus)
+    await JoinFlow(page, FAKE, 10).join(harness.url)
+    speakers = bus.subscribe(ACTIVE_SPEAKERS, 16)
+    watcher = MeetDomWatcher(page, FAKE, bus, SystemClock())
+
+    async def active() -> frozenset[str]:
+        await watcher.step()
+        return (await speakers.get(2)).participant_ids
+
+    assert await active() == frozenset()  # first step installs the observer
+    await page.evaluate("harness.pulse('p-tom'); harness.pulse('p-self')")
+    await asyncio.sleep(0.05)
+    assert await active() == frozenset({"p-tom"}), "activity marks a speaker; the bot's own tile is excluded"
+    await asyncio.sleep(FAKE.speaking_hold_ms / 1000 + 0.1)
+    assert await active() == frozenset(), "speaking ends once the indicator goes still"
+
+    await page.evaluate("harness.nestSelf('p-tom')")  # self view floating inside Tom's tile
+    roster = bus.subscribe(ROSTER, 16)
+    await page.evaluate("harness.pulse('p-self')")
+    await asyncio.sleep(0.05)
+    assert await active() == frozenset(), "the nested self tile's activity is not Tom's"
+    tom = next(p for p in (await roster.get(2)).participants if p.participant_id == "p-tom")
+    assert tom.name == "Tom Okafor" and not tom.is_self, "Tom's tile does not inherit the nested self marker"

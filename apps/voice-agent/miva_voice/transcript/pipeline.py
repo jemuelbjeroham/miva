@@ -115,6 +115,8 @@ class TranscriptionPipeline:
             return
         end = seg.end or self.clock.now()
         a = self.attributor.attribute(seg.start, end)
+        if a.reason != "single active speaker":
+            log.info("speaker attribution", extra={"reason": a.reason, "coverage": round(a.coverage, 3)})
         self.ledger.append(
             Utterance(
                 ts=seg.start,

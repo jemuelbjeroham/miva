@@ -15,7 +15,7 @@ import asyncio
 from miva_config import settings
 from miva_contracts import JoinRequest
 
-from .core.topics import AUDIO_MIX, AUDIO_TRACK, PARTIAL, UTTERANCE
+from .core.topics import ACTIVE_SPEAKERS, AUDIO_MIX, AUDIO_TRACK, PARTIAL, ROSTER, UTTERANCE
 
 
 async def _signin() -> None:
@@ -58,7 +58,8 @@ async def _monitor(session, every_s: float = 3.0) -> None:
 
     bus = session.p.bus
     mix, tracks, partials = bus.subscribe(AUDIO_MIX, 4096), bus.subscribe(AUDIO_TRACK, 4096), bus.subscribe(PARTIAL)
-    last_partial = ""
+    speakers, rosters = bus.subscribe(ACTIVE_SPEAKERS, 4096), bus.subscribe(ROSTER, 64)
+    last_partial, names, self_names, heard = "", {}, set(), set()
     while True:
         await asyncio.sleep(every_s)
         chunks, peak, track_ids = 0, -120.0, set()
@@ -69,6 +70,12 @@ async def _monitor(session, every_s: float = 3.0) -> None:
             track_ids.add(c.source_id)
         while (pt := partials.get_nowait()) is not None:
             last_partial = pt.text
+        while (r := rosters.get_nowait()) is not None:
+            names = {p.participant_id: p.name or p.participant_id for p in r.participants}
+            self_names = {names[p.participant_id] for p in r.participants if p.is_self}
+        heard.clear()
+        while (sp := speakers.get_nowait()) is not None:
+            heard |= sp.participant_ids
         try:
             st = await session.p.bridge.state()
         except Exception:
@@ -77,6 +84,8 @@ async def _monitor(session, every_s: float = 3.0) -> None:
             f"  [audio] webrtc={st.get('pcs', '?')} track_events={st.get('trackEvents', '?')} "
             f"tapped={st.get('tracks', '?')} audio_ctx={st.get('ctx', '?')} chunks={chunks} "
             f"active_tracks={len(track_ids)} peak={peak:.0f} dBFS | state={session.p.controller.state.state}"
+            + f" | speaking={','.join(sorted(names.get(i, i) for i in heard)) or '-'}"
+            + f" self={','.join(sorted(self_names)) or '?'}"
             + (f' | hearing: "{last_partial[-60:]}"' if last_partial else "")
         )
 

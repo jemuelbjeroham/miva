@@ -38,11 +38,18 @@ function renderTiles() {
     const t = document.createElement('div'); t.className = 'tile';
     t.setAttribute('data-participant-id', p.id);
     if (p.self) t.setAttribute('data-self', 'true');
-    t.innerHTML = `<span class="name">${p.name}</span>`; root.appendChild(t);
+    t.innerHTML = `<span class="name">${p.name}</span><div class="level"></div>`; root.appendChild(t);
   }
 }
 H.setSpeaking = (ids) => document.querySelectorAll('.tile').forEach(t =>
   t.setAttribute('data-speaking', ids.includes(t.getAttribute('data-participant-id')) ? 'true' : 'false'));
+
+// Real Meet has no static "speaking" marker: its level indicator just churns classes while someone is audible.
+// Real Meet can render the self view nested inside the main speaker's tile.
+H.nestSelf = (into = 'p-tom') => document.querySelector(`[data-participant-id="${into}"]`)
+  .appendChild(document.querySelector('[data-participant-id="p-self"]'));
+H.pulse = (id, n = 3) => { const el = document.querySelector(`[data-participant-id="${id}"] .level`);
+  for (let i = 0; i < n; i++) el.classList.toggle('lvl' + (i % 3)); };
 
 // ---- lobby: someone knocks; the bot (host) must click Admit
 H.knock = (name, id = 'p-' + Math.random().toString(36).slice(2, 7)) => {

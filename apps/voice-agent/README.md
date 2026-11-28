@@ -46,6 +46,7 @@ backoff). pHash / JPEG work runs in a thread pool.
 |---|---|
 | No Gemini Live connection while idle; connect on "MIVA…", close after the engaged window | `conversation/controller.py`, `state.py` |
 | Wake word must start the utterance (hey/ok prefixes allowed) | `conversation/wake.py` |
+| One other person in the call and no highlight: speech is attributed to them at LOW trust | `diarization/attributor.py` |
 | On wake: context sources run concurrently with a 250 ms budget; slow ones are skipped | `conversation/context.py` |
 | Latest **3** keyframes (redacted) + recent transcript go with the question | `KeyframeSource`, `TranscriptSource` |
 | Identity from the source, never the voice. Overlap / no highlight / two audio tracks → `unknown` | `diarization/attributor.py` |
@@ -62,7 +63,11 @@ backoff). pHash / JPEG work runs in a thread pool.
 - **Audio on the Mac:** the bot never uses the Mac's mic or speakers. Meeting audio is tapped inside the page
   and MIVA's voice is injected as the bot's microphone; the bot tab is muted (`meet.mute_output`), so you can join
   from another browser on the same Mac, or from a phone in the same room, without echo.
-- **Meet selectors** (`meet/selectors.py`, profile `meet`): best effort; run `make meet-calibrate` in a real call.
+- **Meet selectors** (`meet/selectors.py`, profile `meet`): tile name, self tile and speaking were calibrated on
+  2026-11-29. Meet has no static "speaking" marker, so a tile counts as speaking while its level indicator
+  (`tile_speaking_activity`) keeps changing, for `speaking_hold_ms` after the last change. `tile_self` matches
+  English button labels. Presenting selectors are still marked CALIBRATE. Re-run `make meet-calibrate` if Meet
+  changes: stay silent, talk, then compare the `change` lines.
 - **Redaction** is region-blur only; sensitive-text detection is a TODO.
 - Spoken-stop → backend cancel is a hook (`_on_stop`) until the backend endpoint exists.
 - Post-call diarization pipeline (recording → `GeminiBatchDiarizer` → `map_labels`) is built and tested, but not

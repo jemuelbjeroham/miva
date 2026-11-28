@@ -16,12 +16,32 @@ from .selectors import SelectorProfile
 log = logging.getLogger(__name__)
 
 _JS = """
-(s) => [...document.querySelectorAll(s.tile)].map(t => {
-  const nameEl = t.querySelector(s.name);
-  const has = (sel) => !!sel && (t.matches(sel) || !!t.querySelector(sel));
-  return { id: t.getAttribute(s.idAttr), name: nameEl ? nameEl.textContent.trim() : '',
-           speaking: has(s.speaking), self: has(s.self), presenting: has(s.presenting) };
-}).filter(x => x.id)
+(s) => {
+  // Activity tracker: last time (ms) each tile's level indicator changed. Installed once per page.
+  if (s.activity && !window.__mivaActivity) {
+    const last = window.__mivaActivity = new Map();
+    new MutationObserver((records) => {
+      for (const r of records) {
+        const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        if (!el || !el.closest(s.activity)) continue;
+        const tile = el.closest(s.tile);
+        if (tile) last.set(tile.getAttribute(s.idAttr), performance.now());
+      }
+    }).observe(document.documentElement, { subtree: true, attributes: true, childList: true, characterData: true });
+  }
+  const last = window.__mivaActivity, now = performance.now();
+  return [...document.querySelectorAll(s.tile)].map(t => {
+    const id = t.getAttribute(s.idAttr);
+    // Only this tile's own elements: Meet can nest a tile inside another (e.g. the self view floating over the
+    // main speaker), and the outer tile must not inherit the inner one's name, self marker or activity.
+    const own = (sel) => !!sel && [...t.querySelectorAll(sel)].find(e => e.closest(s.tile) === t);
+    const nameEl = own(s.name);
+    const has = (sel) => !!sel && (t.matches(sel) || !!own(sel));
+    const active = !!last && last.has(id) && now - last.get(id) < s.holdMs;
+    return { id, name: nameEl ? nameEl.textContent.trim() : '',
+             speaking: has(s.speaking) || active, self: has(s.self), presenting: has(s.presenting) };
+  }).filter(x => x.id);
+}
 """
 
 
@@ -45,6 +65,8 @@ class MeetDomWatcher:
             "speaking": selectors.tile_speaking,
             "self": selectors.tile_self,
             "presenting": selectors.tile_presenting,
+            "activity": selectors.tile_speaking_activity,
+            "holdMs": selectors.speaking_hold_ms,
         }
         self._last_roster: tuple[Participant, ...] = ()
         self._last_roster_mono = -1e9

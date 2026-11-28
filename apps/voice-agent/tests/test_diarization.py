@@ -91,6 +91,17 @@ def test_no_highlight_is_unknown_and_self_is_ignored(at, directory):
     assert a.speaker.trust == SpeakerTrust.UNKNOWN
 
 
+def test_sole_remote_participant_is_inferred_at_low_trust(at, directory):
+    attr = SpeakerAttributor(
+        timeline(at, []), roster(at, ASHA, SELF), IdentityResolver(directory, meeting_domain_restricted=True)
+    )
+    a = attr.attribute(at(0), at(2))
+    assert a.speaker.display_name == "Asha Rao" and a.reason == "sole remote participant"
+    assert a.speaker.trust == SpeakerTrust.LOW, "inferred identity never exceeds LOW, even on a restricted call"
+    two = SpeakerAttributor(timeline(at, []), roster(at, ASHA, TOM, SELF), IdentityResolver(directory))
+    assert two.attribute(at(0), at(2)).speaker.trust == SpeakerTrust.UNKNOWN, "with two others, no guessing"
+
+
 def test_post_call_label_mapping(at, directory):
     tl = timeline(at, [(0, 4, {"p-asha"}), (4, 8, {"p-tom"}), (8, 10, {"p-asha"})])
     segs = [
