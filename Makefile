@@ -56,7 +56,7 @@ meet-new:                       # MIVA creates a Meet, prints the link, and join
 	uv run --package miva-voice-agent python -m miva_voice new
 meet-join:                      # make meet-join URL=https://meet.google.com/xxx-yyyy-zzz
 	uv run --package miva-voice-agent python -m miva_voice join $(URL)
-meet-calibrate:                 # dump Meet tile DOM to fix selectors marked CALIBRATE
+meet-calibrate:                 # summarise Meet tile text + speaking changes to fix CALIBRATE selectors
 	uv run --package miva-voice-agent python -m miva_voice calibrate $(URL)
 
 deploy:

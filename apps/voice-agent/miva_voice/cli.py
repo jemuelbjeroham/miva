@@ -4,14 +4,13 @@ uv run --package miva-voice-agent python -m miva_voice signin      # one-time Go
 uv run --package miva-voice-agent python -m miva_voice harness     # open the fake Meet page and join it
 uv run --package miva-voice-agent python -m miva_voice new         # create a Meet, print the link, join it
 uv run --package miva-voice-agent python -m miva_voice join URL    # join a real Meet and print the transcript
-uv run --package miva-voice-agent python -m miva_voice calibrate URL  # dump tile DOM to fix selectors
+uv run --package miva-voice-agent python -m miva_voice calibrate URL  # summarise tile text + changes to fix selectors
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 
 from miva_config import settings
 from miva_contracts import JoinRequest
@@ -109,20 +108,22 @@ async def _harness() -> None:
 
 async def _calibrate(url: str) -> None:
     from .meet.browser import BrowserSession
+    from .meet.calibrate import TileProbe, format_sample
     from .meet.join import JoinFlow
     from .meet.selectors import MEET
 
     async with BrowserSession(settings().meet) as b:
         page = b.context.pages[0] if b.context.pages else await b.context.new_page()
         await JoinFlow(page, MEET).join(url)
-        print("In the call. Have someone talk; snapshots of every tile every 2 s (Ctrl-C to stop).")
+        probe = TileProbe(page)
+        await probe.install()
+        print("In the call. Stay silent ~6 s, talk ~6 s, silent again. A tile summary prints every 2 s (Ctrl-C).")
+        started = asyncio.get_running_loop().time()
         while True:
-            tiles = await page.evaluate(
-                "() => [...document.querySelectorAll('[data-participant-id]')].map(t => ({"
-                "id: t.getAttribute('data-participant-id'), html: t.outerHTML.slice(0, 1500)}))"
-            )
-            print(json.dumps(tiles, indent=1))
             await asyncio.sleep(2)
+            elapsed = asyncio.get_running_loop().time() - started
+            print(f"\n===== t={elapsed:4.0f}s =====")
+            print(format_sample(await probe.sample()))
 
 
 def main(argv: list[str] | None = None) -> int:

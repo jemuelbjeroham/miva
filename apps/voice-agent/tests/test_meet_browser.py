@@ -210,3 +210,22 @@ async def test_full_session_diarizes_and_answers_on_wake(tmp_path, harness):
     finally:
         await app.__aexit__(None, None, None)
     assert (tmp_path / "tr").glob("*.jsonl")
+
+
+async def test_calibration_probe_reports_names_and_speaking_changes(browser, harness, bus):
+    from miva_voice.meet.calibrate import TileProbe, format_sample
+
+    page, _ = await _page_with_bridge(browser, bus)
+    await JoinFlow(page, FAKE, 10).join(harness.url)
+    probe = TileProbe(page)
+    await probe.install()
+    await probe.install()  # idempotent: one observer, not two
+    quiet = {t["id"]: t for t in await probe.sample()}
+    assert {x["text"] for x in quiet["p-asha"]["texts"]} == {"Asha Rao"}
+    await page.evaluate("harness.setSpeaking(['p-asha'])")
+    await asyncio.sleep(0.05)  # MutationObserver callbacks are async
+    talking = {t["id"]: t for t in await probe.sample()}
+    assert [c["change"] for c in talking["p-asha"]["changed"]] == ["TILE @data-speaking: ∅ -> true"]
+    assert talking["p-asha"]["changed"][0]["count"] == 1
+    assert "data-speaking" in format_sample(list(talking.values()))
+    assert all(not t["changed"] for t in await probe.sample()), "counts reset after each sample"
