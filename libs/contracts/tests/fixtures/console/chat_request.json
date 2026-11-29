@@ -1,0 +1,18 @@
+{
+  "history": [
+    {
+      "role": "user",
+      "text": "What's wrong with CH-04?"
+    },
+    {
+      "role": "miva",
+      "text": "Audio is 180 ms late on A."
+    }
+  ],
+  "text": "Switch it to B",
+  "context": {
+    "console": "operator",
+    "source_id": "CH-04-A",
+    "incident_id": "INC-2041"
+  }
+}

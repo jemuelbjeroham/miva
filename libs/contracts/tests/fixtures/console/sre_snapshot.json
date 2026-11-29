@@ -1,0 +1,565 @@
+{
+  "generated_at": "2026-11-29T22:04:00.000Z",
+  "range": "24h",
+  "kill_switch_armed": true,
+  "kpis": {
+    "open_incidents": 7,
+    "open_incidents_delta": 5,
+    "sev1_active": 1,
+    "live_bridges": 2,
+    "pending_approvals": 2,
+    "mtta_seconds": 72,
+    "mttr_seconds": 1200,
+    "mttr_delta_seconds": -540
+  },
+  "bridges": [
+    {
+      "incident_id": "INC-2041",
+      "severity": "SEV1",
+      "title": "Lip-sync drift after encoder failover",
+      "meet_url": "https://meet.google.com/xqv-mtpr-kwe",
+      "started_at": "2026-11-29T21:25:48.000Z",
+      "participants": [
+        {
+          "display_name": "Asha Rao",
+          "is_miva": false
+        },
+        {
+          "display_name": "Leo Marsh",
+          "is_miva": false
+        },
+        {
+          "display_name": "Priya Nair",
+          "is_miva": false
+        },
+        {
+          "display_name": "Tom Okafor",
+          "is_miva": false
+        },
+        {
+          "display_name": "MIVA",
+          "is_miva": true
+        }
+      ],
+      "miva_state": "speaking",
+      "last_utterance": {
+        "speaker": "Asha Rao",
+        "text": "MIVA, what changed on encoder B in the last hour?"
+      }
+    },
+    {
+      "incident_id": "INC-2039",
+      "severity": "SEV2",
+      "title": "Subtitles missing on the 22:00 block",
+      "meet_url": "https://meet.google.com/hzn-qwpl-rta",
+      "started_at": "2026-11-29T21:42:12.000Z",
+      "participants": [
+        {
+          "display_name": "Leo Marsh",
+          "is_miva": false
+        },
+        {
+          "display_name": "Dana Kim",
+          "is_miva": false
+        },
+        {
+          "display_name": "MIVA",
+          "is_miva": true
+        }
+      ],
+      "miva_state": "listening",
+      "last_utterance": {
+        "speaker": "MIVA",
+        "text": "The subtitle file for the 22:00 block arrived 3 minutes late. I have posted the delivery log in chat."
+      }
+    }
+  ],
+  "incidents": [
+    {
+      "id": "INC-2041",
+      "severity": "SEV1",
+      "channel": "CH-04 Sports",
+      "summary": "Lip-sync drift after encoder failover",
+      "status": "executing",
+      "owner": "Asha Rao",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T21:26:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2039",
+      "severity": "SEV2",
+      "channel": "CH-11 Kids",
+      "summary": "Subtitles missing on the 22:00 block",
+      "status": "escalated",
+      "owner": "Leo Marsh",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T20:52:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2038",
+      "severity": "SEV2",
+      "channel": "CH-02 News 24",
+      "summary": "Loudness above target in ad breaks",
+      "status": "mitigated",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T19:59:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2036",
+      "severity": "SEV3",
+      "channel": "CH-07 Movies",
+      "summary": "Guide shows the wrong next title",
+      "status": "triaged",
+      "owner": "Priya Nair",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T18:24:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2035",
+      "severity": "SEV3",
+      "channel": "CH-09 Music",
+      "summary": "Logo misaligned after graphics update",
+      "status": "mitigated",
+      "owner": "Tom Okafor",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T17:02:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2034",
+      "severity": "SEV3",
+      "channel": "CH-12 Weather",
+      "summary": "Ticker font fallback on lower third",
+      "status": "review",
+      "owner": "Dana Kim",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T15:14:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2033",
+      "severity": "SEV4",
+      "channel": "CH-05 Sports 2",
+      "summary": "Probe flapping on B feed",
+      "status": "triaged",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T14:04:00.000Z",
+      "resolved_at": null,
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2032",
+      "severity": "SEV2",
+      "channel": "CH-02 News 24",
+      "summary": "Loudness spike on promo",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T13:04:00.000Z",
+      "resolved_at": "2026-11-29T13:24:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2031",
+      "severity": "SEV2",
+      "channel": "CH-11 Kids",
+      "summary": "Late subtitle file",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T11:54:00.000Z",
+      "resolved_at": "2026-11-29T12:14:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2030",
+      "severity": "SEV2",
+      "channel": "CH-02 News 24",
+      "summary": "Ad break audio clipped",
+      "status": "closed",
+      "owner": "Leo Marsh",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T10:24:00.000Z",
+      "resolved_at": "2026-11-29T11:14:00.000Z",
+      "resolved_by_miva": false
+    },
+    {
+      "id": "INC-2029",
+      "severity": "SEV2",
+      "channel": "CH-07 Movies",
+      "summary": "Aspect ratio flag wrong",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T08:24:00.000Z",
+      "resolved_at": "2026-11-29T08:44:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2028",
+      "severity": "SEV3",
+      "channel": "CH-03 Business",
+      "summary": "Stale market ticker",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T07:04:00.000Z",
+      "resolved_at": "2026-11-29T07:24:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2027",
+      "severity": "SEV2",
+      "channel": "CH-02 News 24",
+      "summary": "Loudness drift on live link",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T05:24:00.000Z",
+      "resolved_at": "2026-11-29T05:54:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2026",
+      "severity": "SEV3",
+      "channel": "CH-10 Regional",
+      "summary": "Regional opt-out late by 2 s",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T03:44:00.000Z",
+      "resolved_at": "2026-11-29T03:54:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2025",
+      "severity": "SEV2",
+      "channel": "CH-11 Kids",
+      "summary": "Subtitle drift",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T02:04:00.000Z",
+      "resolved_at": "2026-11-29T02:24:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2024",
+      "severity": "SEV2",
+      "channel": "CH-04 Sports",
+      "summary": "Encoder A CPU high",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-29T00:24:00.000Z",
+      "resolved_at": "2026-11-29T00:44:00.000Z",
+      "resolved_by_miva": true
+    },
+    {
+      "id": "INC-2023",
+      "severity": "SEV3",
+      "channel": "CH-09 Music",
+      "summary": "EPG gap",
+      "status": "closed",
+      "owner": "MIVA",
+      "owning_team": "playout_sre",
+      "created_at": "2026-11-28T23:04:00.000Z",
+      "resolved_at": "2026-11-28T23:24:00.000Z",
+      "resolved_by_miva": true
+    }
+  ],
+  "activity": [
+    {
+      "id": "ACT-7",
+      "ts": "2026-11-29T22:01:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Planner",
+      "summary": "proposed switching CH-04 to the backup encoder",
+      "tool": "switch_encoder",
+      "outcome": "pending_approval",
+      "detail": "high risk"
+    },
+    {
+      "id": "ACT-6",
+      "ts": "2026-11-29T21:58:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Voice",
+      "summary": "posted the failover timeline in Meet chat",
+      "tool": "meet_chat_send",
+      "outcome": "ok",
+      "detail": null
+    },
+    {
+      "id": "ACT-5",
+      "ts": "2026-11-29T21:55:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Executor",
+      "summary": "checked asset status on CH-04",
+      "tool": "get_asset_status",
+      "outcome": "ok",
+      "detail": "B copy healthy"
+    },
+    {
+      "id": "ACT-4",
+      "ts": "2026-11-29T21:51:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Research",
+      "summary": "searched known lip-sync issues after failover",
+      "tool": "web_search",
+      "outcome": "ok",
+      "detail": "5 results"
+    },
+    {
+      "id": "ACT-3",
+      "ts": "2026-11-29T21:44:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Voice",
+      "summary": "joined the INC-2041 bridge",
+      "tool": null,
+      "outcome": "info",
+      "detail": "4 people"
+    },
+    {
+      "id": "ACT-2",
+      "ts": "2026-11-29T21:43:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Orchestrator",
+      "summary": "opened a bridge and paged playout on-call",
+      "tool": "meeting_create",
+      "outcome": "ok",
+      "detail": "invites sent"
+    },
+    {
+      "id": "ACT-1",
+      "ts": "2026-11-29T21:42:00.000Z",
+      "incident_id": "INC-2041",
+      "agent": "Triage",
+      "summary": "classified the alert as SEV1",
+      "tool": null,
+      "outcome": "info",
+      "detail": "Jev · confidence 0.94"
+    }
+  ],
+  "approvals": [
+    {
+      "token": "PA-91f2",
+      "request": {
+        "incident_id": "INC-2041",
+        "tool": "switch_encoder",
+        "args": {
+          "channel": "CH-04",
+          "to": "backup"
+        },
+        "requested_by": "Planner"
+      },
+      "readback": "Switch CH-04 to the backup encoder",
+      "approver_roles": [
+        "playout_lead"
+      ],
+      "risk_tier": "high",
+      "expires_at": "2026-11-29T22:08:12.000Z"
+    },
+    {
+      "token": "PA-77ac",
+      "request": {
+        "incident_id": "INC-2038",
+        "tool": "mute_alert",
+        "args": {
+          "channel": "CH-02",
+          "minutes": 30
+        },
+        "requested_by": "Executor"
+      },
+      "readback": "Mute the CH-02 loudness alert for 30 minutes",
+      "approver_roles": [
+        "sre_oncall"
+      ],
+      "risk_tier": "medium",
+      "expires_at": "2026-11-29T22:13:30.000Z"
+    }
+  ],
+  "channels": [
+    {
+      "id": "CH-01",
+      "name": "News",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-02",
+      "name": "News 24",
+      "state": "degraded",
+      "reason": "Loudness"
+    },
+    {
+      "id": "CH-03",
+      "name": "Business",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-04",
+      "name": "Sports",
+      "state": "down",
+      "reason": "Lip-sync fault"
+    },
+    {
+      "id": "CH-05",
+      "name": "Sports 2",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-06",
+      "name": "Lifestyle",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-07",
+      "name": "Movies",
+      "state": "degraded",
+      "reason": "Guide data"
+    },
+    {
+      "id": "CH-08",
+      "name": "Docs",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-09",
+      "name": "Music",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-10",
+      "name": "Regional",
+      "state": "on_air",
+      "reason": null
+    },
+    {
+      "id": "CH-11",
+      "name": "Kids",
+      "state": "degraded",
+      "reason": "Subtitles"
+    },
+    {
+      "id": "CH-12",
+      "name": "Weather",
+      "state": "on_air",
+      "reason": null
+    }
+  ],
+  "opened_per_hour": [
+    {
+      "start": "2026-11-28T23:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T00:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T01:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T02:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T03:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T04:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T05:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T06:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T07:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T08:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T09:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T10:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T11:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T12:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T13:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T14:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T15:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T16:00:00.000Z",
+      "opened": 0
+    },
+    {
+      "start": "2026-11-29T17:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T18:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T19:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T20:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T21:00:00.000Z",
+      "opened": 1
+    },
+    {
+      "start": "2026-11-29T22:00:00.000Z",
+      "opened": 0
+    }
+  ]
+}

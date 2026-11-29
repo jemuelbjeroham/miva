@@ -1,0 +1,62 @@
+{
+  "type": "sources",
+  "sources": [
+    {
+      "id": "CH-01-A",
+      "channel": "CH-01",
+      "name": "News",
+      "side": "A",
+      "role": "playout",
+      "group": "Playout A",
+      "on_air": true,
+      "status": "ok",
+      "alarms": [],
+      "metrics": {
+        "loudness_lufs": -23,
+        "audio_dbfs": [
+          -12,
+          -13.5
+        ],
+        "lipsync_ms": 0,
+        "video_format": "1080i50",
+        "encoder": "ENC-A01",
+        "timecode": "22:04:00:00"
+      },
+      "thumbnail_url": "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20320%20180%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220.4%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%233a4f8c%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230e1530%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M122%20150v-52a26%2026%200%200%201%2052%200v52z%22%20fill%3D%22%230a0f1e%22%20opacity%3D%22.55%22%2F%3E%3Ccircle%20cx%3D%22148%22%20cy%3D%2262%22%20r%3D%2215%22%20fill%3D%22%230a0f1e%22%20opacity%3D%22.55%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22140%22%20width%3D%22170%22%20height%3D%2220%22%20fill%3D%22%230b1120%22%20opacity%3D%22.8%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22140%22%20width%3D%224%22%20height%3D%2220%22%20fill%3D%22%237c8cff%22%2F%3E%3C%2Fsvg%3E",
+      "updated_at": "2026-11-29T22:04:00.000Z"
+    },
+    {
+      "id": "CH-02-A",
+      "channel": "CH-02",
+      "name": "News 24",
+      "side": "A",
+      "role": "playout",
+      "group": "Playout A",
+      "on_air": true,
+      "status": "warning",
+      "alarms": [
+        {
+          "kind": "loudness",
+          "severity": "warning",
+          "since": "2026-11-29T21:58:00.000Z",
+          "value": "-14 LUFS",
+          "incident_id": "INC-2038",
+          "miva_note": "Ad break only; monitoring"
+        }
+      ],
+      "metrics": {
+        "loudness_lufs": -14,
+        "audio_dbfs": [
+          -4,
+          -5.5
+        ],
+        "lipsync_ms": 0,
+        "video_format": "1080i50",
+        "encoder": "ENC-A02",
+        "timecode": "22:04:00:00"
+      },
+      "thumbnail_url": "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20320%20180%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220.4%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%233a4f8c%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230e1530%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22320%22%20height%3D%22180%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M122%20150v-52a26%2026%200%200%201%2052%200v52z%22%20fill%3D%22%230a0f1e%22%20opacity%3D%22.55%22%2F%3E%3Ccircle%20cx%3D%22148%22%20cy%3D%2262%22%20r%3D%2215%22%20fill%3D%22%230a0f1e%22%20opacity%3D%22.55%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22140%22%20width%3D%22170%22%20height%3D%2220%22%20fill%3D%22%230b1120%22%20opacity%3D%22.8%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%22140%22%20width%3D%224%22%20height%3D%2220%22%20fill%3D%22%237c8cff%22%2F%3E%3C%2Fsvg%3E",
+      "updated_at": "2026-11-29T22:04:00.000Z"
+    }
+  ]
+}

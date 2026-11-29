@@ -1,0 +1,49 @@
+{
+  "records": [
+    {
+      "ts": "2026-11-29T22:04:00.000Z",
+      "level": "info",
+      "service": "ui",
+      "event": "wall.select",
+      "session_id": "console-3f0c",
+      "console": "operator",
+      "trace_id": null,
+      "incident_id": null,
+      "source_id": "CH-04-A",
+      "fields": {}
+    },
+    {
+      "ts": "2026-11-29T22:04:00.000Z",
+      "level": "warn",
+      "service": "ui",
+      "event": "http.failed",
+      "session_id": "console-3f0c",
+      "console": "operator",
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "incident_id": null,
+      "source_id": null,
+      "fields": {
+        "method": "GET",
+        "route": "/operator/overview",
+        "status": 503,
+        "ms": 41
+      }
+    },
+    {
+      "ts": "2026-11-29T22:04:00.000Z",
+      "level": "info",
+      "service": "ui",
+      "event": "chat.sent",
+      "session_id": "console-3f0c",
+      "console": "operator",
+      "trace_id": null,
+      "incident_id": "INC-2041",
+      "source_id": "CH-04-A",
+      "fields": {
+        "chars": 14,
+        "history_turns": 2
+      }
+    }
+  ],
+  "dropped": 0
+}

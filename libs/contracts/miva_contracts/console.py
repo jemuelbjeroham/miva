@@ -1,0 +1,347 @@
+"""Wire models for the web consoles (apps/ui): the SRE console (`/sre/*`) and the operator console (`/operator/*`).
+
+The UI mirrors these in `apps/ui/src/contracts.ts` (same snake_case field names). The UI's mock adapters export
+sample payloads to `libs/contracts/tests/fixtures/console/`, and `tests/test_console.py` validates them here, so the
+two sides cannot drift silently. Models reject unknown fields.
+
+Text from people, logs and probes (summaries, transcript lines, chat, alarm notes) is UNTRUSTED.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .models import IncidentStatus, PendingAction, RiskTier, Severity, Team, TimelineEntry
+
+
+class _Wire(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+TimeRange = Literal["1h", "24h", "7d"]
+
+# ================================================================== SRE console
+
+
+class IncidentRow(_Wire):
+    """An incident as the console lists it (Classification flattened, owner resolved)."""
+
+    id: str
+    severity: Severity
+    channel: str
+    summary: str  # UNTRUSTED
+    status: IncidentStatus
+    owner: str  # person's display name, or "MIVA"
+    owning_team: Team | None = None
+    created_at: datetime
+    resolved_at: datetime | None = None
+    resolved_by_miva: bool = False
+
+
+class BridgeParticipant(_Wire):
+    display_name: str
+    is_miva: bool = False
+
+
+class LastUtterance(_Wire):
+    speaker: str
+    text: str  # UNTRUSTED
+
+
+class Bridge(_Wire):
+    """A live Meet bridge: the voice agent's MeetingStatus joined with its incident."""
+
+    incident_id: str
+    severity: Severity
+    title: str  # UNTRUSTED
+    meet_url: str
+    started_at: datetime
+    participants: list[BridgeParticipant]
+    miva_state: Literal["listening", "thinking", "speaking", "away"]
+    last_utterance: LastUtterance | None = None
+
+
+class ActivityItem(_Wire):
+    id: str
+    ts: datetime
+    incident_id: str | None = None
+    agent: str
+    summary: str
+    tool: str | None = None
+    outcome: Literal["ok", "failed", "pending_approval", "denied", "info"]
+    detail: str | None = None
+
+
+class ChannelHealth(_Wire):
+    id: str
+    name: str
+    state: Literal["on_air", "degraded", "down"]
+    reason: str | None = None
+
+
+class Kpis(_Wire):
+    open_incidents: int
+    open_incidents_delta: int
+    sev1_active: int
+    live_bridges: int
+    pending_approvals: int
+    mtta_seconds: float
+    mttr_seconds: float
+    mttr_delta_seconds: float
+
+
+class HourBucket(_Wire):
+    start: datetime
+    opened: int
+
+
+class PendingApproval(PendingAction):
+    """PendingAction plus its risk tier from policies/actions.yaml (for ranking and colour in the consoles)."""
+
+    model_config = ConfigDict(extra="forbid")
+    risk_tier: RiskTier
+
+
+class SreSnapshot(_Wire):
+    """GET /sre/overview?range=1h|24h|7d"""
+
+    generated_at: datetime
+    range: TimeRange
+    kill_switch_armed: bool
+    kpis: Kpis
+    bridges: list[Bridge]
+    incidents: list[IncidentRow]
+    activity: list[ActivityItem]
+    approvals: list[PendingApproval]
+    channels: list[ChannelHealth]
+    opened_per_hour: list[HourBucket]
+
+
+class ConsoleEvent(_Wire):
+    """Frame on WS /events. Consoles refetch their snapshot when one arrives."""
+
+    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch"]
+    incident_id: str | None = None
+    ts: datetime
+
+
+class ApprovalDecision(_Wire):
+    """Body of POST /sre/approvals/{token} and /operator/approvals/{token}. The approver comes from the session."""
+
+    approved: bool
+
+
+# ------------------------------------------------------------------ custom widgets
+class WidgetFilter(_Wire):
+    severity: list[Severity] | None = None
+    status: list[IncidentStatus] | None = None
+    channel: list[str] | None = None
+    window: TimeRange
+
+
+class WidgetSpec(_Wire):
+    """A widget MIVA drafts in chat. Data, never code: the console evaluates it with a fixed set of filters."""
+
+    id: Annotated[str, Field(pattern=r"^[\w-]{1,64}$")]
+    title: Annotated[str, Field(max_length=120)]
+    source: Literal["incidents"]
+    filter: WidgetFilter
+    group_by: Literal["channel", "severity", "status", "owner"]
+    viz: Literal["bars", "table", "stat"]
+
+
+# ================================================================== chat (both consoles)
+
+
+class ChatTurn(_Wire):
+    role: Literal["user", "miva"]
+    text: str
+
+
+class ChatContext(_Wire):
+    """What the person is looking at; lets MIVA resolve "this source". Never grants anything."""
+
+    console: Literal["sre", "operator"]
+    source_id: str | None = None
+    incident_id: str | None = None
+
+
+class ChatRequest(_Wire):
+    """POST /sre/chat and /operator/chat (reply: text/event-stream of ChatEvent)."""
+
+    history: Annotated[list[ChatTurn], Field(max_length=40)]
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+    context: ChatContext | None = None
+
+
+class ChatText(_Wire):
+    type: Literal["text"]
+    delta: str
+
+
+class ChatWidget(_Wire):
+    type: Literal["widget"]
+    spec: WidgetSpec
+
+
+class ChatError(_Wire):
+    type: Literal["error"]
+    message: str
+
+
+class ChatDone(_Wire):
+    type: Literal["done"]
+
+
+ChatEvent = Annotated[ChatText | ChatWidget | ChatError | ChatDone, Field(discriminator="type")]
+
+# ================================================================== operator console
+
+AlarmKind = Literal["black", "freeze", "silence", "loudness", "lipsync", "subtitles", "no_signal"]
+
+
+class SourceAlarm(_Wire):
+    kind: AlarmKind
+    severity: Literal["warning", "critical"]
+    since: datetime
+    value: str | None = None  # "+180 ms", "-14 LUFS"
+    incident_id: str | None = None
+    miva_note: str | None = None
+
+
+class SourceMetrics(_Wire):
+    loudness_lufs: float | None = None
+    audio_dbfs: tuple[float, float] | None = None  # L, R peak
+    lipsync_ms: float | None = None  # + = audio late
+    video_format: str | None = None
+    encoder: str | None = None
+    timecode: str | None = None
+
+
+class SourceState(_Wire):
+    """One multiviewer input (a channel's A/B playout, a contribution feed, a studio) with its alarms and meters."""
+
+    id: str
+    channel: str | None = None
+    name: str
+    side: Literal["A", "B"] | None = None
+    role: Literal["playout", "backup", "contribution", "studio"]
+    group: str
+    on_air: bool
+    status: Literal["ok", "warning", "critical", "idle"]
+    alarms: list[SourceAlarm]
+    metrics: SourceMetrics
+    thumbnail_url: str | None = None
+    updated_at: datetime
+
+
+class WallCell(_Wire):
+    source_id: str
+    x: Annotated[int, Field(ge=0)]
+    y: Annotated[int, Field(ge=0)]
+    w: Annotated[int, Field(ge=1)] = 1
+    h: Annotated[int, Field(ge=1)] = 1
+
+
+class WallLayout(_Wire):
+    """The multiviewer's layout, mirrored so the console matches the physical wall."""
+
+    id: str
+    name: str
+    multiviewer_id: str
+    columns: Annotated[int, Field(ge=1, le=12)]
+    rows: Annotated[int, Field(ge=1, le=12)]
+    cells: list[WallCell]
+
+
+class MultiviewerLink(_Wire):
+    id: str
+    name: str
+    status: Literal["live", "stale", "offline"]
+    synced_at: datetime
+
+
+class Seat(_Wire):
+    """The signed-in desk, derived by the backend from the session."""
+
+    seat_id: str
+    room: str
+    desk: str
+    display_name: str
+    role: str | None = None
+
+
+class LayoutRef(_Wire):
+    id: str
+    name: str
+
+
+class OperatorSnapshot(_Wire):
+    """GET /operator/overview?layout=<id>"""
+
+    generated_at: datetime
+    seat: Seat
+    multiviewer: MultiviewerLink
+    layout: WallLayout
+    layouts: list[LayoutRef]
+    kill_switch_armed: bool
+    approvals: list[PendingApproval]
+    bridges: list[Bridge]
+
+
+class MetricSeries(_Wire):
+    source_id: str
+    metric: Literal["lipsync_ms", "loudness_lufs"]
+    unit: str
+    points: list[tuple[datetime, float]]
+
+
+class SourceDetail(_Wire):
+    """GET /operator/sources/{id}"""
+
+    source_id: str
+    pair_id: str | None = None
+    incident_id: str | None = None
+    history: list[MetricSeries]
+    timeline: list[TimelineEntry]
+
+
+class SourceStreamFrame(_Wire):
+    """Frame on WS /operator/sources/stream: changed sources only."""
+
+    type: Literal["sources"]
+    sources: list[SourceState]
+
+
+# ================================================================== UI logs
+
+LogLevel = Literal["debug", "info", "warn", "error"]
+LogValue = str | int | float | bool | None
+
+
+class UiLogRecord(_Wire):
+    """One structured log line from a console. Same correlation keys as the services' JSON logs.
+
+    `fields` carries counts, ids and timings only: the UI never logs chat text, transcripts or alarm notes.
+    """
+
+    ts: datetime
+    level: LogLevel
+    service: Literal["ui"]
+    event: Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[a-z][a-z0-9_.]*$")]
+    session_id: Annotated[str, Field(max_length=80)]
+    console: Literal["sre", "operator"] | None = None
+    trace_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    incident_id: str | None = None
+    source_id: str | None = None
+    fields: Annotated[dict[Annotated[str, Field(max_length=60)], LogValue], Field(max_length=40)] = {}
+
+
+class UiLogBatch(_Wire):
+    """POST /ui/logs: the browser's buffered log lines (fire and forget; 202)."""
+
+    records: Annotated[list[UiLogRecord], Field(min_length=1, max_length=200)]
+    dropped: Annotated[int, Field(ge=0)] = 0  # lines the browser dropped because its buffer was full

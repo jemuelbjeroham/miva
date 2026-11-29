@@ -1,0 +1,29 @@
+[
+  {
+    "type": "text",
+    "delta": "Here is "
+  },
+  {
+    "type": "widget",
+    "spec": {
+      "id": "w-sev2-week",
+      "title": "SEV2 incidents by channel, this week",
+      "source": "incidents",
+      "filter": {
+        "severity": [
+          "SEV2"
+        ],
+        "window": "7d"
+      },
+      "group_by": "channel",
+      "viz": "bars"
+    }
+  },
+  {
+    "type": "error",
+    "message": "x"
+  },
+  {
+    "type": "done"
+  }
+]

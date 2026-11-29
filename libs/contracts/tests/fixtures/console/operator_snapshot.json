@@ -1,0 +1,183 @@
+{
+  "generated_at": "2026-11-29T22:04:00.000Z",
+  "seat": {
+    "seat_id": "seat-cr2-d3",
+    "room": "Control room 2",
+    "desk": "Desk 3",
+    "display_name": "Asha Rao",
+    "role": "playout_lead"
+  },
+  "multiviewer": {
+    "id": "MV-2",
+    "name": "MV-2",
+    "status": "live",
+    "synced_at": "2026-11-29T22:03:58.000Z"
+  },
+  "layout": {
+    "id": "evening-4x4",
+    "name": "Evening 4×4",
+    "multiviewer_id": "MV-2",
+    "columns": 4,
+    "rows": 4,
+    "cells": [
+      {
+        "source_id": "CH-04-A",
+        "x": 0,
+        "y": 0,
+        "w": 2,
+        "h": 2
+      },
+      {
+        "source_id": "CH-01-A",
+        "x": 2,
+        "y": 0,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-02-A",
+        "x": 3,
+        "y": 0,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-03-A",
+        "x": 2,
+        "y": 1,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-04-B",
+        "x": 3,
+        "y": 1,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-05-A",
+        "x": 0,
+        "y": 2,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-06-A",
+        "x": 1,
+        "y": 2,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-07-A",
+        "x": 2,
+        "y": 2,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-08-A",
+        "x": 3,
+        "y": 2,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-09-A",
+        "x": 0,
+        "y": 3,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "CH-11-A",
+        "x": 1,
+        "y": 3,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "LINK-1",
+        "x": 2,
+        "y": 3,
+        "w": 1,
+        "h": 1
+      },
+      {
+        "source_id": "STU-2",
+        "x": 3,
+        "y": 3,
+        "w": 1,
+        "h": 1
+      }
+    ]
+  },
+  "layouts": [
+    {
+      "id": "evening-4x4",
+      "name": "Evening 4×4"
+    },
+    {
+      "id": "sports-3x3",
+      "name": "Sports focus 3×3"
+    }
+  ],
+  "kill_switch_armed": true,
+  "approvals": [
+    {
+      "token": "PA-91f2",
+      "request": {
+        "incident_id": "INC-2041",
+        "tool": "switch_encoder",
+        "args": {
+          "channel": "CH-04",
+          "to": "backup"
+        },
+        "requested_by": "Planner"
+      },
+      "readback": "Switch CH-04 to the backup encoder",
+      "approver_roles": [
+        "playout_lead"
+      ],
+      "risk_tier": "high",
+      "expires_at": "2026-11-29T22:08:12.000Z"
+    }
+  ],
+  "bridges": [
+    {
+      "incident_id": "INC-2041",
+      "severity": "SEV1",
+      "title": "Lip-sync drift after encoder failover",
+      "meet_url": "https://meet.google.com/xqv-mtpr-kwe",
+      "started_at": "2026-11-29T21:25:48.000Z",
+      "participants": [
+        {
+          "display_name": "Asha Rao",
+          "is_miva": false
+        },
+        {
+          "display_name": "Leo Marsh",
+          "is_miva": false
+        },
+        {
+          "display_name": "Priya Nair",
+          "is_miva": false
+        },
+        {
+          "display_name": "Tom Okafor",
+          "is_miva": false
+        },
+        {
+          "display_name": "MIVA",
+          "is_miva": true
+        }
+      ],
+      "miva_state": "speaking",
+      "last_utterance": {
+        "speaker": "Asha Rao",
+        "text": "MIVA, what changed on encoder B in the last hour?"
+      }
+    }
+  ]
+}
