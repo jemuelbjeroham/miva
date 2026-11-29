@@ -1,5 +1,16 @@
 /** In-browser stand-ins for the backend and voice agent. Same ports as the live adapters; no network. */
-import type { AlertEvent, ChatContext, ChatEvent, ChatTurn, ConsoleEvent, ConsoleFrame, Severity, TimeRange, WidgetSpec } from "../../contracts";
+import type {
+  AlertEvent,
+  ChatContext,
+  ChatEvent,
+  ChatTurn,
+  ConsoleEvent,
+  ConsoleFrame,
+  IncidentSummary,
+  Severity,
+  TimeRange,
+  WidgetSpec,
+} from "../../contracts";
 import type { LinkStatus, MivaChat, SreDataSource, Unsubscribe, VoiceLink, VoiceState } from "../ports";
 import { buildSnapshot, seedState, type MockState } from "./sampleData";
 
@@ -55,6 +66,24 @@ export class MockSreData implements SreDataSource {
   async snapshot(range: TimeRange, signal?: AbortSignal) {
     if (this.latencyMs) await sleep(this.latencyMs, signal);
     return structuredClone(buildSnapshot(this.state, range, this.clock()));
+  }
+
+  async summaries(signal?: AbortSignal) {
+    if (this.latencyMs) await sleep(this.latencyMs, signal);
+    return structuredClone(this.state.summaries);
+  }
+
+  /** What the backend keeps: the approved text (sample data: it just leaves the review queue). */
+  approved: { incident_id: string; summary: IncidentSummary }[] = [];
+
+  async approveSummary(incidentId: string, summary: IncidentSummary) {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    if (!this.state.summaries.some((s) => s.incident_id === incidentId)) throw new Error("No summary is waiting for review on that incident.");
+    this.state.summaries = this.state.summaries.filter((s) => s.incident_id !== incidentId);
+    this.approved.push({ incident_id: incidentId, summary: structuredClone(summary) });
+    this.push("Summarizer", `summary approved for ${incidentId}`, null, "ok", "stored on the incident", incidentId);
+    const event: ConsoleEvent = { type: "summary", incident_id: incidentId, ts: new Date(this.clock()).toISOString() };
+    this.listeners.forEach((l) => l(event));
   }
 
   subscribe(onEvent: (e: ConsoleFrame) => void, onStatus?: (s: LinkStatus) => void): Unsubscribe {

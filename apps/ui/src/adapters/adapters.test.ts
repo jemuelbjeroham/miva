@@ -79,6 +79,18 @@ describe("HttpSreData", () => {
     expect(JSON.parse(init.body)).toEqual({ approved: false });
   });
 
+  it("lists summaries to review and POSTs only the approved summary", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(ok([])).mockResolvedValueOnce(ok({ status: "approved" }));
+    const src = new HttpSreData("http://api", fetcher);
+    expect(await src.summaries()).toEqual([]);
+    const summary = { headline: "h", what_happened: "w", impact: "", root_cause: null, resolution: null, what_worked: [], follow_ups: [] };
+    await src.approveSummary("INC 9", summary);
+    expect(fetcher.mock.calls.map((c) => c[0])).toEqual(["http://api/sre/summaries", "http://api/sre/summaries/INC%209"]);
+    const init = fetcher.mock.calls[1][1];
+    expect(init).toMatchObject({ method: "POST", credentials: "include" });
+    expect(JSON.parse(init.body)).toEqual({ summary });
+  });
+
   it("surfaces the backend's error detail", async () => {
     const fetcher = vi.fn().mockResolvedValue(ok({ detail: "approval expired" }, 409));
     const err = await new HttpSreData("http://api", fetcher).decide("t", true).catch((e) => e);

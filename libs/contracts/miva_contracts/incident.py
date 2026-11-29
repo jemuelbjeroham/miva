@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .models import FaultDomain, IncidentStatus, LogEvent, Severity, Signal, Team, TimelineEntry
+from .models import FaultDomain, IncidentStatus, LogEvent, Severity, Signal, Team, TimelineEntry, Utterance
 
 
 def _now() -> datetime:
@@ -212,6 +212,104 @@ class TroubleshootingSection(_Strict):
     error: str | None = None
 
 
+# ================================================================== learning loop: meeting -> summary -> knowledge
+
+
+class MeetingTranscript(_Strict):
+    """POST /meetings/transcript (voice agent -> backend) when MIVA leaves a bridge. Every line is UNTRUSTED."""
+
+    incident_id: str
+    session_id: str
+    meet_url: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime = Field(default_factory=_now)
+    utterances: list[Utterance] = Field(default_factory=list, max_length=5000)
+
+
+Line = Annotated[str, Field(max_length=300)]
+
+
+class IncidentSummary(_Strict):
+    """What the summarizer drafts and the SRE edits and approves. Model-written text is UNTRUSTED until approved."""
+
+    headline: Annotated[str, Field(min_length=1, max_length=160)]
+    what_happened: Annotated[str, Field(min_length=1, max_length=1500)]
+    impact: Annotated[str, Field(max_length=500)]
+    root_cause: Annotated[str | None, Field(max_length=600)] = None  # None: not established on the call
+    resolution: Annotated[str | None, Field(max_length=600)] = None  # what fixed it / what is holding it
+    what_worked: list[Line] = Field(default_factory=list, max_length=8)  # checks / actions that helped
+    follow_ups: list[Line] = Field(default_factory=list, max_length=10)
+
+
+class SummarySection(_Strict):
+    """Written only by the summarizer: the draft, then (after the SRE's review) the approved version."""
+
+    status: Literal["drafting", "pending_review", "approved", "failed"]
+    source: Literal["model", "template"] | None = None  # template = no model available
+    draft: IncidentSummary | None = None
+    approved: IncidentSummary | None = None
+    edited: bool = False  # the reviewer changed the draft before approving
+    session_id: str | None = None
+    utterances: int = 0
+    drafted_at: datetime | None = None
+    reviewed_by: str | None = None  # transport identity, never model output
+    reviewed_at: datetime | None = None
+    error: str | None = None
+
+
+class ClosureSection(_Strict):
+    closed_at: datetime = Field(default_factory=_now)
+    closed_by: str  # transport identity
+    resolution_note: Annotated[str | None, Field(max_length=1000)] = None  # written by the person closing
+    learned: bool = False  # added to incident knowledge (needs an approved summary or a resolution note)
+
+
+class PastIncident(_Strict):
+    """A closed incident as the knowledge base keeps it: the issue, the reviewed summary and its metadata.
+
+    Built by code from the closed IncidentState (`learning/records.py`); the troubleshooting agent reads these.
+    """
+
+    incident_id: str
+    opened_at: datetime
+    closed_at: datetime
+    duration_s: float
+    channel: str | None = None
+    rule_id: str | None = None
+    related_rules: list[str] = Field(default_factory=list)
+    fault_domain: FaultDomain | None = None
+    severity: Severity | None = None
+    owning_team: Team | None = None
+    issue: str  # the detector's summary (UNTRUSTED)
+    summary: IncidentSummary | None = None  # approved version only
+    resolution_note: str | None = None
+    plan_summary: str | None = None  # the initial troubleshooting plan, for contrast with what really happened
+    citations: list[str] = Field(default_factory=list)  # runbooks / incidents the plan used
+    reviewed_by: str | None = None
+
+    def text(self) -> str:
+        """Searchable text (and, later, what gets embedded)."""
+        s = self.summary
+        parts = [self.issue, self.resolution_note or ""]
+        if s:
+            parts += [s.headline, s.what_happened, s.root_cause or "", s.resolution or "", *s.what_worked]
+        return "\n".join(p for p in parts if p)
+
+
+class TroubleshootRequest(_Strict):
+    """POST /troubleshoot: someone asks MIVA to troubleshoot an issue (chat / voice), no incident needed."""
+
+    text: Annotated[str, Field(min_length=3, max_length=1000)]  # UNTRUSTED
+    channel: Annotated[str | None, Field(max_length=40)] = None
+
+
+class TroubleshootAdvice(_Strict):
+    plan: TroubleshootingPlan | None
+    source: Literal["model", "runbook", "none"]
+    evidence: dict[str, int] = Field(default_factory=dict)
+    past_incidents: list[str] = Field(default_factory=list)  # ids of the closed incidents it learned from
+
+
 class AgentRun(_Strict):
     status: Literal["running", "done", "failed", "skipped", "timed_out"]
     started_at: datetime = Field(default_factory=_now)
@@ -219,7 +317,7 @@ class AgentRun(_Strict):
     error: str | None = None
 
 
-SectionName = Literal["detection", "severity", "alert", "bridge", "troubleshooting"]
+SectionName = Literal["detection", "severity", "alert", "bridge", "troubleshooting", "meeting_summary", "closure"]
 
 # The only component allowed to write each section (enforced by the state store).
 SECTION_OWNERS: dict[str, str] = {
@@ -228,6 +326,8 @@ SECTION_OWNERS: dict[str, str] = {
     "alert": "alert_notifier",
     "bridge": "meeting_manager",
     "troubleshooting": "troubleshooting_agent",
+    "meeting_summary": "summarizer",
+    "closure": "controller",
 }
 
 SECTION_MODELS: dict[str, type[BaseModel]] = {
@@ -236,6 +336,8 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "alert": AlertSection,
     "bridge": BridgeSection,
     "troubleshooting": TroubleshootingSection,
+    "meeting_summary": SummarySection,
+    "closure": ClosureSection,
 }
 
 
@@ -254,6 +356,8 @@ class IncidentState(_Strict):
     alert: AlertSection | None = None
     bridge: BridgeSection | None = None
     troubleshooting: TroubleshootingSection | None = None
+    meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
+    closure: ClosureSection | None = None
     agents: dict[str, AgentRun] = Field(default_factory=dict)
     timeline: list[TimelineEntry] = Field(default_factory=list)  # newest last, capped
 
@@ -268,6 +372,13 @@ class StateChange(_Strict):
 
 
 __all__ = [
+    "TroubleshootRequest",
+    "TroubleshootAdvice",
+    "SummarySection",
+    "PastIncident",
+    "MeetingTranscript",
+    "IncidentSummary",
+    "ClosureSection",
     "AbsenceRule",
     "AgentRun",
     "AlertSection",

@@ -11,6 +11,8 @@ import type {
   SourceDetail,
   SourceState,
   SreSnapshot,
+  SummaryForReview,
+  IncidentSummary,
   TimeRange,
   WidgetSpec,
 } from "../contracts";
@@ -56,6 +58,10 @@ export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
   snapshot(range: TimeRange, signal?: AbortSignal): Promise<SreSnapshot>;
   /** Stop a critical alert's sound and glow for everyone. Who acknowledged comes from the session. */
   acknowledgeAlert(incidentId: string): Promise<void>;
+  /** Meeting summaries the summarizer drafted after a bridge call, waiting for an SRE's review. */
+  summaries(signal?: AbortSignal): Promise<SummaryForReview[]>;
+  /** Approve a summary (as drafted or edited). It is then stored on the incident and learned when it closes. */
+  approveSummary(incidentId: string, summary: IncidentSummary): Promise<void>;
 }
 
 /** Where the SRE dashboard layout is kept (this browser now; the user's profile on the backend later). */

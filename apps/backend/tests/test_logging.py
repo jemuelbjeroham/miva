@@ -56,3 +56,69 @@ async def test_a_refused_write_is_logged_as_an_error(caplog):
     with pytest.raises(SectionOwnershipError):
         await store.put_section(inc, "bridge", BridgeSection(status="ready"), writer="troubleshooting_agent")
     assert any(r.levelno == logging.ERROR and r.section == "bridge" for r in caplog.records)
+
+
+LEARNING = {
+    "miva_backend.main": "meeting transcript received",
+    "miva_backend.orchestrator.controller": "bridge ended",
+    "miva_backend.agents.summarizer": "summary drafted",
+    "miva_backend.agents.llm": None,  # fakes in tests: no Gemini line expected
+    "miva_backend.learning.memory": "incident learned",
+}
+
+
+def test_the_learning_loop_logs_each_step_and_never_the_transcript(make_backend, caplog):
+    from fastapi.testclient import TestClient
+    from miva_backend.main import create_app
+    from miva_backend.testing import transcript
+
+    caplog.set_level(logging.DEBUG, logger="miva_backend")
+    secret = "PURPLE-ELEPHANT-7"  # said on the call: must never reach a log line
+    holder = {}
+
+    def make():
+        holder["be"] = make_backend()
+        return holder["be"]
+
+    with TestClient(create_app(make, observability=False)) as client:
+        be = holder["be"]
+        c = be.clock
+        evs = [
+            event(c, "source", side=Side.B, on_air=False, signal="ok"),
+            event(c, "source", level="ERROR", on_air=True, signal="lost"),
+            event(c, "source", level="ERROR", on_air=True, signal="lost"),
+        ]
+        inc = client.post("/ingest/batch", json=[e.model_dump(mode="json") for e in evs]).json()["incidents"][0]
+        t = transcript(inc, [("Asha", "video_engineer", f"Code word {secret}. Switching to B."), ("Ravi", None, "OK.")])
+        client.post("/meetings/transcript", json=t.model_dump(mode="json"))
+        client.post(f"/incidents/{inc}/close")  # refused while drafting / waiting for review
+        import time
+
+        for _ in range(100):
+            if client.get("/sre/summaries").json():
+                break
+            time.sleep(0.02)
+        draft = client.get("/sre/summaries").json()[0]["draft"]
+        client.post(f"/sre/summaries/{inc}", json={"summary": draft})
+        client.post(f"/sre/summaries/{inc}", json={"summary": draft})  # second approval refused
+        client.post(f"/incidents/{inc}/close")
+        client.post("/troubleshoot", json={"text": f"feed lost on CH-04 {secret}"})
+
+    seen = {(r.name, r.getMessage()) for r in caplog.records}
+    missing = {n: m for n, m in LEARNING.items() if m and (n, m) not in seen}
+    assert not missing, f"no log line from: {missing}"
+    msgs = {m for _, m in seen}
+    for expected in (
+        "close refused: summary waiting for review",
+        "summary approved",
+        "summary approval refused: nothing waiting for review",
+        "incident closed",
+        "incident added to knowledge",
+        "closed incident recorded",
+        "troubleshooting advice asked",
+        "summarize flow finished",
+    ):
+        assert expected in msgs, expected
+    finished = [r for r in caplog.records if r.getMessage() == "agent finished" and r.agent == "summarizer"]
+    assert finished and isinstance(finished[0].ms, int)
+    assert not [r for r in caplog.records if secret in r.getMessage() or secret in str(r.__dict__)]

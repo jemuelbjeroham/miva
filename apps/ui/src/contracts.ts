@@ -178,7 +178,7 @@ export interface SreSnapshot {
 
 /** Pushed on the backend WS /events. The console refetches the snapshot on any of these. */
 export interface ConsoleEvent {
-  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch";
+  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch" | "summary";
   incident_id: string | null;
   ts: string;
 }
@@ -200,6 +200,35 @@ export interface AlertEvent {
 
 /** Everything that arrives on WS /events. */
 export type ConsoleFrame = ConsoleEvent | AlertEvent;
+
+// ------------------------------------------------------------------ learning loop (meeting summaries)
+/** The incident summary the summarizer drafts from the bridge call; the SRE edits and approves it. */
+export interface IncidentSummary {
+  headline: string; // 1..160
+  what_happened: string; // 1..1500
+  impact: string; // ..500
+  root_cause: string | null; // ..600; null = not established on the call
+  resolution: string | null; // ..600
+  what_worked: string[]; // up to 8 lines of ..300
+  follow_ups: string[]; // up to 10 lines of ..300
+}
+
+/** GET /sre/summaries: a draft waiting for review. Model-written text is UNTRUSTED until approved. */
+export interface SummaryForReview {
+  incident_id: string;
+  severity: Severity | null;
+  channel: string | null;
+  issue: string; // UNTRUSTED
+  source: "model" | "template"; // template = no model was available
+  draft: IncidentSummary;
+  utterances: number;
+  drafted_at: string;
+}
+
+/** POST /sre/summaries/{incident_id}: the summary being approved, as drafted or as edited. Reviewer = session. */
+export interface SummaryDecision {
+  summary: IncidentSummary;
+}
 
 // ------------------------------------------------------------------ custom widgets
 /**

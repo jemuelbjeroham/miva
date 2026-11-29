@@ -1,0 +1,17 @@
+{
+  "summary": {
+    "headline": "CH-02 News 24 ad breaks ran about 4 LU above target",
+    "what_happened": "The loudness probe flagged CH-02 at -19 LUFS in the 21:30 and 21:45 ad breaks, against a -23 target. Programme audio was on target. Priya found the new ad server playlist had loudness normalisation off. Leo turned it back on for the 22:00 break, which measured -23.4 LUFS.",
+    "impact": "Two ad breaks were noticeably loud on CH-02. Programme audio was not affected.",
+    "root_cause": "Loudness normalisation was switched off on the ad server's new playlist template.",
+    "resolution": "Normalisation re-enabled on the playlist template; the 22:00 break was on target.",
+    "what_worked": [
+      "Comparing the probe's ad-break readings with programme audio",
+      "Checking the ad server playlist settings"
+    ],
+    "follow_ups": [
+      "Priya: add the normalisation setting to the playlist template checklist",
+      "Leo: re-measure the 23:00 break"
+    ]
+  }
+}

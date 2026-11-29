@@ -50,6 +50,8 @@ async function payloads(): Promise<Record<string, unknown>> {
     "console_event.json": event,
     "approval_decision.json": { approved: true },
     "alert_event.json": alert,
+    "summaries.json": await sre.summaries(),
+    "summary_decision.json": { summary: (await sre.summaries())[0].draft },
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
   };
 }

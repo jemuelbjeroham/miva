@@ -8,9 +8,15 @@ Endpoints
 - GET  /detector/rules                  -> current rule set
 - POST /detector/rules/proposals        <- rule change request from chat / voice -> pending proposal + dry run
 - GET  /detector/rules/proposals        -> proposals (applying one needs the approval pipeline: TODO)
+- POST /troubleshoot                     <- someone asks to troubleshoot an issue -> plan (uses past incidents)
+- POST /meetings/transcript             <- voice agent, when MIVA leaves a bridge -> summarizer (202)
+- GET  /sre/summaries                   -> meeting summaries waiting for review
+- POST /sre/summaries/{id}              <- SRE approves the summary (as drafted or edited)
+- POST /incidents/{id}/close            <- close: learn (issue + approved summary + metadata) and archive
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
-Identity: there is no sign-in yet, so acknowledgements and rule requests are recorded as "console:unverified".
+Identity: there is no sign-in yet, so acknowledgements, reviews, closes and rule requests are recorded as
+"console:unverified". The voice agent's transcript post carries the shared bearer token (MEET_BOT_TOKEN) when set.
 When auth lands, the identity comes from the session here, never from the request body.
 
 Run: uv run --package miva-backend uvicorn miva_backend.main:app --port 8000
@@ -18,17 +24,31 @@ Run: uv run --package miva-backend uvicorn miva_backend.main:app --port 8000
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from miva_contracts import LogEvent
-from miva_contracts.incident import AlertSection, IncidentState, RuleChangeProposal, RuleSet
+from miva_contracts.console import CloseIncidentRequest, SummaryDecision, SummaryForReview
+from miva_contracts.incident import (
+    AlertSection,
+    IncidentState,
+    MeetingTranscript,
+    RuleChangeProposal,
+    RuleSet,
+    SummarySection,
+    TroubleshootAdvice,
+    TroubleshootRequest,
+)
 from miva_observability import Observability, get_logger
 from pydantic import BaseModel, Field
 
+from .agents.summarizer import SummaryNotPending
 from .application import BackendApp
 from .detector.rule_editor import RuleEditorUnavailable
+from .orchestrator.controller import CloseRefused
+from .state.store import UnknownIncident
 
 log = get_logger(__name__)
 UNVERIFIED = "console:unverified"
@@ -120,6 +140,51 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.get("/detector/rules/proposals")
     async def proposals(request: Request) -> list[RuleChangeProposal]:
         return list(be(request).rule_editor.proposals.values())
+
+    def service_token(request: Request, authorization: str = Header(default="")) -> None:
+        tok = be(request).cfg.meet_bot_token
+        if tok and not secrets.compare_digest(authorization, f"Bearer {tok.get_secret_value()}"):
+            log.warning("service call refused: bad or missing token", extra={"path": request.url.path})
+            raise HTTPException(401, "unauthorised")
+
+    @app.post("/troubleshoot")
+    async def troubleshoot(body: TroubleshootRequest, request: Request) -> TroubleshootAdvice:
+        return await be(request).troubleshooting.advise(body.text, body.channel)
+
+    @app.post("/meetings/transcript", status_code=202, dependencies=[Depends(service_token)])
+    async def meeting_transcript(body: MeetingTranscript, request: Request) -> dict:
+        log.info(
+            "meeting transcript received",
+            extra={"incident_id": body.incident_id, "session_id": body.session_id, "utterances": len(body.utterances)},
+        )
+        try:
+            started = await be(request).controller.on_meeting_ended(body)
+        except UnknownIncident:
+            log.warning("meeting transcript for an unknown incident", extra={"incident_id": body.incident_id})
+            raise HTTPException(404, "incident not found") from None
+        return {"summarizing": started}
+
+    @app.get("/sre/summaries")
+    async def summaries(request: Request) -> list[SummaryForReview]:
+        return await be(request).summarizer.pending()
+
+    @app.post("/sre/summaries/{incident_id}")
+    async def approve_summary(incident_id: str, body: SummaryDecision, request: Request) -> SummarySection:
+        try:
+            return await be(request).controller.approve_summary(incident_id, body.summary, UNVERIFIED)
+        except SummaryNotPending as e:
+            raise HTTPException(409, str(e)) from None
+
+    @app.post("/incidents/{incident_id}/close")
+    async def close_incident(
+        incident_id: str, request: Request, body: CloseIncidentRequest | None = None
+    ) -> IncidentState:
+        try:
+            return await be(request).controller.close(incident_id, UNVERIFIED, body.resolution_note if body else None)
+        except UnknownIncident:
+            raise HTTPException(404, "incident not found") from None
+        except CloseRefused as e:
+            raise HTTPException(409, str(e)) from None
 
     @app.websocket("/events")
     async def events(ws: WebSocket) -> None:

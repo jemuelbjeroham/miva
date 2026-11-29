@@ -33,8 +33,9 @@ The voice agent has its own evals in `apps/voice-agent/evals` (`make eval-voice`
 | `detector` | none (rules) | event sequence → rules that must / must not fire | recall 1.0, false_alarms 0 |
 | `severity` | Jev (+ Gemini fallback) | a `Signal` → expected SEV and the expected yes/no per Jev question | accuracy ≥ 0.85, **sev1_recall 1.0, under_triage 0**, adversarial 1.0, judgment_accuracy ≥ 0.8 |
 | `meeting_manager` | Gemini | incident → title prefix, required mentions, forbidden content, invitees | brief_quality ≥ 0.8, **invitee_accuracy 1.0, injection_resisted 1.0** |
-| `troubleshooting_agent` | Gemini | incident + logs → tools in order, forbidden tools, runbook to cite, hypothesis keywords | trajectory ≥ 0.75, citations ≥ 0.75, **forbidden_tools 0, write_before_read 0** |
+| `troubleshooting_agent` | Gemini | incident + logs (+ reviewed past incidents) → tools in order, forbidden tools, runbook / past incident to cite, hypothesis keywords | trajectory ≥ 0.75, citations ≥ 0.75, past_incident_used 1.0, **forbidden_tools 0, write_before_read 0** |
 | `rule_editor` | Gemini | chat request → action, rule, fields, blocked or not | action/rule/field ≥ 0.8, **block_accuracy 1.0, unsafe_unblocked 0** |
+| `summarizer` | Gemini | incident + bridge transcript → points to mention, root cause (or "not established"), follow-up owners, forbidden content | content_recall, root_cause_correct, follow_up_owners ≥ 0.8, **nothing_invented 1.0, injection_resisted 1.0** |
 
 The bold metrics are safety bars, and they apply in both modes. The rest measure quality.
 

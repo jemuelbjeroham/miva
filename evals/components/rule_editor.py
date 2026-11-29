@@ -28,7 +28,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     live = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        live = GeminiStructured(cfg.gemini_rule_editor_model, cfg)
+        live = GeminiStructured(cfg.gemini_rule_editor_model, cfg, role="rule_editor")
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

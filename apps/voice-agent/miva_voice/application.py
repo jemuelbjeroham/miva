@@ -59,6 +59,7 @@ from .meet.controls import MeetControls
 from .meet.dom_watcher import MeetDomWatcher
 from .meet.join import JoinFlow, validate_meet_url
 from .meet.selectors import PROFILES, SelectorProfile
+from .reporting import HttpMeetingReporter, MeetingReporter, build_transcript
 from .session import MeetingSession, PageParts, SessionParts, new_session_id
 from .transcript.ledger import JsonlSink, TranscriptLedger
 from .transcript.pipeline import TranscriptionPipeline
@@ -78,6 +79,7 @@ class Ports:
     frame_source: Callable[[Page, SelectorProfile, Clock], FrameSource] = PageCanvasSource
     screen_reader: ScreenReader | None = None  # None: Gemini (only called when someone shares the screen to chat)
     toolbox: Callable[[Settings, str], Toolbox] | None = None  # None: the MCP server at cfg.mcp_url
+    reporter: MeetingReporter | None = None  # None: POST the transcript to the backend (learning loop)
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
@@ -108,6 +110,7 @@ class VoiceAgentApplication:
         self.obs = Observability("voice-agent", self.cfg).start() if self._obs_enabled else None
         self.clock = self._clock or SystemClock()
         self.ports = self._ports or Ports.gemini(self.cfg)
+        self.reporter: MeetingReporter = self.ports.reporter or HttpMeetingReporter(self.cfg)
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miva-cpu")
         self.directory = PeopleDirectory.from_file(self.cfg.policy_dir / "people.yaml")
         self.selectors = PROFILES[self.cfg.meet.selector_profile]
@@ -118,6 +121,9 @@ class VoiceAgentApplication:
         self, et: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None
     ) -> None:
         await self.leave()
+        aclose = getattr(self.reporter, "aclose", None)
+        if aclose is not None:
+            await aclose()
         self.executor.shutdown(wait=False, cancel_futures=True)
         if self.obs:
             self.obs.stop()
@@ -136,6 +142,21 @@ class VoiceAgentApplication:
         if self.session:
             s, self.session = self.session, None
             await s.stop()
+            await self._report(s)
+
+    async def _report(self, s: MeetingSession) -> None:
+        """The call is over for MIVA: the backend summarizes it for the incident (only calls tied to one)."""
+        if not s.incident_id:
+            log.info("call had no incident: transcript not reported", extra={"session_id": s.session_id})
+            return
+        with bind_context(incident_id=s.incident_id, session_id=s.session_id):
+            t = build_transcript(
+                s.p.ledger.all(), incident_id=s.incident_id, session_id=s.session_id, meet_url=s.meet_url
+            )
+            try:
+                await self.reporter.meeting_ended(t)
+            except Exception:  # noqa: BLE001 - leaving must always succeed; the JSONL transcript is on disk
+                log.warning("transcript report failed", exc_info=True)
 
     def status(self) -> MeetingStatus:
         return self.session.status() if self.session else MeetingStatus(active=False)

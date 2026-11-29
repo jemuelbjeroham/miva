@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .incident import IncidentSummary
 from .models import IncidentStatus, PendingAction, RiskTier, Severity, Team, TimelineEntry
 
 
@@ -123,7 +124,7 @@ class SreSnapshot(_Wire):
 class ConsoleEvent(_Wire):
     """Frame on WS /events. Consoles refetch their snapshot when one arrives."""
 
-    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch"]
+    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch", "summary"]
     incident_id: str | None = None
     ts: datetime
 
@@ -148,6 +149,35 @@ class ApprovalDecision(_Wire):
     """Body of POST /sre/approvals/{token} and /operator/approvals/{token}. The approver comes from the session."""
 
     approved: bool
+
+
+# ------------------------------------------------------------------ learning loop (meeting summaries, closing)
+class SummaryForReview(_Wire):
+    """GET /sre/summaries: a meeting summary the summarizer drafted, waiting for an SRE to read, edit and approve."""
+
+    incident_id: str
+    severity: Severity | None = None
+    channel: str | None = None
+    issue: str  # UNTRUSTED (the detector's one-line summary)
+    source: Literal["model", "template"]
+    draft: IncidentSummary  # UNTRUSTED (model-written) until approved
+    utterances: int  # transcript lines it was drafted from
+    drafted_at: datetime
+
+
+class SummaryDecision(_Wire):
+    """Body of POST /sre/summaries/{incident_id}: the summary being approved, as drafted or as edited.
+
+    The reviewer comes from the session, never from this body.
+    """
+
+    summary: IncidentSummary
+
+
+class CloseIncidentRequest(_Wire):
+    """Body of POST /incidents/{incident_id}/close. Who closed it comes from the session."""
+
+    resolution_note: Annotated[str | None, Field(max_length=1000)] = None
 
 
 # ------------------------------------------------------------------ custom widgets

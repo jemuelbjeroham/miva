@@ -5,7 +5,8 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Repo layout (uv workspace)
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph,
-  agents (meeting_manager, troubleshooting_agent), alerts, RAG. Composition root: `miva_backend/application.py`.
+  agents (meeting_manager, troubleshooting_agent, summarizer), alerts, RAG, learning loop (`learning/`: closed +
+  reviewed incidents become knowledge). Composition root: `miva_backend/application.py`.
   Live incident state in Redis (one writer per section), history in Firestore. Fakes: `miva_backend/testing/`.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word.
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.

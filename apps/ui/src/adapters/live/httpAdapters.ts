@@ -12,6 +12,9 @@ import type {
   SourceState,
   SourceStreamFrame,
   SreSnapshot,
+  IncidentSummary,
+  SummaryDecision,
+  SummaryForReview,
   TimeRange,
 } from "../../contracts";
 import { toWs } from "../../config";
@@ -182,6 +185,15 @@ export class HttpSreData implements SreDataSource {
 
   async acknowledgeAlert(incidentId: string): Promise<void> {
     await this.http.post(`/sre/alerts/${encodeURIComponent(incidentId)}/ack`, {});
+  }
+
+  summaries(signal?: AbortSignal): Promise<SummaryForReview[]> {
+    return this.http.get("/sre/summaries", signal);
+  }
+
+  async approveSummary(incidentId: string, summary: IncidentSummary): Promise<void> {
+    const body: SummaryDecision = { summary };
+    await this.http.post(`/sre/summaries/${encodeURIComponent(incidentId)}`, body);
   }
 }
 

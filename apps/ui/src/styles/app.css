@@ -306,3 +306,18 @@ h1 { margin: 0; font-family: var(--display); font-size: clamp(26px, 3vw, 34px); 
 .alert-more { color: var(--soft); font-size: 13px; }
 .alert-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-quiet { background: transparent; }
+
+/* Meeting summaries to review (learning loop) */
+.sum-queue { display: flex; flex-direction: column; gap: 12px; margin: 14px 0 18px; }
+.sum-card { border-color: rgba(124, 140, 255, 0.45); }
+.sum-head, .sum-foot { flex-wrap: wrap; }
+.sum-foot .actions { margin-left: auto; }
+.sum-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px 18px; }
+.sum-col { display: flex; flex-direction: column; gap: 12px; }
+.sum-field { display: flex; flex-direction: column; gap: 6px; }
+.sum-label { font-size: 12.5px; font-weight: 600; color: var(--soft); }
+.sum-input { width: 100%; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--ink); padding: 8px 11px; font: 14px/1.45 var(--font); resize: vertical; outline: none; }
+.sum-input:focus { border-color: var(--accent); }
+input.sum-input { height: 36px; font-weight: 600; }
+.sum-note { margin: 0; padding: 8px 12px; border-radius: 10px; background: rgba(245, 181, 68, 0.1); color: var(--warn); font-size: 13px; }
+@media (max-width: 760px) { .sum-grid { grid-template-columns: 1fr; } }

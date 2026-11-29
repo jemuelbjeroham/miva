@@ -25,6 +25,7 @@ from miva_observability import get_logger
 from .agents.evidence import EvidenceGatherer
 from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
 from .agents.meeting_manager import MeetingManager
+from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
 from .classifiers.jev_client import JevClient
 from .classifiers.severity import SeverityClassifier
@@ -36,6 +37,7 @@ from .detector.rules import load_rules
 from .events.bus import EventBus
 from .ingest.health_poller import HealthPoller
 from .ingest.window import EventWindow, health_to_event, utcnow
+from .learning.memory import IncidentMemory, LocalIncidentMemory
 from .notify.alerts import AlertNotifier
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
 from .orchestrator.policy import Policy
@@ -65,12 +67,14 @@ class BackendApp:
         tools: ToolCaller | None = None,
         voice: Any = _UNSET,
         knowledge: KnowledgeBase | None = None,
+        incidents: IncidentMemory | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
         self.cfg = cfg or settings()
         self._overrides = dict(store=store, archive=archive, jev=jev, llms=llms, tools=tools, voice=voice)
         self.knowledge_override, self.clock, self.background = knowledge, clock, background
+        self.incidents_override = incidents
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -109,11 +113,19 @@ class BackendApp:
                 log.warning("Firestore unavailable: incident history is not persisted")
         return NullArchive()
 
+    def _incidents(self) -> IncidentMemory:
+        if self.incidents_override is not None:
+            return self.incidents_override
+        a = self.cfg.agents
+        return (
+            LocalIncidentMemory.load(a.incident_memory_path) if a.incident_memory == "jsonl" else LocalIncidentMemory()
+        )
+
     def _llm(self, role: str, model: str) -> StructuredLLM | None:
         llms = self._overrides["llms"]
         if llms is not None:
             return llms.get(role)
-        return GeminiStructured(model, self.cfg) if gemini_available(self.cfg) else None
+        return GeminiStructured(model, self.cfg, role=role) if gemini_available(self.cfg) else None
 
     async def __aenter__(self) -> BackendApp:
         cfg = self.cfg
@@ -160,16 +172,20 @@ class BackendApp:
             voice=voice,
             join_bridge=a.join_bridge,
         )
+        self.incidents = self._incidents()
         gatherer = EvidenceGatherer(
             self.window,
             knowledge,
-            self.archive,
+            self.incidents,
             log_lines=a.evidence_log_lines,
             knowledge_k=a.knowledge_top_k,
             past_k=a.past_incidents_top_k,
         )
         self.troubleshooting = TroubleshootingAgent(
             self.store, gatherer, known_tools(cfg), llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model)
+        )
+        self.summarizer = Summarizer(
+            self.store, self._llm("summarizer", cfg.gemini_summarizer_model), max_chars=a.transcript_max_chars
         )
         self.controller = IncidentController(
             self.store,
@@ -179,7 +195,11 @@ class BackendApp:
             meeting=self.meeting,
             troubleshooting=self.troubleshooting,
             archive=self.archive,
-            budgets=Budgets(a.alert_timeout_s, a.meeting_timeout_s, a.troubleshooting_timeout_s),
+            summarizer=self.summarizer,
+            incidents=self.incidents,
+            budgets=Budgets(
+                a.alert_timeout_s, a.meeting_timeout_s, a.troubleshooting_timeout_s, a.summarizer_timeout_s
+            ),
         )
         self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor", cfg.gemini_rule_editor_model))
 
@@ -231,4 +251,5 @@ class BackendApp:
     async def _relay_changes(self) -> None:
         """State changes (from any backend instance, via Redis pub/sub) -> WS /events refetch hints."""
         async for change in self.store.changes():
-            self.bus.publish(ConsoleEvent(type="incident", incident_id=change.incident_id, ts=change.ts))
+            kind = "summary" if change.section == "meeting_summary" else "incident"  # summary: SRE review queue
+            self.bus.publish(ConsoleEvent(type=kind, incident_id=change.incident_id, ts=change.ts))

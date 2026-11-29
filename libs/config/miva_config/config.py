@@ -152,6 +152,30 @@ class AgentSettings(BaseModel):
     past_incidents_top_k: int = 3
     join_bridge: bool = True  # meeting manager asks the voice agent to join the new bridge
     knowledge_dir: Path = REPO_ROOT / "apps" / "backend" / "miva_backend" / "rag" / "seed"
+    # learning loop: bridge transcript -> summarizer -> SRE review -> closed incident -> incident knowledge
+    summarizer_timeout_s: float = 90.0
+    transcript_max_chars: int = 40_000  # transcript text given to the summarizer (start and end kept)
+    incident_memory: Literal["jsonl", "memory"] = "jsonl"  # RAG later; jsonl = local file, survives restarts
+    incident_memory_path: Path = RUNTIME_DIR / "knowledge" / "incidents.jsonl"
+
+
+class LlmSettings(BaseModel):
+    """Cost and latency caps for every backend Gemini call (LangChain defaults are 6 silent retries, no timeout,
+    unlimited thinking: one slow call took 3 minutes in the first live eval)."""
+
+    max_retries: int = 2
+    timeout_s: float = 60.0
+    max_output_tokens: int = 4096
+    # Thinking tokens are billed: cap them per role. 0 = off (models that cannot turn thinking off use their minimum).
+    thinking_budget: dict[str, int] = Field(
+        default_factory=lambda: {
+            "severity": 512,
+            "meeting": 0,
+            "troubleshooting": 1024,
+            "rule_editor": 512,
+            "summarizer": 0,
+        }
+    )
 
 
 class Settings(BaseSettings):
@@ -172,6 +196,7 @@ class Settings(BaseSettings):
     gemini_meeting_model: str = "gemini-3.5-flash-lite"  # meeting manager: bridge title + brief
     gemini_severity_model: str = "gemini-3.8-flash"  # severity fallback when Jev is unsettled or down
     gemini_rule_editor_model: str = "gemini-3.8-flash"  # drafts detector rule changes from chat / voice
+    gemini_summarizer_model: str = "gemini-3.5-flash-lite"  # summarizer: bridge transcript -> incident summary
     gemini_scribe_model: str = "gemini-3.8-flash"  # scribe: reviews, runbooks, rules
     gemini_executor_model: str = "gemini-3.5-flash-lite"  # executor: small, fast, follows the plan
     gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
@@ -211,6 +236,7 @@ class Settings(BaseSettings):
     detector: DetectorSettings = Field(default_factory=DetectorSettings)
     state: StateSettings = Field(default_factory=StateSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
 
     # ---------------------------------------------------------------- Local emulators
     # Google client libs read these from os.environ; compose sets them for containers.

@@ -32,13 +32,18 @@ class LiveUnavailable(RuntimeError):
     pass
 
 
-def load_golden(name: str) -> list[dict[str, Any]]:
+# Set by the runner (`--case`): run only these case ids (cheap live spot checks). None = every case.
+ONLY_CASES: set[str] | None = None
+
+
+def load_golden(name: str, *, only: set[str] | None = None) -> list[dict[str, Any]]:
     path = GOLDEN / f"{name}.jsonl"
     cases = [json.loads(line) for line in path.read_text().splitlines() if line.strip() and not line.startswith("//")]
     ids = [c["id"] for c in cases]
     if len(ids) != len(set(ids)):
         raise ValueError(f"{path.name}: duplicate case ids")
-    return cases
+    only = only if only is not None else ONLY_CASES
+    return [c for c in cases if c["id"] in only] if only else cases
 
 
 def require_live(cfg: Settings, *, jev: bool = False, gemini: bool = False) -> None:

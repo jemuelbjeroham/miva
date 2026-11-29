@@ -46,5 +46,8 @@ class TranscriptLedger:
     def since(self, ts: datetime) -> list[Utterance]:
         return [u for u in self._items if (u.end_ts or u.ts) >= ts]
 
+    def all(self) -> list[Utterance]:
+        return list(self._items)
+
     def __len__(self) -> int:
         return len(self._items)

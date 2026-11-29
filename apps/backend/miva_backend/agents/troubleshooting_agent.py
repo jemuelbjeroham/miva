@@ -1,20 +1,27 @@
 """Troubleshooting agent: gathers evidence (code) and writes the initial troubleshooting plan (Gemini).
 
 - Evidence: recent channel logs, approved runbooks, similar past incidents (`agents/evidence.py`). All fenced.
+  Past incidents come from incident knowledge: closed incidents with their reviewed summary (the learning loop).
 - Output: a typed `TroubleshootingPlan`, checked by code: tools must exist in policies/actions.yaml (unknown
   names are dropped), citations must be ids that were provided.
 - No model: a low-confidence plan from the best-matching runbook's numbered steps.
 - Advisory only: it never calls a tool that changes anything. Writes only the `troubleshooting` section.
-Runs standalone: `await TroubleshootingAgent(...).run(incident_id)`.
+Runs standalone: `await TroubleshootingAgent(...).run(incident_id)`; `advise(text, channel)` answers someone who
+asks to troubleshoot an issue (chat / voice) without opening an incident.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
+from uuid import uuid4
 
+from miva_contracts import IncidentStatus
 from miva_contracts.incident import (
     Hypothesis,
     IncidentState,
+    PastIncident,
+    TroubleshootAdvice,
     TroubleshootingPlan,
     TroubleshootingSection,
     TroubleshootStep,
@@ -37,18 +44,33 @@ def _log_line(e) -> str:
     return f"{e.ts:%H:%M:%S} {e.system}{side} {e.level} {e.message[:200]} {attrs}"
 
 
+def past_incident_text(p: PastIncident) -> str:
+    """A closed incident as the model sees it: the issue, then what the reviewed summary says really happened."""
+    s = p.summary
+    lines = [
+        f"[{p.incident_id}] {p.severity.value if p.severity else ''} {p.channel or ''} rule={p.rule_id}: {p.issue}"
+    ]
+    if s:
+        lines += [f"  summary: {s.headline}", f"  what happened: {s.what_happened}"]
+        lines += [f"  root cause: {s.root_cause}"] if s.root_cause else []
+        lines += [f"  resolution: {s.resolution}"] if s.resolution else []
+        lines += [f"  what worked: {'; '.join(s.what_worked)}"] if s.what_worked else []
+    if p.resolution_note:
+        lines.append(f"  closing note: {p.resolution_note}")
+    if p.plan_summary:
+        lines.append(f"  initial plan was: {p.plan_summary}")
+    return "\n".join(lines)
+
+
 def build_prompt(st: IncidentState, ev: Evidence, tools: set[str]) -> str:
-    past = "\n".join(
-        f"[{p.incident_id}] {p.summary} | plan: "
-        + (p.troubleshooting.plan.summary if p.troubleshooting and p.troubleshooting.plan else "n/a")
-        for p in ev.past
-    )
+    past = "\n\n".join(past_incident_text(p) for p in ev.past)
     parts = [
         "Incident facts:\n" + fence_untrusted(json.dumps(incident_facts(st), default=str), "incident", 3000),
         "Recent channel logs:\n" + fence_untrusted("\n".join(_log_line(e) for e in ev.logs) or "(none)", "logs", 9000),
         "Approved runbooks:\n"
         + fence_untrusted("\n\n".join(f"[{d.id}] {d.title}\n{d.body}" for d in ev.runbooks) or "(none)", "runbooks"),
-        "Similar past incidents:\n" + fence_untrusted(past or "(none)", "past_incidents"),
+        "Similar past incidents (closed, reviewed by a person):\n"
+        + fence_untrusted(past or "(none)", "past_incidents", 8000),
         "Allowed tools (exact names): " + ", ".join(sorted(tools)),
     ]
     return "\n\n".join(parts)
@@ -139,3 +161,37 @@ class TroubleshootingAgent:
             incident_id, NAME, f"initial plan posted: {len(plan.steps)} steps, confidence {plan.confidence}"
         )
         return section
+
+    async def advise(self, text: str, channel: str | None = None) -> TroubleshootAdvice:
+        """Someone asked to troubleshoot an issue: same evidence and checks, nothing written to any incident."""
+        log.info("troubleshooting advice asked", extra={"chars": len(text), "channel": channel})
+        t = datetime.now(UTC)
+        st = IncidentState(
+            incident_id=f"ASK-{uuid4().hex[:8]}",
+            version=1,
+            opened_at=t,
+            updated_at=t,
+            status=IncidentStatus.DETECTED,
+            channel=channel,
+            summary=text[:500],
+        )
+        ev = await self.gatherer.gather(st)
+        plan, source = None, "model"
+        if self.llm is not None:
+            try:
+                plan = check_plan(
+                    await self.llm.generate(TroubleshootingPlan, load_prompt(NAME), build_prompt(st, ev, self.tools)),
+                    ev,
+                    self.tools,
+                )
+            except Exception:  # noqa: BLE001 - runbook fallback below
+                log.warning("troubleshooting model failed (advice)", exc_info=True)
+        if plan is None:
+            plan, source = runbook_plan(st, ev, self.tools), "runbook"
+        log.info("advice given", extra={"source": source if plan else "none", **ev.counts()})
+        return TroubleshootAdvice(
+            plan=plan,
+            source=source if plan else "none",
+            evidence=ev.counts(),
+            past_incidents=[p.incident_id for p in ev.past],
+        )

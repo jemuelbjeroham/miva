@@ -3,6 +3,7 @@ import type {
   ChatContext,
   ChatTurn,
   OperatorSnapshot,
+  SummaryForReview,
   SourceDetail,
   SourceState,
   SreSnapshot,
@@ -106,6 +107,12 @@ export function useSnapshot(range: TimeRange, debounceMs = 400): SnapshotState {
   const { sre } = useAdapters();
   const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
   return useLiveResource(`sre.overview.${range}`, (signal) => sre.snapshot(range, signal), subscribe, [sre, range], debounceMs);
+}
+
+export function useSummaries(debounceMs = 400): LiveResource<SummaryForReview[]> {
+  const { sre } = useAdapters();
+  const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
+  return useLiveResource("sre.summaries", (signal) => sre.summaries(signal), subscribe, [sre], debounceMs);
 }
 
 export function useOperatorSnapshot(layoutId: string | null): LiveResource<OperatorSnapshot> {

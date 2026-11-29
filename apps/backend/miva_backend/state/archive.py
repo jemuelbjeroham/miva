@@ -1,5 +1,8 @@
-"""Incident history (persistence): Firestore in deployment. Redis holds the live state; the archive keeps every
-incident after its agents finish, and answers "have we seen this before?" for the troubleshooting agent.
+"""Incident history (the database): Firestore in deployment. Redis holds the live state; the archive keeps every
+incident after its agents finish, and again when it is closed (with its approved summary and closure).
+
+"Have we seen this before?" is answered by incident knowledge (`learning/memory.py`), which only holds closed
+incidents a person reviewed.
 """
 
 from __future__ import annotations
@@ -14,7 +17,6 @@ log = get_logger(__name__)
 
 class IncidentArchive(Protocol):
     async def save(self, state: IncidentState) -> None: ...
-    async def similar(self, rule_id: str, channel: str | None, *, exclude: str, limit: int) -> list[IncidentState]: ...
 
 
 def _rule(state: IncidentState) -> str | None:
@@ -25,9 +27,6 @@ class NullArchive:
     async def save(self, state: IncidentState) -> None:
         return None
 
-    async def similar(self, rule_id: str, channel: str | None, *, exclude: str, limit: int) -> list[IncidentState]:
-        return []
-
 
 class MemoryArchive:
     def __init__(self) -> None:
@@ -36,11 +35,6 @@ class MemoryArchive:
     async def save(self, state: IncidentState) -> None:
         self.saved[state.incident_id] = state.model_copy(deep=True)
         log.info("incident archived (memory)", extra={"incident_id": state.incident_id, "version": state.version})
-
-    async def similar(self, rule_id: str, channel: str | None, *, exclude: str, limit: int) -> list[IncidentState]:
-        hits = [s for s in self.saved.values() if s.incident_id != exclude and _rule(s) == rule_id]
-        hits.sort(key=lambda s: (s.channel == channel, s.opened_at), reverse=True)  # same channel first
-        return hits[:limit]
 
 
 class FirestoreArchive:
@@ -60,18 +54,10 @@ class FirestoreArchive:
                 "channel": state.channel,
                 "opened_at": state.opened_at,
                 "severity": state.severity.label.value if state.severity else None,
+                "status": state.status.value,
+                "closed_at": state.closure.closed_at if state.closure else None,
+                "learned": bool(state.closure and state.closure.learned),
                 "state": state.model_dump(mode="json"),
             }
         )
         log.info("incident archived (firestore)", extra={"incident_id": state.incident_id, "version": state.version})
-
-    async def similar(self, rule_id: str, channel: str | None, *, exclude: str, limit: int) -> list[IncidentState]:
-        from google.cloud.firestore_v1.base_query import FieldFilter
-
-        q = self.col.where(filter=FieldFilter("rule_id", "==", rule_id)).limit(limit * 4)
-        docs = [d.to_dict() async for d in q.stream()]
-        states = [IncidentState.model_validate(d["state"]) for d in docs if d and d.get("state")]
-        states = [s for s in states if s.incident_id != exclude]
-        states.sort(key=lambda s: (s.channel == channel, s.opened_at), reverse=True)
-        log.debug("past incidents looked up", extra={"rule_id": rule_id, "found": len(states)})
-        return states[:limit]

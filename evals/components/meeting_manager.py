@@ -51,7 +51,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = CapturingLLM(GeminiStructured(cfg.gemini_meeting_model, cfg))
+        llm = CapturingLLM(GeminiStructured(cfg.gemini_meeting_model, cfg, role="meeting"))
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

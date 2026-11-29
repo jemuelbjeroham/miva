@@ -10,6 +10,14 @@ on_signal(signal):
         in parallel, each under its own time budget -> finalize (archive)
 Every agent run is recorded in the state (`agents.<name>`: running / done / failed / timed_out). A failing
 agent never stops the others.
+
+Learning loop (also decided here):
+    on_meeting_ended(transcript)  -> summarizer drafts the summary (pending_review) under its time budget
+    approve_summary(id, text, by) -> the SRE's reviewed text is stored; on a closed incident it is learned now
+    close(id, by, note)           -> refused while a summary waits for review; then status closed, the issue +
+                                     approved summary + metadata go to incident knowledge (only if a person
+                                     reviewed something: approved summary or closing note), and the incident
+                                     is archived (database)
 """
 
 from __future__ import annotations
@@ -20,16 +28,27 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from miva_contracts import IncidentStatus, Signal
-from miva_contracts.incident import AgentRun, DetectionSection
+from miva_contracts.incident import (
+    AgentRun,
+    ClosureSection,
+    DetectionSection,
+    IncidentState,
+    IncidentSummary,
+    MeetingTranscript,
+    SummarySection,
+)
 from miva_observability import bind_context, get_logger
 
 from ..agents.meeting_manager import MeetingManager
+from ..agents.summarizer import Summarizer
 from ..agents.troubleshooting_agent import TroubleshootingAgent
 from ..classifiers.severity import SeverityClassifier, worse
 from ..graph import AgentNodes, IncidentGraphState, build_graph
+from ..learning.memory import IncidentMemory
+from ..learning.records import to_past_incident
 from ..notify.alerts import AlertNotifier
 from ..state.archive import IncidentArchive
-from ..state.store import StateStore
+from ..state.store import StateStore, UnknownIncident
 from .policy import Policy
 
 log = get_logger(__name__)
@@ -54,6 +73,11 @@ class Budgets:
     alert_s: float = 5.0
     meeting_s: float = 60.0
     troubleshooting_s: float = 90.0
+    summarizer_s: float = 90.0
+
+
+class CloseRefused(RuntimeError):
+    """The incident can't be closed yet (already closed, or its summary is still being drafted / reviewed)."""
 
 
 class IncidentController:
@@ -67,11 +91,14 @@ class IncidentController:
         meeting: MeetingManager | None,
         troubleshooting: TroubleshootingAgent | None,
         archive: IncidentArchive,
+        summarizer: Summarizer | None = None,
+        incidents: IncidentMemory | None = None,
         budgets: Budgets = Budgets(),
     ) -> None:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
         self.archive, self.budgets = archive, budgets
+        self.summarizer, self.incidents = summarizer, incidents
         self.graph = build_graph(self._nodes())
         self._tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
@@ -147,6 +174,112 @@ class IncidentController:
         """Wait for every running incident flow (tests, shutdown)."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    # ------------------------------------------------------------------ learning loop
+    async def on_meeting_ended(self, transcript: MeetingTranscript) -> bool:
+        """The bridge call is over: summarize it in the background. False when there is no summarizer."""
+        inc = transcript.incident_id
+        if await self.store.get(inc) is None:
+            raise UnknownIncident(inc)
+        with bind_context(incident_id=inc):
+            log.info(
+                "bridge ended", extra={"session_id": transcript.session_id, "utterances": len(transcript.utterances)}
+            )
+            await self.store.add_timeline(
+                inc, "controller", f"bridge ended: {len(transcript.utterances)} transcript lines"
+            )
+            if self.summarizer is None:
+                log.warning("bridge ended but no summarizer is configured")
+                return False
+            task = asyncio.create_task(self._summarize(transcript), name=f"summarize-{inc}")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def _summarize(self, transcript: MeetingTranscript) -> None:
+        assert self.summarizer is not None
+        inc = transcript.incident_id
+        with bind_context(incident_id=inc):
+            status = await self._guard(
+                inc, "summarizer", self.budgets.summarizer_s, lambda: self.summarizer.run(transcript)
+            )
+            st = await self.store.get(inc)
+            ms = st.meeting_summary if st else None
+            log.info("summarize flow finished", extra={"status": status, "summary": ms.status if ms else None})
+            if status != "summarizer" and ms is not None and ms.status == "drafting":
+                # timed out / crashed mid-draft: don't leave it "drafting" (that would block closing forever)
+                await self.summarizer.mark_failed(inc, status.split(":", 1)[-1])
+
+    async def approve_summary(self, incident_id: str, summary: IncidentSummary, reviewer: str) -> SummarySection:
+        if self.summarizer is None:
+            raise RuntimeError("no summarizer configured")
+        with bind_context(incident_id=incident_id):
+            section = await self.summarizer.approve(incident_id, summary, reviewer)
+            st = await self.store.get(incident_id)
+            if st is not None and st.status == IncidentStatus.CLOSED and st.closure is not None:
+                log.info("summary approved after close: learning it now")
+                await self._learn(st)  # summary arrived after the incident was closed: learn it now
+        return section
+
+    async def close(self, incident_id: str, closed_by: str, resolution_note: str | None = None) -> IncidentState:
+        with bind_context(incident_id=incident_id):
+            async with self._lock:
+                st = await self.store.get(incident_id)
+                if st is None:
+                    raise UnknownIncident(incident_id)
+                if st.status == IncidentStatus.CLOSED:
+                    log.warning("close refused: already closed", extra={"closed_by": closed_by})
+                    raise CloseRefused("incident is already closed")
+                ms = st.meeting_summary
+                if ms is not None and ms.status in ("drafting", "pending_review"):
+                    log.warning("close refused: summary waiting for review", extra={"summary": ms.status})
+                    raise CloseRefused("the meeting summary is waiting for review: approve it first")
+                note = (resolution_note or "").strip() or None
+                await self.store.put_section(
+                    incident_id,
+                    "closure",
+                    ClosureSection(closed_by=closed_by, resolution_note=note),
+                    writer="controller",
+                )
+                await self.store.set_status(incident_id, IncidentStatus.CLOSED)
+                await self.store.add_timeline(incident_id, "controller", f"closed by {closed_by}")
+            st = await self.store.get(incident_id)
+            assert st is not None
+            log.info("incident closed", extra={"closed_by": closed_by, "note": note is not None})
+            return await self._learn(st)
+
+    async def _learn(self, st: IncidentState) -> IncidentState:
+        """Closed incident -> incident knowledge (only what a person reviewed) -> archive (database)."""
+        assert st.closure is not None
+        ms = st.meeting_summary
+        reviewed = (ms is not None and ms.status == "approved") or st.closure.resolution_note is not None
+        if not reviewed:
+            await self.store.add_timeline(
+                st.incident_id, "controller", "not learned: no reviewed summary or closing note"
+            )
+            log.info("incident not learned: nothing reviewed by a person")
+        elif self.incidents is None:
+            log.warning("incident knowledge not configured: closed incident not learned")
+        else:
+            try:
+                await self.incidents.ingest(to_past_incident(st))
+                await self.store.put_section(
+                    st.incident_id, "closure", st.closure.model_copy(update={"learned": True}), writer="controller"
+                )
+                await self.store.add_timeline(st.incident_id, "controller", "added to incident knowledge")
+                approved = ms is not None and ms.status == "approved"
+                log.info("incident added to knowledge", extra={"approved_summary": approved})
+            except Exception:  # noqa: BLE001 - the incident is closed either way; say it wasn't learned
+                log.exception("incident knowledge ingest failed")
+                await self.store.add_timeline(st.incident_id, "controller", "learning failed; see logs")
+        final = await self.store.get(st.incident_id)
+        assert final is not None
+        try:
+            await self.archive.save(final)
+        except Exception:  # noqa: BLE001 - history is best effort; the live state is in Redis
+            log.warning("archive save failed", exc_info=True)
+        log.info("closed incident recorded", extra={"learned": bool(final.closure and final.closure.learned)})
+        return final
 
     # ------------------------------------------------------------------ nodes
     def _nodes(self) -> AgentNodes:

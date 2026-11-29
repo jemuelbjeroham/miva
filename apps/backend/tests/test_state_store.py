@@ -99,3 +99,18 @@ async def test_unknown_incident_and_listing(store):
         s = _sig(ch)
         await store.open_incident(s, _det(s))
     assert [s.channel for s in await store.list_recent()] == ["CH-02", "CH-01"]
+
+
+async def test_learning_sections_round_trip(store):
+    from miva_contracts.incident import ClosureSection, IncidentSummary, SummarySection
+
+    sig = _sig()
+    inc = (await store.open_incident(sig, _det(sig))).incident_id
+    draft = IncidentSummary(headline="h", what_happened="w", impact="i", follow_ups=["f"])
+    section = SummarySection(status="pending_review", source="model", draft=draft)
+    await store.put_section(inc, "meeting_summary", section, writer="summarizer")
+    await store.put_section(inc, "closure", ClosureSection(closed_by="console:x", learned=True), writer="controller")
+    with pytest.raises(SectionOwnershipError):
+        await store.put_section(inc, "closure", ClosureSection(closed_by="x"), writer="summarizer")
+    st = await store.get(inc)
+    assert st.meeting_summary.draft == draft and st.closure.learned and st.summary.endswith("source feed lost")

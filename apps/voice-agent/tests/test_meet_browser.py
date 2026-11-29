@@ -20,7 +20,7 @@ from miva_voice.meet.dom_watcher import MeetDomWatcher
 from miva_voice.meet.harness import HarnessServer
 from miva_voice.meet.join import JoinFlow
 from miva_voice.meet.selectors import FAKE
-from miva_voice.testing.fakes import FakeResponder, FakeTranscriber
+from miva_voice.testing.fakes import FakeReporter, FakeResponder, FakeTranscriber
 
 pytestmark = pytest.mark.browser
 
@@ -170,7 +170,8 @@ async def test_canvas_keyframe_source_and_chat(browser, harness, bus):
 async def test_full_session_diarizes_and_answers_on_wake(tmp_path, harness):
     tr = FakeTranscriber(["the side B file looks short", "MIVA, what is on the screen?"])
     responder = FakeResponder([tone(330, 0.6, rate=24_000, amp=0.5)], said=[" Side B is", " short."])
-    ports = Ports(tr, responder, NoopRedactor())
+    reporter = FakeReporter()
+    ports = Ports(tr, responder, NoopRedactor(), reporter=reporter)
     try:
         app = VoiceAgentApplication(_cfg(tmp_path), ports=ports, observability=False)
         await app.__aenter__()
@@ -216,6 +217,9 @@ async def test_full_session_diarizes_and_answers_on_wake(tmp_path, harness):
     finally:
         await app.__aexit__(None, None, None)
     assert (tmp_path / "tr").glob("*.jsonl")
+    [sent] = reporter.sent  # leaving hands the call to the backend's summarizer
+    assert sent.incident_id == "INC-9" and any(u.source == "miva" for u in sent.utterances)
+    assert all(u.speaker.email is None for u in sent.utterances)
 
 
 async def test_calibration_probe_reports_names_and_speaking_changes(browser, harness, bus):

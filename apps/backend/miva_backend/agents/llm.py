@@ -38,10 +38,19 @@ def gemini_available(cfg: Settings) -> bool:
 class GeminiStructured:
     """One Gemini model with structured output. Created only when Gemini is configured."""
 
-    def __init__(self, model: str, cfg: Settings, temperature: float = 0.2) -> None:
+    def __init__(self, model: str, cfg: Settings, temperature: float = 0.2, *, role: str | None = None) -> None:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        kw: dict = {"model": model, "temperature": temperature}
+        caps = cfg.llm
+        kw: dict = {
+            "model": model,
+            "temperature": temperature,
+            "max_retries": caps.max_retries,
+            "timeout": caps.timeout_s,
+            "max_output_tokens": caps.max_output_tokens,
+        }
+        if role is not None and role in caps.thinking_budget:
+            kw["thinking_budget"] = caps.thinking_budget[role]
         if cfg.google_genai_use_vertexai:
             kw |= {"vertexai": True, "project": cfg.google_cloud_project, "location": cfg.google_cloud_location}
         elif cfg.google_api_key is not None:

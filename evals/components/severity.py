@@ -44,7 +44,7 @@ def classifier(mode: Mode, cfg: Settings) -> tuple[SeverityClassifier, Recording
         JevClient(cfg.typesafe_api_key.get_secret_value(), cfg.typesafe_api_base, cfg.jev_model, cfg.jev_timeout_s)
     )
     gem = (
-        GeminiStructured(cfg.gemini_severity_model, cfg)
+        GeminiStructured(cfg.gemini_severity_model, cfg, role="severity")
         if cfg.google_api_key or cfg.google_genai_use_vertexai
         else None
     )

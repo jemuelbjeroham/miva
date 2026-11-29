@@ -21,6 +21,8 @@ CASES = {
     "approval_decision.json": console.ApprovalDecision,
     "ui_log_batch.json": console.UiLogBatch,
     "alert_event.json": console.AlertEvent,
+    "summaries.json": TypeAdapter(list[console.SummaryForReview]),
+    "summary_decision.json": console.SummaryDecision,
 }
 
 

@@ -90,3 +90,31 @@ class Clock:
 
 def event(clock: Clock, system: str, channel: str = "CH-04", side: Side | None = Side.A, level="INFO", **attrs):
     return LogEvent(ts=clock(), system=system, channel=channel, side=side, level=level, message=system, attrs=attrs)
+
+
+def transcript(
+    incident_id: str, lines: list[tuple[str, str | None, str]] | None = None, *, start: datetime | None = None
+):
+    """A MeetingTranscript from (speaker, role, text) lines, 10 s apart."""
+    from miva_contracts import Speaker, SpeakerTrust, Utterance
+    from miva_contracts.incident import MeetingTranscript
+
+    t0 = start or datetime(2026, 11, 29, 22, 5, tzinfo=UTC)
+    lines = lines or [
+        ("Asha", "video_engineer", "CH-04 A is black on air, the probe says the contribution feed is lost."),
+        ("MIVA", None, "Side B is clean and standing by. The source feed health check shows A has no input."),
+        ("Ravi", "playout_lead", "Switch CH-04 to B now, I approve."),
+        ("Asha", "video_engineer", "We're on B. The fibre patch for A at the router was loose; reseated it."),
+        ("Ravi", "playout_lead", "Stay on B until the morning shift checks the patch panel. Asha owns that."),
+    ]
+    utts = [
+        Utterance(
+            ts=t0 + timedelta(seconds=10 * i),
+            speaker=Speaker(speaker_id=name.lower(), display_name=name, role=role, trust=SpeakerTrust.MEDIUM),
+            text=text,
+            source="miva" if name == "MIVA" else "meet",
+            incident_id=incident_id,
+        )
+        for i, (name, role, text) in enumerate(lines)
+    ]
+    return MeetingTranscript(incident_id=incident_id, session_id="S-test", started_at=t0, utterances=utts)

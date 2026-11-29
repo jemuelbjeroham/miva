@@ -71,6 +71,7 @@ class LocalKnowledgeBase:
             )
 
         ranked = sorted(((score(d), d) for d in self.docs), key=lambda x: x[0], reverse=True)
-        hits = [d for s, d in ranked if s >= 2][:k]
+        floor = 2 if rule_id or fault_domain else 0.5  # free text (someone asking): 5 shared words
+        hits = [d for s, d in ranked if s >= floor][:k]
         log.debug("knowledge search", extra={"rule_id": rule_id, "hits": [d.id for d in hits]})
         return hits

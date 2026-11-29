@@ -2,7 +2,7 @@
  * Sample data for the SIMULATED broadcast estate (no real channels, people or systems).
  * Times are relative to `now` so durations and countdowns look alive.
  */
-import type { ActivityItem, Bridge, ChannelHealth, IncidentRow, PendingApproval, SreSnapshot, TimeRange } from "../../contracts";
+import type { ActivityItem, Bridge, ChannelHealth, IncidentRow, PendingApproval, SreSnapshot, SummaryForReview, TimeRange } from "../../contracts";
 
 const MIN = 60_000;
 const iso = (now: number, minutesAgo: number) => new Date(now - minutesAgo * MIN).toISOString();
@@ -13,6 +13,7 @@ export interface MockState {
   activity: ActivityItem[];
   approvals: PendingApproval[];
   channels: ChannelHealth[];
+  summaries: SummaryForReview[];
   killSwitchArmed: boolean;
 }
 
@@ -157,7 +158,31 @@ export function seedState(now: number = Date.now()): MockState {
     ch("CH-12", "Weather", "on_air"),
   ];
 
-  return { incidents, bridges, activity, approvals, channels, killSwitchArmed: true };
+  const summaries: SummaryForReview[] = [
+    {
+      incident_id: "INC-2038",
+      severity: "SEV2",
+      channel: "CH-02",
+      issue: "Loudness above target in ad breaks",
+      source: "model",
+      utterances: 46,
+      drafted_at: iso(now, 6),
+      draft: {
+        headline: "CH-02 News 24 ad breaks ran about 4 LU above target",
+        what_happened:
+          "The loudness probe flagged CH-02 at -19 LUFS in the 21:30 and 21:45 ad breaks, against a -23 target. " +
+          "Programme audio was on target. Priya found the new ad server playlist had loudness normalisation off. " +
+          "Leo turned it back on for the 22:00 break, which measured -23.4 LUFS.",
+        impact: "Two ad breaks were noticeably loud on CH-02. Programme audio was not affected.",
+        root_cause: "Loudness normalisation was switched off on the ad server's new playlist template.",
+        resolution: "Normalisation re-enabled on the playlist template; the 22:00 break was on target.",
+        what_worked: ["Comparing the probe's ad-break readings with programme audio", "Checking the ad server playlist settings"],
+        follow_ups: ["Priya: add the normalisation setting to the playlist template checklist", "Leo: re-measure the 23:00 break"],
+      },
+    },
+  ];
+
+  return { incidents, bridges, activity, approvals, channels, summaries, killSwitchArmed: true };
 }
 
 const RANGE_HOURS: Record<TimeRange, number> = { "1h": 1, "24h": 24, "7d": 24 * 7 };

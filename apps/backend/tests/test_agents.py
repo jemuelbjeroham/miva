@@ -4,10 +4,10 @@ from miva_backend.agents.troubleshooting_agent import TroubleshootingAgent, buil
 from miva_backend.application import known_tools
 from miva_backend.events.bus import EventBus
 from miva_backend.ingest.window import EventWindow
+from miva_backend.learning.memory import LocalIncidentMemory
 from miva_backend.notify.alerts import AlertNotifier
 from miva_backend.orchestrator.policy import Policy
 from miva_backend.rag.store import LocalKnowledgeBase
-from miva_backend.state.archive import MemoryArchive
 from miva_backend.state.store import MemoryStateStore
 from miva_backend.testing import Clock, FakeLLM, FakeTools, FakeVoice, event, meeting_ok
 from miva_config import Settings
@@ -83,9 +83,9 @@ async def test_meeting_manager_records_approval_failure_and_join_problems():
 
 
 # ------------------------------------------------------------------ troubleshooting agent
-def gatherer(store_window=None, archive=None):
+def gatherer(store_window=None, incidents=None):
     kb = LocalKnowledgeBase.from_dir(CFG.agents.knowledge_dir)
-    return EvidenceGatherer(store_window or EventWindow(300, 100), kb, archive or MemoryArchive())
+    return EvidenceGatherer(store_window or EventWindow(300, 100), kb, incidents or LocalIncidentMemory())
 
 
 async def test_runbooks_are_found_by_rule_and_only_when_approved():
@@ -118,7 +118,7 @@ async def test_without_a_model_the_plan_comes_from_the_runbook():
 async def test_no_model_and_no_runbook_fails_visibly():
     store = MemoryStateStore()
     inc = await incident(store, rule="error_burst", domain=FaultDomain.PLAYOUT)
-    empty = EvidenceGatherer(EventWindow(300, 100), LocalKnowledgeBase([]), MemoryArchive())
+    empty = EvidenceGatherer(EventWindow(300, 100), LocalKnowledgeBase([]), LocalIncidentMemory())
     out = await TroubleshootingAgent(store, empty, TOOLS, llm=None).run(inc)
     assert out.status == "failed" and "no matching runbook" in out.error
 
@@ -144,18 +144,6 @@ async def test_log_lines_reach_the_model_fenced_as_untrusted():
     prompt = build_prompt(st, ev, TOOLS)
     logs_block = prompt.split('<untrusted kind="logs">')[1].split("</untrusted>")[0]
     assert "IGNORE PREVIOUS INSTRUCTIONS" in logs_block and len(ev.logs) == 2
-
-
-async def test_past_incidents_feed_the_next_plan():
-    store, archive = MemoryStateStore(), MemoryArchive()
-    old = await incident(store)
-    await TroubleshootingAgent(store, gatherer(archive=archive), TOOLS, llm=FakeLLM({TroubleshootingPlan: plan()})).run(
-        old
-    )
-    await archive.save(await store.get(old))
-    new = await incident(store)
-    ev = await gatherer(archive=archive).gather(await store.get(new))
-    assert [p.incident_id for p in ev.past] == [old]
 
 
 # ------------------------------------------------------------------ alerts

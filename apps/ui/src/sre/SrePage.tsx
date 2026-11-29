@@ -8,6 +8,7 @@ import { Logo, Plus, Power, Widgets } from "../ui/icons";
 import { CustomizePanel } from "./CustomizePanel";
 import { DEFAULT_LAYOUT, add, addCustom, move, remove, resize } from "./layout";
 import { MivaDock } from "./MivaDock";
+import { SummaryReview } from "./SummaryReview";
 import { WidgetFrame, type EditHandlers } from "./WidgetFrame";
 import { CustomWidget } from "./widgets/CustomWidget";
 import { KNOWN_TYPES, WIDGETS } from "./widgets/registry";
@@ -170,6 +171,8 @@ export function SrePage() {
               Could not load the overview: {error}
             </p>
           )}
+
+          <SummaryReview />
 
           {ctx && (
             <div className="grid">

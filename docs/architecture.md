@@ -24,7 +24,10 @@
 | simulator → backend | HTTP `POST /ingest/batch` (Pub/Sub push later) | `LogEvent` |
 | backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
 | backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
-| backend → Firestore | Firestore API | incident history (`IncidentState`), "seen before?" lookups |
+| backend → Firestore | Firestore API | incident history (`IncidentState`, again on close with summary + closure) |
+| backend → incident knowledge | `IncidentMemory` port (local JSONL now; RAG later) | `PastIncident`: issue + approved summary + metadata of closed, reviewed incidents |
+| voice agent → backend | HTTP `POST /meetings/transcript` + `MEET_BOT_TOKEN` | `MeetingTranscript` when MIVA leaves a bridge (names and roles, no addresses) |
+| UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
 | backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
@@ -66,7 +69,14 @@ reads that state. Nodes are injected, so each agent also runs standalone.
    (logs + runbooks + past incidents → checked `TroubleshootingPlan`).
 5. **Plan → execute:** executor calls MCP tools; medium/high steps return `pending_approval`; the voice agent
    reads back and captures an identified speaker's yes/no; backend relays it to MCP `/internal/approvals`.
-6. **Learn:** scribe drafts review, runbook, alert rule, routing rule → owners approve → indexed in RAG.
+6. **Learn:** when MIVA leaves the bridge the voice agent posts the transcript; the `summarizer` drafts an
+   `IncidentSummary` (pending review). An SRE reads, edits and approves it in the SRE console; it is stored on the
+   incident. Closing the incident (refused while a summary waits for review) puts the issue + approved summary +
+   metadata (rule, channel, severity, domain, team, duration, plan citations) into incident knowledge and archives
+   the incident. The troubleshooting agent then finds it for the next similar incident, or when someone asks it
+   to troubleshoot an issue (`POST /troubleshoot`), and cites what worked. Only reviewed material is learned.
+   Later: the scribe drafts runbook / alert rule / routing rule changes from the same summary; RAG replaces the
+   local incident knowledge behind the same `IncidentMemory` port.
    Detector rule changes from chat / voice are proposals with a dry run; applying one needs an approval.
 
 ## Safety model

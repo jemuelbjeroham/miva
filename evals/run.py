@@ -3,6 +3,7 @@
     uv run python -m evals.run                              # every component, offline (free, no network)
     uv run python -m evals.run --component severity --mode live
     uv run python -m evals.run --list
+    uv run python -m evals.run --mode live --case sev-feed-loss-on-air --case mm-sev1-feed-loss   # spot check
 
 Writes one JSON report per component to .miva/evals/ and exits 1 if any metric misses evals/thresholds.yaml.
 """
@@ -17,9 +18,10 @@ import sys
 
 from miva_config import settings
 
+from .components import common
 from .components.common import LiveUnavailable, Report, offline_cfg
 
-COMPONENTS = ["detector", "severity", "meeting_manager", "troubleshooting_agent", "rule_editor"]
+COMPONENTS = ["detector", "severity", "meeting_manager", "troubleshooting_agent", "rule_editor", "summarizer"]
 
 
 async def run(components: list[str], mode: str) -> list[Report]:
@@ -28,6 +30,8 @@ async def run(components: list[str], mode: str) -> list[Report]:
     for name in components:
         module = importlib.import_module(f"evals.components.{name}")
         report = await module.evaluate(mode, cfg)
+        if not report.cases:  # --case filtered this component out entirely
+            continue
         report.apply_thresholds()
         path = report.write()
         print(report.summary())
@@ -41,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--component", default="all", choices=["all", *COMPONENTS])
     ap.add_argument("--mode", default="offline", choices=["offline", "live"])
     ap.add_argument("--list", action="store_true", help="list components and exit")
+    ap.add_argument(
+        "--case", action="append", default=[], help="run only this golden case id (repeatable; keeps live runs cheap)"
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="show component logs")
     args = ap.parse_args(argv)
     if args.list:
@@ -50,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO if args.verbose else logging.ERROR, format="%(levelname)s %(name)s %(message)s"
     )
     components = COMPONENTS if args.component == "all" else [args.component]
+    common.ONLY_CASES = set(args.case) or None
     try:
         reports = asyncio.run(run(components, args.mode))
     except LiveUnavailable as e:

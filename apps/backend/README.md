@@ -11,6 +11,13 @@ Signal ─▶ IncidentController ─▶ graph.py: classify (Jev) ─▶ in paral
                                             ├ meeting_manager        bridge + MIVA joins (SEV1/2)
                                             └ troubleshooting_agent  initial plan (SEV1-3)
 every component ─▶ StateStore (Redis): one section per writer ─▶ WS /events, GET /incidents/{id}/state
+
+learning loop:
+MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summarizer drafts (pending_review)
+  ─▶ SRE console: read, edit, approve (POST /sre/summaries/{id}) ─▶ stored on the incident
+  ─▶ POST /incidents/{id}/close ─▶ issue + approved summary + metadata ─▶ incident knowledge (RAG later)
+                               └▶ archive (Firestore)
+  ─▶ next incident, or "troubleshoot this" (POST /troubleshoot): troubleshooting_agent cites what worked before
 ```
 
 ## Components (one file each; concrete classes are picked only in `application.py`)
@@ -29,9 +36,12 @@ every component ─▶ StateStore (Redis): one section per writer ─▶ WS /eve
 | `graph.py` | LangGraph: classify → parallel branches → finalize | none |
 | `notify/alerts.py` | `AlertEvent` on WS `/events`; acknowledge | none |
 | `agents/meeting_manager.py` | Bridge brief → MCP `meeting_create` → voice agent joins | Gemini |
-| `agents/troubleshooting_agent.py` | Evidence (gathered by code: logs, runbooks, past incidents) → checked `TroubleshootingPlan` | Gemini |
+| `agents/troubleshooting_agent.py` | Evidence (gathered by code: logs, runbooks, past incidents) → checked `TroubleshootingPlan`. `advise()` answers "troubleshoot this" without opening an incident | Gemini |
+| `agents/summarizer.py` | Bridge transcript → `IncidentSummary` draft (links / addresses scrubbed) → SRE approves the reviewed text | Gemini |
+| `learning/records.py` | Closed `IncidentState` → `PastIncident` (issue, approved summary, metadata) | none |
+| `learning/memory.py` | Incident knowledge: ingest + search of closed, reviewed incidents. Local JSONL now; the RAG pipeline plugs in behind `IncidentMemory` | none |
 | `state/store.py`, `state/redis_store.py` | Live incident state: in memory, or in Redis | none |
-| `state/archive.py` | Incident history in Firestore; answers "seen this before?" | none |
+| `state/archive.py` | Incident history (the database) in Firestore: saved after the agents run and again on close | none |
 
 ## Rules the code enforces
 - **Each incident state section has exactly one writer** (`SECTION_OWNERS`). Writing another agent's section raises.
@@ -49,6 +59,11 @@ every component ─▶ StateStore (Redis): one section per writer ─▶ WS /eve
   - the rule set changed after the proposal was drafted
 
   Applying needs the approval pipeline, which isn't wired yet.
+- **Only what a person reviewed is learned.** Closing is refused while a meeting summary waits for review. A closed
+  incident goes into incident knowledge only with an approved summary or a closing note; otherwise it is archived
+  but not learned. A summary approved after closing is learned then. The reviewer comes from the session.
+- **Transcripts are untrusted.** The summarizer gets names and roles (never addresses), fenced; its draft is
+  scrubbed of links and addresses, and a person approves it before anything relies on it.
 - **Log lines, summaries and model output are untrusted.** They always reach a model fenced with `fence_untrusted`.
 
 ## When a service is missing, the backend degrades instead of failing
@@ -56,7 +71,7 @@ every component ─▶ StateStore (Redis): one section per writer ─▶ WS /eve
 | Missing | Fallback |
 |---|---|
 | `TYPESAFE_API_KEY` | Gemini fallback, then the rule floor (flagged `needs_review`) |
-| Gemini | Template bridge brief; plan from the runbook's numbered steps |
+| Gemini | Template bridge brief; plan from the runbook's numbered steps; template summary from the timeline (the SRE fills it in) |
 | Redis | In-memory state, logged as an error (single process only) |
 | Firestore | No history saved |
 | MCP server | Bridge `failed` and the agent marked `failed` |
@@ -73,6 +88,9 @@ curl localhost:8000/incidents
 **Tests:** `uv run pytest apps/backend`. **Evals** (each AI component against golden data): `make eval`; see [evals/README.md](../../evals/README.md).
 
 **Logging:** every component logs to `miva_observability` JSON lines with `incident_id` and `trace_id`. Lines carry ids, counts and timings, never log or chat text, and `tests/test_logging.py` checks that each component logs.
+- Learning loop lines: `meeting transcript received`, `bridge ended`, `summary drafted` / `approved` / `marked failed`,
+  `close refused: ...`, `incident closed`, `incident added to knowledge`, `closed incident recorded`. They carry ids,
+  counts and flags, never transcript or summary text (`test_the_learning_loop_logs_each_step_and_never_the_transcript`).
 - To also run the state-store tests against a real Redis: `MIVA_TEST_REDIS_URL=redis://localhost:6379/0`.
 - To see the critical alert in the UI on sample data, open `#/sre?demo=alert`.
 
@@ -84,4 +102,9 @@ curl localhost:8000/incidents
 | `GET /incidents/{id}/state?since=<version>` | the live state, or 204 if unchanged (MIVA on the bridge polls this) |
 | `POST /sre/alerts/{id}/ack` | acknowledge an alert. There's no sign-in yet, so the acknowledger is recorded as `console:unverified` |
 | `GET /detector/rules`, `POST/GET /detector/rules/proposals` | rule set; proposals with their dry run |
-| `WS /events` | `ConsoleEvent` and `AlertEvent` frames |
+| `POST /troubleshoot` | `TroubleshootRequest` (text, channel) → `TroubleshootAdvice` (plan, past incidents used). Nothing is opened or written |
+| `POST /meetings/transcript` | `MeetingTranscript` from the voice agent (bearer `MEET_BOT_TOKEN` when set) → 202; the summarizer runs in the background |
+| `GET /sre/summaries` | `SummaryForReview[]`: drafts waiting for review |
+| `POST /sre/summaries/{id}` | `SummaryDecision` (the summary as approved, edited or not) → `SummarySection`; 409 if nothing is waiting |
+| `POST /incidents/{id}/close` | optional `CloseIncidentRequest` (resolution note) → closed `IncidentState`; 409 while a summary waits for review or if already closed |
+| `WS /events` | `ConsoleEvent` and `AlertEvent` frames (`type: "summary"` when a summary is drafted or approved) |

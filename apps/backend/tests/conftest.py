@@ -6,13 +6,15 @@ from miva_backend.state.store import MemoryStateStore
 from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok
 from miva_config import Settings
 from miva_contracts import Severity
-from miva_contracts.incident import BridgeBrief, Hypothesis, TroubleshootingPlan, TroubleshootStep
+from miva_contracts.incident import BridgeBrief, Hypothesis, IncidentSummary, TroubleshootingPlan, TroubleshootStep
 
 
 @pytest.fixture
 def cfg() -> Settings:
     s = Settings(_env_file=None)
     s.detector.health_poll_enabled = False
+    s.agents.incident_memory = "memory"  # never write the repo's .miva/knowledge from tests
+    s.meet_bot_token = None
     return s
 
 
@@ -36,6 +38,17 @@ def fake_llms() -> dict:
         "meeting": FakeLLM({BridgeBrief: BridgeBrief(title="SEV1 CH-04: feed lost", description="d", impact="black")}),
         "troubleshooting": FakeLLM({TroubleshootingPlan: plan()}),
         "rule_editor": FakeLLM(),
+        "summarizer": FakeLLM(
+            {
+                IncidentSummary: IncidentSummary(
+                    headline="CH-04 A lost its feed; B took over",
+                    what_happened="A went black; switched to B; fibre patch reseated.",
+                    impact="About a minute of black on air.",
+                    root_cause="Loose fibre patch on A.",
+                    what_worked=["switch_source_input to B"],
+                )
+            }
+        ),
     }
 
 

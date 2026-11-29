@@ -4,7 +4,7 @@ The web consoles (React 19 + Vite + TypeScript). It is the only component outsid
 
 | Route | Console |
 |---|---|
-| `#/sre` (default) | **SRE console**: incident overview, live bridges, MIVA activity, approvals, custom widgets, chat and push-to-talk |
+| `#/sre` (default) | **SRE console**: incident overview, live bridges, MIVA activity, approvals, meeting summaries to review, custom widgets, chat and push-to-talk |
 | `#/operator` | **Operator console**: the multiview wall. It mirrors the multiviewer's layout and every source with its alarms and meters. It also has a source list, alarms, approvals for this desk, and chat and push-to-talk scoped to the selected source |
 | `#/operator/source/<id>` | One source in focus: its A/B pair, readings, lip-sync history, timeline, and a MIVA conversation about that source |
 
@@ -24,7 +24,7 @@ picked once, in [src/adapters/index.ts](src/adapters/index.ts). Components never
 
 | Port | What it is | `mock` (default) | `live` |
 |---|---|---|---|
-| `SreDataSource` | SRE overview, approvals, change events | `MockSreData` | `HttpSreData` |
+| `SreDataSource` | SRE overview, approvals, alert acks, meeting summaries to review, change events | `MockSreData` | `HttpSreData` |
 | `LayoutStore` | SRE dashboard layout | `LocalLayoutStore` (this browser) | same, until a per-user store exists |
 | `SourceFeed` | **Every multiviewer source**: alarms, meters, tally, thumbnails, streamed | `MockSourceFeed`: 28 simulated sources, moving meters | `HttpSourceFeed`: `GET /operator/sources` + `WS /operator/sources/stream` |
 | `OperatorDataSource` | Seat, wall layout, approvals, bridges, per-source detail | `MockOperatorData` | `HttpOperatorData` |
@@ -64,6 +64,8 @@ mirrored field for field in [src/contracts.ts](src/contracts.ts). The fixture ch
 |---|---|
 | `GET /sre/overview?range=1h\|24h\|7d` | → `SreSnapshot` |
 | `POST /sre/approvals/{token}` | `ApprovalDecision` → 204 |
+| `GET /sre/summaries` | → `SummaryForReview[]` (drafted after a bridge call) |
+| `POST /sre/summaries/{incident_id}` | `SummaryDecision` (the summary as approved, edited or not) → 200 |
 | `POST /sre/chat` | `ChatRequest` → `text/event-stream` of `ChatEvent` |
 | `GET /operator/overview?layout=<id>` | → `OperatorSnapshot` (seat, multiviewer, layout, approvals, bridges) |
 | `GET /operator/sources` | → `SourceState[]` |
@@ -98,7 +100,7 @@ Every line is a `UiLogRecord` with the same correlation keys as the services' JS
 | App | `ui.start`, `page.view`, `ui.crash` (error boundary, with a reload prompt), `ui.error`, `ui.unhandled_rejection` |
 | Data | `load.ok` (debug, with ms), `load.failed`, `sources.loaded` / `sources.failed`, `link.status` / `link.offline`, `ws.closed` / `ws.reconnected` |
 | Operator | `wall.select` / `wall.deselect`, `wall.view`, `wall.layout` |
-| SRE | `range.changed`, `customize.opened` / `closed`, `widget.added` / `removed` / `moved` / `resized` / `custom_added`, `layout.saved` |
+| SRE | `summary.approve` / `approved` / `failed` (incident id and the edited flag, never the text), `range.changed`, `customize.opened` / `closed`, `widget.added` / `removed` / `moved` / `resized` / `custom_added`, `layout.saved` |
 | Both | `approval.decide` / `done` / `failed`, `chat.sent` / `replied` / `stopped` / `error` / `failed` / `widget_rejected`, `voice.state`, `voice.turn`, `voice.error` |
 
 **What is never logged:**

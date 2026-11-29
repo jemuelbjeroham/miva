@@ -193,3 +193,17 @@ class ScriptedFrameSource:
         f = self.frames[min(self.i, len(self.frames) - 1)] if self.frames else None
         self.i += 1
         return f
+
+
+class FakeReporter:
+    """Records the transcripts the voice agent hands to the backend when it leaves a call."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.sent: list = []
+        self.fail = fail
+
+    async def meeting_ended(self, transcript) -> bool:
+        if self.fail:
+            raise ConnectionError("backend down")
+        self.sent.append(transcript)
+        return True

@@ -99,3 +99,40 @@ def test_rules_and_proposals(client):
     assert p.status_code == 201 and p.json()["status"] == "pending_approval"
     assert [x["id"] for x in client.get("/detector/rules/proposals").json()] == [p.json()["id"]]
     assert client.get("/detector/rules").json()["version"] == 1
+
+
+def test_learning_loop_over_http(client):
+    from miva_backend.testing import transcript
+
+    inc = client.post("/ingest/batch", json=loss_batch(client.backend.clock)).json()["incidents"][0]
+    wait_for(client, inc, lambda s: s["troubleshooting"] and s["troubleshooting"]["status"] == "ready")
+    unknown = transcript("INC-nope").model_dump(mode="json")
+    assert client.post("/meetings/transcript", json=unknown).status_code == 404
+    r = client.post("/meetings/transcript", json=transcript(inc).model_dump(mode="json"))
+    assert r.status_code == 202 and r.json() == {"summarizing": True}
+    wait_for(client, inc, lambda s: s["meeting_summary"] and s["meeting_summary"]["status"] == "pending_review")
+    [review] = client.get("/sre/summaries").json()
+    assert review["incident_id"] == inc and review["severity"] == "SEV1" and review["utterances"] == 5
+    assert client.post(f"/incidents/{inc}/close").status_code == 409  # summary not reviewed yet
+    edited = review["draft"] | {"follow_ups": ["Asha: check the patch panel"]}
+    r = client.post(f"/sre/summaries/{inc}", json={"summary": edited})
+    assert r.status_code == 200 and r.json()["edited"] is True and r.json()["reviewed_by"] == "console:unverified"
+    assert client.post(f"/sre/summaries/{inc}", json={"summary": edited}).status_code == 409
+    assert client.post(f"/sre/summaries/{inc}", json={"summary": {"headline": ""}}).status_code == 422
+    closed = client.post(f"/incidents/{inc}/close", json={"resolution_note": "On B until the patch is checked."})
+    assert closed.status_code == 200 and closed.json()["closure"]["learned"] is True
+    assert closed.json()["status"] == "closed" and client.post(f"/incidents/{inc}/close").status_code == 409
+    assert client.backend.archive.saved[inc].closure.learned
+    advice = client.post("/troubleshoot", json={"text": "CH-04 side A source feed lost, black", "channel": "CH-04"})
+    assert advice.status_code == 200 and advice.json()["past_incidents"] == [inc]
+
+
+def test_transcript_post_needs_the_service_token_when_one_is_set(client):
+    from miva_backend.testing import transcript
+    from pydantic import SecretStr
+
+    client.backend.cfg.meet_bot_token = SecretStr("s3cret")
+    body = transcript("INC-nope").model_dump(mode="json")
+    assert client.post("/meetings/transcript", json=body).status_code == 401
+    ok = client.post("/meetings/transcript", json=body, headers={"Authorization": "Bearer s3cret"})
+    assert ok.status_code == 404  # authorised; the incident just doesn't exist
