@@ -1,0 +1,355 @@
+/**
+ * TypeScript mirror of the wire models the UI exchanges with MIVA's services.
+ *
+ * The source of truth is `libs/contracts/miva_contracts/models.py` (Pydantic). The first block mirrors models that
+ * exist there today; the "SRE console" block is the shape the backend's `/sre/*` routes must return. When those
+ * routes are built, add the matching Pydantic models to `libs/contracts` and keep this file in step with them.
+ * Field names stay snake_case so JSON maps 1:1 with no translation layer.
+ *
+ * Text that came from people or logs (summaries, transcript lines, chat) is UNTRUSTED: render it as text, never HTML.
+ */
+
+// ------------------------------------------------------------------ mirrors of miva_contracts.models
+export type Severity = "SEV1" | "SEV2" | "SEV3" | "SEV4";
+export type RiskTier = "read_only" | "low" | "medium" | "high" | "forbidden";
+export type IncidentStatus =
+  | "detected"
+  | "confirming"
+  | "triaged"
+  | "planning"
+  | "executing"
+  | "escalated"
+  | "mitigated"
+  | "review"
+  | "closed";
+export type Team = "video_engineering" | "playout_sre" | "monitoring_management" | "control_room";
+export type SpeakerTrust = "high" | "medium" | "low" | "unknown";
+
+export interface Classification {
+  label: string;
+  confidence: number;
+  model: string;
+}
+
+export interface TimelineEntry {
+  ts: string;
+  actor: string;
+  event: string;
+}
+
+export interface Incident {
+  id: string;
+  created_at: string;
+  status: IncidentStatus;
+  channel: string | null;
+  summary: string; // UNTRUSTED
+  severity: Classification | null;
+  fault_domain: Classification | null;
+  owning_team: Team | null;
+  signal_ids: string[];
+  meet_uri: string | null;
+  timeline: TimelineEntry[];
+}
+
+export interface ActionRequest {
+  incident_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  requested_by: string;
+}
+
+export interface PendingAction {
+  token: string;
+  request: ActionRequest;
+  readback: string;
+  approver_roles: string[];
+  expires_at: string;
+}
+
+export interface Speaker {
+  speaker_id: string;
+  display_name: string;
+  role: string | null;
+  email: string | null;
+  trust: SpeakerTrust;
+}
+
+export interface Utterance {
+  id: string;
+  ts: string;
+  speaker: Speaker;
+  text: string; // UNTRUSTED
+  source: "console" | "meet" | "miva";
+  session_id: string | null;
+  incident_id: string | null;
+  is_final: boolean;
+}
+
+// ------------------------------------------------------------------ SRE console (backend /sre/*)
+/** PendingAction plus the risk tier from policies/actions.yaml, so the console can rank and colour it. */
+export interface PendingApproval extends PendingAction {
+  risk_tier: RiskTier;
+}
+
+/** Incident as the console lists it: the backend flattens Classification and adds owner/age fields. */
+export interface IncidentRow {
+  id: string;
+  severity: Severity;
+  channel: string;
+  summary: string; // UNTRUSTED
+  status: IncidentStatus;
+  owner: string; // person's display name, or "MIVA"
+  owning_team: Team | null;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by_miva: boolean;
+}
+
+export interface BridgeParticipant {
+  display_name: string;
+  is_miva: boolean;
+}
+
+/** A live Meet bridge (from the voice agent's MeetingStatus + the incident). */
+export interface Bridge {
+  incident_id: string;
+  severity: Severity;
+  title: string; // UNTRUSTED
+  meet_url: string;
+  started_at: string;
+  participants: BridgeParticipant[];
+  miva_state: "listening" | "thinking" | "speaking" | "away";
+  last_utterance: { speaker: string; text: string } | null; // UNTRUSTED
+}
+
+export type AgentName = "Triage" | "Orchestrator" | "Planner" | "Executor" | "Research" | "Voice" | string;
+
+export interface ActivityItem {
+  id: string;
+  ts: string;
+  incident_id: string | null;
+  agent: AgentName;
+  summary: string;
+  tool: string | null;
+  outcome: "ok" | "failed" | "pending_approval" | "denied" | "info";
+  detail: string | null;
+}
+
+export type ChannelState = "on_air" | "degraded" | "down";
+
+export interface ChannelHealth {
+  id: string; // "CH-04"
+  name: string;
+  state: ChannelState;
+  reason: string | null;
+}
+
+export interface Kpis {
+  open_incidents: number;
+  open_incidents_delta: number; // change vs 6 h ago
+  sev1_active: number;
+  live_bridges: number;
+  pending_approvals: number;
+  mtta_seconds: number; // median, window
+  mttr_seconds: number; // median, window
+  mttr_delta_seconds: number; // vs previous window
+}
+
+export interface HourBucket {
+  start: string; // hour start, ISO
+  opened: number;
+}
+
+export type TimeRange = "1h" | "24h" | "7d";
+
+/** Everything the overview needs in one call: GET /sre/overview?range=24h */
+export interface SreSnapshot {
+  generated_at: string;
+  range: TimeRange;
+  kill_switch_armed: boolean;
+  kpis: Kpis;
+  bridges: Bridge[];
+  incidents: IncidentRow[];
+  activity: ActivityItem[];
+  approvals: PendingApproval[];
+  channels: ChannelHealth[];
+  opened_per_hour: HourBucket[];
+}
+
+/** Pushed on the backend WS /events. The console refetches the snapshot on any of these. */
+export interface ConsoleEvent {
+  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch";
+  incident_id: string | null;
+  ts: string;
+}
+
+// ------------------------------------------------------------------ custom widgets
+/**
+ * A widget MIVA drafts from a chat request. It is DATA, never code: the console evaluates it with a fixed set of
+ * filters and charts (see `sre/widgets/customQuery.ts`), so model output can never run anything in the browser.
+ */
+export interface WidgetSpec {
+  id: string;
+  title: string;
+  source: "incidents";
+  filter: { severity?: Severity[]; status?: IncidentStatus[]; channel?: string[]; window: TimeRange };
+  group_by: "channel" | "severity" | "status" | "owner";
+  viz: "bars" | "table" | "stat";
+}
+
+// ------------------------------------------------------------------ chat with MIVA
+export interface ChatTurn {
+  role: "user" | "miva";
+  text: string;
+}
+
+/** What the person is looking at when they ask; MIVA uses it to resolve "this source" / "this incident". */
+export interface ChatContext {
+  console: "sre" | "operator";
+  source_id?: string;
+  incident_id?: string;
+}
+
+/** Streamed reply to POST /sre/chat and /operator/chat (server-sent events, one JSON object per `data:` line). */
+export type ChatEvent =
+  | { type: "text"; delta: string }
+  | { type: "widget"; spec: WidgetSpec }
+  | { type: "error"; message: string }
+  | { type: "done" };
+
+// ------------------------------------------------------------------ operator console (backend /operator/*)
+/** What a source is in the estate. */
+export type SourceRole = "playout" | "backup" | "contribution" | "studio";
+
+/** Alarms a multiviewer / probe raises on a source. */
+export type AlarmKind = "black" | "freeze" | "silence" | "loudness" | "lipsync" | "subtitles" | "no_signal";
+
+export interface SourceAlarm {
+  kind: AlarmKind;
+  severity: "warning" | "critical";
+  since: string;
+  value: string | null; // "+180 ms", "-14 LUFS"
+  incident_id: string | null; // set when MIVA has opened / attached an incident
+  miva_note: string | null; // what MIVA is doing about it
+}
+
+export interface SourceMetrics {
+  loudness_lufs: number | null;
+  audio_dbfs: [number, number] | null; // L, R peak
+  lipsync_ms: number | null; // + = audio late
+  video_format: string | null; // "1080i50"
+  encoder: string | null;
+  timecode: string | null;
+}
+
+/**
+ * One input on the multiviewer wall (a channel's A or B playout, a contribution feed, a studio).
+ * Comes from the SourceFeed (the backend's multiviewer + probe adapters), at a few updates per second.
+ */
+export interface SourceState {
+  id: string; // "CH-04-A"
+  channel: string | null; // "CH-04"
+  name: string; // "Sports"
+  side: "A" | "B" | null;
+  role: SourceRole;
+  group: string; // list heading, e.g. "Playout A"
+  on_air: boolean; // tally: this source is what viewers see
+  status: "ok" | "warning" | "critical" | "idle";
+  alarms: SourceAlarm[];
+  metrics: SourceMetrics;
+  thumbnail_url: string | null; // low-rate still from the multiviewer tile
+  updated_at: string;
+}
+
+/** A tile on the wall: grid position in cells. */
+export interface WallCell {
+  source_id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The multiviewer's layout, mirrored so the console matches the physical wall. */
+export interface WallLayout {
+  id: string;
+  name: string;
+  multiviewer_id: string;
+  columns: number;
+  rows: number;
+  cells: WallCell[];
+}
+
+export interface MultiviewerLink {
+  id: string;
+  name: string;
+  status: "live" | "stale" | "offline";
+  synced_at: string;
+}
+
+/** The signed-in desk. The backend derives it from the session; the UI only displays it. */
+export interface Seat {
+  seat_id: string;
+  room: string;
+  desk: string;
+  display_name: string;
+  role: string | null; // e.g. "playout_lead": decides which approvals this desk can give
+}
+
+/** GET /operator/overview?layout=<id> */
+export interface OperatorSnapshot {
+  generated_at: string;
+  seat: Seat;
+  multiviewer: MultiviewerLink;
+  layout: WallLayout;
+  layouts: { id: string; name: string }[];
+  kill_switch_armed: boolean;
+  approvals: PendingApproval[];
+  bridges: Bridge[];
+}
+
+export interface MetricSeries {
+  source_id: string;
+  metric: "lipsync_ms" | "loudness_lufs";
+  unit: string;
+  points: [string, number][]; // [ts, value]
+}
+
+/** GET /operator/sources/{id}: everything the source detail screen shows. */
+export interface SourceDetail {
+  source_id: string;
+  pair_id: string | null; // the other side (A <-> B) of the same channel
+  incident_id: string | null;
+  history: MetricSeries[];
+  timeline: TimelineEntry[];
+}
+
+/** Frames on WS /operator/sources/stream. */
+export interface SourceStreamFrame {
+  type: "sources";
+  sources: SourceState[]; // changed sources only
+}
+
+// ================================================================== UI logs
+export type LogLevel = "debug" | "info" | "warn" | "error";
+export type LogValue = string | number | boolean | null;
+
+/** One structured log line (same correlation keys as the services' JSON logs). Counts, ids, timings only. */
+export interface UiLogRecord {
+  ts: string;
+  level: LogLevel;
+  service: "ui";
+  event: string; // lower_snake.dotted, e.g. "chat.sent"
+  session_id: string;
+  console: "sre" | "operator" | null;
+  trace_id: string | null; // 32 hex, when the line belongs to one backend request
+  incident_id: string | null;
+  source_id: string | null;
+  fields: Record<string, LogValue>;
+}
+
+/** POST /ui/logs */
+export interface UiLogBatch {
+  records: UiLogRecord[];
+  dropped: number;
+}

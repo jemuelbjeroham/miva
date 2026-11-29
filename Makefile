@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-full eval-voice backend voice mcp sim ui deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-full eval-voice backend voice mcp sim ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -36,6 +36,8 @@ sim:
 	uv run --package miva-simulator uvicorn miva_simulator.main:app --reload --port 8001
 ui:
 	cd apps/ui && npm run dev
+ui-test:
+	cd apps/ui && npm test && npm run typecheck
 
 eval:
 	uv run python -m evals.runners.run_scenarios --suite smoke

@@ -1,8 +1,8 @@
 # Architecture
 
 ```
-   MIVA UI (apps/ui)                    Google Meet
-   console mic / approvals / timeline        |
+   MIVA UI (apps/ui): SRE + operator    Google Meet
+   wall / mic / approvals / widgets          |
         |  WS audio            \             | (Meet transport: headless Chrome)
         v                       \            v
    MIVA Voice Agent (apps/voice-agent) — Gemini Live: barge-in, diarization, screen frames
@@ -23,7 +23,11 @@
 |---|---|---|
 | simulator → backend | Pub/Sub push `/ingest` | `LogEvent` |
 | backend → UI, voice agent | WS `/events` | incident + agent activity (voice agent uses it to speak first) |
+| UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, SSE `/sre/chat` | `SreSnapshot`; approval decision (approver = signed-in seat); chat + drafted `WidgetSpec` (data, never code) |
+| UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`, SSE `/operator/chat`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
+| multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
 | UI → voice agent | WS `/voice/{session}` | PCM audio, seat identity |
+| UI → backend (logs) | HTTP `POST /ui/logs` | `UiLogBatch` of `UiLogRecord` (session/trace/incident ids; counts and timings, never chat text) |
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/mcp` | tool calls → `ActionResult` |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |

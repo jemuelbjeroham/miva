@@ -1,0 +1,106 @@
+/**
+ * Ports: everything the UI needs from the outside world. Components only ever see these interfaces; the concrete
+ * adapters (mock or live HTTP/WS) are chosen once, in the composition root `adapters/index.ts`.
+ */
+import type {
+  ChatContext,
+  ChatEvent,
+  ChatTurn,
+  ConsoleEvent,
+  OperatorSnapshot,
+  SourceDetail,
+  SourceState,
+  SreSnapshot,
+  TimeRange,
+  WidgetSpec,
+} from "../contracts";
+import type { Logger } from "../lib/log";
+
+export type Unsubscribe = () => void;
+export type LinkStatus = "connecting" | "live" | "offline";
+
+// ------------------------------------------------------------------ shared
+/** Backend push channel (WS /events). Both consoles refetch their snapshot when something changes. */
+export interface ConsoleEvents {
+  subscribe(onEvent: (event: ConsoleEvent) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+}
+
+/**
+ * Approve or reject a pending action. The approver's identity and role come from the signed-in seat on the
+ * transport (session cookie), never from this payload.
+ */
+export interface ApprovalDecider {
+  decide(token: string, approved: boolean): Promise<void>;
+}
+
+/** Text chat with MIVA. Streams the reply; a reply may carry a drafted widget. */
+export interface MivaChat {
+  send(history: ChatTurn[], text: string, signal?: AbortSignal, context?: ChatContext): AsyncIterable<ChatEvent>;
+}
+
+export type VoiceState = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
+
+/** Push-to-talk voice session with MIVA (console seat: HIGH trust speaker). */
+export interface VoiceLink {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  /** What the speaker is looking at (selected source / incident); sent with the session. */
+  setContext(context: ChatContext): void;
+  onState(cb: (state: VoiceState, detail?: string) => void): Unsubscribe;
+  onTranscript(cb: (turn: ChatTurn, final: boolean) => void): Unsubscribe;
+}
+
+// ------------------------------------------------------------------ SRE console
+/** Read model for the SRE overview, plus approval decisions. */
+export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
+  snapshot(range: TimeRange, signal?: AbortSignal): Promise<SreSnapshot>;
+}
+
+/** Where the SRE dashboard layout is kept (this browser now; the user's profile on the backend later). */
+export interface LayoutStore {
+  load(): Promise<StoredLayout | null>;
+  save(layout: StoredLayout): Promise<void>;
+}
+
+export interface StoredLayout {
+  version: 1;
+  widgets: WidgetPlacement[];
+  custom: WidgetSpec[];
+}
+
+export interface WidgetPlacement {
+  id: string; // unique per placement
+  type: string; // registry key, or "custom:<spec id>"
+  span: number; // columns of 12
+}
+
+// ------------------------------------------------------------------ operator console
+/**
+ * Every source on the multiviewer wall, with live alarms and meters. In production the backend aggregates the
+ * multiviewer + probe adapters and streams changes; the UI never talks to a multiviewer directly.
+ */
+export interface SourceFeed {
+  list(signal?: AbortSignal): Promise<SourceState[]>;
+  /** Changed sources only (a few times per second at most). */
+  subscribe(onChange: (changed: SourceState[]) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+}
+
+/** Console state around the wall: seat, layout, approvals, bridges; and per-source detail. */
+export interface OperatorDataSource extends ConsoleEvents, ApprovalDecider {
+  snapshot(layoutId: string | null, signal?: AbortSignal): Promise<OperatorSnapshot>;
+  sourceDetail(sourceId: string, signal?: AbortSignal): Promise<SourceDetail>;
+}
+
+// ------------------------------------------------------------------ composition
+export interface Adapters {
+  mode: "mock" | "live";
+  sre: SreDataSource;
+  chat: MivaChat; // SRE console chat
+  layout: LayoutStore;
+  operator: OperatorDataSource;
+  sources: SourceFeed;
+  operatorChat: MivaChat;
+  voice: VoiceLink;
+  /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
+  log: Logger;
+}

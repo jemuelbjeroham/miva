@@ -8,7 +8,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word.
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
 - `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher. Internal routes for approvals/cancel/kill switch.
-- `apps/ui`: operator console (Vite/React, npm). The only non-uv component.
+- `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
+  All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
+  Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
 - `sim/broadcast-simulator` (`miva_simulator`): simulated broadcast estate. Not MIVA; never import it from `apps/`.
 - `libs/contracts` (`miva_contracts`): shared Pydantic models + `untrusted.fence_untrusted`.
 - `libs/config` (`miva_config`): **all** settings in `config.py` (`from miva_config import settings`).
@@ -50,7 +52,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Commands
 - `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval`
-- One component: `make backend` · `make voice` · `make mcp` · `make sim` · `make ui`
+- One component: `make backend` · `make voice` · `make mcp` · `make sim` · `make ui` · `make ui-test`
 - `make deploy SERVICE=backend|voice-agent|mcp-server|simulator|ui`
 
 ## Definition of done (per task)

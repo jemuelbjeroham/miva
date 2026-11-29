@@ -1,11 +1,123 @@
 # MIVA UI
 
-Operator console (React + Vite). Scaffold with:
-```bash
-npm create vite@latest . -- --template react-ts && npm i
-```
-Screens: channel wall · push-to-talk + live transcript · pending-approval card · incident timeline ·
-fault-injection panel (calls the simulator)
+The web consoles (React 19 + Vite + TypeScript). It is the only component outside the uv workspace.
 
-Talks to: backend (`VITE_BACKEND_URL`, REST + WS `/events`), voice agent (`VITE_VOICE_URL`, WS `/voice/{session}`),
-simulator (`VITE_SIMULATOR_URL`, fault panel only). Node/npm, not part of the uv workspace. · agent activity feed (which agent is doing what).
+| Route | Console |
+|---|---|
+| `#/sre` (default) | **SRE console**: incident overview, live bridges, MIVA activity, approvals, custom widgets, chat and push-to-talk |
+| `#/operator` | **Operator console**: the multiview wall. It mirrors the multiviewer's layout and every source with its alarms and meters. It also has a source list, alarms, approvals for this desk, and chat and push-to-talk scoped to the selected source |
+| `#/operator/source/<id>` | One source in focus: its A/B pair, readings, lip-sync history, timeline, and a MIVA conversation about that source |
+
+```bash
+cd apps/ui && npm install
+npm run dev        # http://localhost:5173 (also: make ui)
+npm test           # vitest (also: make ui-test, which also type-checks)
+npm run typecheck
+npm run build
+npm run fixtures   # re-export contract fixtures after an intended wire change
+```
+
+## Data: mock now, backend later
+
+All I/O goes through the ports in [src/adapters/ports.ts](src/adapters/ports.ts). The concrete adapters are
+picked once, in [src/adapters/index.ts](src/adapters/index.ts). Components never construct adapters.
+
+| Port | What it is | `mock` (default) | `live` |
+|---|---|---|---|
+| `SreDataSource` | SRE overview, approvals, change events | `MockSreData` | `HttpSreData` |
+| `LayoutStore` | SRE dashboard layout | `LocalLayoutStore` (this browser) | same, until a per-user store exists |
+| `SourceFeed` | **Every multiviewer source**: alarms, meters, tally, thumbnails, streamed | `MockSourceFeed`: 28 simulated sources, moving meters | `HttpSourceFeed`: `GET /operator/sources` + `WS /operator/sources/stream` |
+| `OperatorDataSource` | Seat, wall layout, approvals, bridges, per-source detail | `MockOperatorData` | `HttpOperatorData` |
+| `MivaChat` (×2) | Chat with MIVA, with what you're looking at as context | `MockChat`, `MockOperatorChat` | `HttpChat` on `/sre/chat` / `/operator/chat` (SSE) |
+| `VoiceLink` | Push-to-talk, with context | `MockVoice` | `WsVoice`: mic → PCM16 over `WS /voice/{session}` |
+| `Logger` | Structured logs (`UiLogRecord`) | browser console | browser console + `HttpLogSink` → `POST /ui/logs` |
+
+Settings come from `VITE_*` build variables ([src/config.ts](src/config.ts)). None of them is secret:
+
+| Variable | Default |
+|---|---|
+| `VITE_DATA_SOURCE` | `mock` (`live` switches every port to the HTTP/WS adapters) |
+| `VITE_BACKEND_URL` | `http://localhost:8000` |
+| `VITE_VOICE_URL` | `http://localhost:8010` |
+| `VITE_LOG_LEVEL` | `debug` in mock, `info` in live (`debug`, `info`, `warn`, `error`) |
+
+### Connecting sources (multiviewer, probes)
+
+The UI never talks to a multiviewer or a probe. The backend aggregates them behind its own adapters and serves one
+`SourceState` per input:
+- **Identity:** id, channel, side A/B, role, group.
+- **Tally:** `on_air`.
+- **Alarms:** black, freeze, silence, loudness, lip-sync, subtitles, no signal. Each carries the incident and MIVA's note.
+- **Metrics:** loudness, L/R peak, lip-sync offset, format, encoder, timecode.
+- **Thumbnail:** `thumbnail_url`.
+
+The backend also serves each `WallLayout`, so the console matches the physical wall. A new vendor or probe means a new backend adapter that emits these models; the UI doesn't change.
+
+### What the backend must provide for `live`
+
+The wire models are Pydantic in [`libs/contracts/miva_contracts/console.py`](../../libs/contracts/miva_contracts/console.py),
+mirrored field for field in [src/contracts.ts](src/contracts.ts). The fixture check keeps the two in step:
+- `src/contracts.fixtures.test.ts` checks the mock payloads against the committed JSON in `libs/contracts/tests/fixtures/console/`.
+- `libs/contracts/tests/test_console.py` validates the same JSON with the Pydantic models.
+
+| Route | Request → reply |
+|---|---|
+| `GET /sre/overview?range=1h\|24h\|7d` | → `SreSnapshot` |
+| `POST /sre/approvals/{token}` | `ApprovalDecision` → 204 |
+| `POST /sre/chat` | `ChatRequest` → `text/event-stream` of `ChatEvent` |
+| `GET /operator/overview?layout=<id>` | → `OperatorSnapshot` (seat, multiviewer, layout, approvals, bridges) |
+| `GET /operator/sources` | → `SourceState[]` |
+| `WS /operator/sources/stream` | `SourceStreamFrame` (changed sources only) |
+| `GET /operator/sources/{id}` | → `SourceDetail` (pair, metric history, timeline) |
+| `POST /operator/approvals/{token}` | `ApprovalDecision` → 204 |
+| `POST /operator/chat` | `ChatRequest` (with `context.source_id`) → `ChatEvent` stream |
+| `WS /events` | `ConsoleEvent`: both consoles refetch on each frame |
+| `POST /ui/logs` | `UiLogBatch` → 202 (the consoles' log lines; fire and forget) |
+
+Voice agent `WS /voice/{session}`:
+- **Browser → agent:**
+  - binary PCM16 LE mono at 16 kHz, in 20 ms frames
+  - `{"type":"stop"}` ends the turn
+  - `{"type":"context","console":"operator","source_id":…}` says what the speaker is looking at
+- **Agent → browser:**
+  - binary PCM16 at 24 kHz
+  - `{"type":"state",…}`
+  - `{"type":"transcript","role":…,"text":…,"final":…}`
+
+Every request sends cookies (`credentials: "include"`), so the backend needs CORS with credentials for the UI's origin.
+
+## Logging
+
+Both consoles log through one `Logger` ([src/lib/log.ts](src/lib/log.ts)). Pages and hooks get it with `useLog()`.
+Every line is a `UiLogRecord` with the same correlation keys as the services' JSON logs:
+- **Ids:** `session_id` (one per browser tab; also the voice session), plus `console` (`sre` / `operator`), `incident_id` and `source_id` when known.
+- **Trace id:** each HTTP request sends a W3C `traceparent` header and logs `http.ok` / `http.failed` with the same `trace_id`, so a console line can be matched to the backend's lines for that request.
+
+| Area | Events |
+|---|---|
+| App | `ui.start`, `page.view`, `ui.crash` (error boundary, with a reload prompt), `ui.error`, `ui.unhandled_rejection` |
+| Data | `load.ok` (debug, with ms), `load.failed`, `sources.loaded` / `sources.failed`, `link.status` / `link.offline`, `ws.closed` / `ws.reconnected` |
+| Operator | `wall.select` / `wall.deselect`, `wall.view`, `wall.layout` |
+| SRE | `range.changed`, `customize.opened` / `closed`, `widget.added` / `removed` / `moved` / `resized` / `custom_added`, `layout.saved` |
+| Both | `approval.decide` / `done` / `failed`, `chat.sent` / `replied` / `stopped` / `error` / `failed` / `widget_rejected`, `voice.state`, `voice.turn`, `voice.error` |
+
+**What is never logged:**
+- Chat text, transcripts or alarm notes. Only their length is logged: they are untrusted and may be personal. A test checks this.
+- Whole approval tokens. Only a 6-character `token_ref` is logged, because the token is a short-lived capability.
+
+In dev, React StrictMode runs effects twice, so some lines appear twice; a production build logs each once.
+`HttpLogSink` batches (25 lines or 5 s), flushes on page hide with `keepalive`, and keeps at most 200 lines, reporting how many it `dropped`. It never retries in a loop.
+
+## Safety rules the UI follows
+
+- **Approver identity comes from the session.** An approval body is only `{"approved": bool}`. The operator console greys out Approve when the desk's role isn't in `approver_roles`, but that is a hint only: the MCP policy engine decides.
+- **Chat and voice context is a pointer, never a permission.** It tells MIVA which source "this" means. It can't choose a tool or skip a check.
+- **Text from people, logs and probes is rendered as text** (alarm notes, summaries, chat). Never use `dangerouslySetInnerHTML`.
+- **MIVA-drafted widgets are data**: `WidgetSpec`, checked by `isWidgetSpec` and evaluated by `runSpec`. They are never code.
+- **The kill switch is status only** in the UI.
+- **Simulated estate only:** no real channel names, hosts or vendors in the sample data.
+
+## Widgets (SRE console)
+
+- **Layout:** the dashboard is a 12-column grid of placements (`{id, type, span}`). **Customize** lets you drag to reorder (or use the arrow buttons), resize, remove, and add from the library.
+- **New built-in widget:** add an entry to [src/sre/widgets/registry.tsx](src/sre/widgets/registry.tsx).

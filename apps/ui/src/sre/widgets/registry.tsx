@@ -1,0 +1,91 @@
+/** Built-in widget types. A placement's `type` is a key here, or `custom:<spec id>` for a MIVA-drafted widget. */
+import type { ReactNode } from "react";
+import {
+  Activity,
+  Approvals,
+  Bridges,
+  Channels,
+  channelSummary,
+  Incidents,
+  KpiTiles,
+  openIncidents,
+  Trend,
+  trendTitle,
+  type WidgetCtx,
+} from "./coreWidgets";
+
+export interface WidgetDef {
+  /** Name in the widget library. */
+  name: string;
+  title: (ctx: WidgetCtx) => string;
+  subtitle?: (ctx: WidgetCtx) => string | null;
+  description: string;
+  defaultSpan: number;
+  /** Draw without the card chrome (the key-figure tiles are cards themselves). */
+  frameless?: boolean;
+  render: (ctx: WidgetCtx) => ReactNode;
+}
+
+export const WIDGETS: Record<string, WidgetDef> = {
+  kpis: {
+    name: "Key figures",
+    title: () => "Key figures",
+    description: "Open incidents, SEV1s, bridges, approvals, time to acknowledge and resolve",
+    defaultSpan: 12,
+    frameless: true,
+    render: (c) => <KpiTiles {...c} />,
+  },
+  bridges: {
+    name: "Live bridges",
+    title: () => "Live bridges",
+    subtitle: (c) => `${c.snap.bridges.length} active`,
+    description: "Open Meet bridges, who is in them, and what MIVA is doing",
+    defaultSpan: 7,
+    render: (c) => <Bridges {...c} />,
+  },
+  activity: {
+    name: "MIVA activity",
+    title: () => "MIVA activity",
+    subtitle: () => "live",
+    description: "What each agent did and which tool it called",
+    defaultSpan: 5,
+    render: (c) => <Activity {...c} />,
+  },
+  incidents: {
+    name: "Open incidents",
+    title: () => "Open incidents",
+    subtitle: (c) => {
+      const n = openIncidents(c.snap).length;
+      return `${Math.min(n, 6)} of ${n}, worst first`;
+    },
+    description: "Open incidents by severity, with owner and age",
+    defaultSpan: 7,
+    render: (c) => <Incidents {...c} />,
+  },
+  channels: {
+    name: "Channel health",
+    title: () => "Channel health",
+    subtitle: (c) => channelSummary(c.snap),
+    description: "Every channel on air, degraded or down",
+    defaultSpan: 5,
+    render: (c) => <Channels {...c} />,
+  },
+  trend: {
+    name: "Incidents per hour",
+    title: (c) => trendTitle(c.snap),
+    description: "Incidents opened per hour (per day for 7 days)",
+    defaultSpan: 5,
+    render: (c) => <Trend {...c} />,
+  },
+  approvals: {
+    name: "Waiting for approval",
+    title: () => "Waiting for approval",
+    subtitle: (c) => String(c.snap.approvals.length),
+    description: "Actions MIVA proposed that need a person to approve",
+    defaultSpan: 4,
+    render: (c) => <Approvals {...c} />,
+  },
+};
+
+/** Types a stored layout may contain ("add" is the add-a-widget tile). */
+export const KNOWN_TYPES: ReadonlySet<string> = new Set([...Object.keys(WIDGETS), "add"]);
