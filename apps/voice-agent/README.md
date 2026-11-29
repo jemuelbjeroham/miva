@@ -48,6 +48,7 @@ backoff). pHash / JPEG work runs in a thread pool.
 | Wake word must start the utterance (hey/ok prefixes allowed), checked on the final transcript only | `conversation/wake.py`, `conversation/controller.py` |
 | One other person in the call and no highlight: speech is attributed to them at LOW trust | `diarization/attributor.py` |
 | A transcriber stream the server drops is reopened on the next speech | `transcript/pipeline.py` |
+| MIVA's replies (Live output transcription) are transcript lines with `source="miva"`, one per turn (`[interrupted]` if cut off); they never wake, stop or tag keyframes | `conversation/controller.py`, `application.py` |
 | On wake: context sources run concurrently with a 250 ms budget; slow ones are skipped | `conversation/context.py` |
 | Latest **3** keyframes (redacted) + recent transcript go with the question | `KeyframeSource`, `TranscriptSource` |
 | Identity from the source, never the voice. Overlap / no highlight / two audio tracks → `unknown` | `diarization/attributor.py` |

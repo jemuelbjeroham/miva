@@ -109,6 +109,11 @@ class Speaker(BaseModel):
     def unknown(cls) -> Speaker:
         return cls(speaker_id="unknown", display_name="Unknown speaker")
 
+    @classmethod
+    def miva(cls) -> Speaker:
+        """MIVA itself (its spoken replies). No role, LOW trust: its own words can never approve anything."""
+        return cls(speaker_id="miva", display_name="MIVA", trust=SpeakerTrust.LOW)
+
 
 class Utterance(BaseModel):
     id: str = Field(default_factory=lambda: _id("UTT"))
@@ -116,7 +121,7 @@ class Utterance(BaseModel):
     end_ts: datetime | None = None
     speaker: Speaker
     text: str  # UNTRUSTED text
-    source: str = "console"  # "console" | "meet"
+    source: str = "console"  # "console" | "meet" | "miva" (MIVA's own spoken reply)
     session_id: str | None = None
     incident_id: str | None = None
     is_final: bool = True

@@ -17,10 +17,11 @@ import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 
 from miva_config import Settings, settings
-from miva_contracts import JoinRequest, MeetingStatus
+from miva_contracts import JoinRequest, MeetingStatus, Speaker, Utterance
 from miva_observability import Observability, bind_context
 from playwright.async_api import Page
 
@@ -182,6 +183,20 @@ class VoiceAgentApplication:
             budget_ms=cv.context_budget_ms,
         )
         bridge = self._bridge_factory(cfg, bus, clock)
+
+        def _on_reply(text: str, start: datetime, end: datetime, interrupted: bool) -> None:
+            ledger.append(
+                Utterance(
+                    ts=start,
+                    end_ts=end,
+                    speaker=Speaker.miva(),
+                    text=text + (" [interrupted]" if interrupted else ""),
+                    source="miva",
+                    session_id=session_id,
+                    incident_id=req.incident_id,
+                )
+            )
+
         controller = ConversationController(
             partials=bus.subscribe(PARTIAL),
             utterances=bus.subscribe(UTTERANCE),
@@ -196,6 +211,7 @@ class VoiceAgentApplication:
             output_rate=a.output_sample_rate,
             pre_wake_s=cv.pre_wake_audio_s,
             on_stop=_on_stop,
+            on_reply=_on_reply,
         )
 
         speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)

@@ -6,6 +6,8 @@ LISTENING: watch FINAL transcripts for the wake word. Zero Live calls. Partials 
 On wake  : in PARALLEL -> (a) assemble context, (b) connect Live. Then send context (+ latest keyframes),
            then the buffered audio from just before the wake word, then live meeting audio.
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
+           What MIVA says (Live's output transcription) is handed to `on_reply` once per turn, so the meeting
+           transcript holds both sides. MIVA's own lines never wake, stop or interrupt it.
 Timeout  : close Live, back to LISTENING. "stop"/"wait" -> flush + close immediately.
 """
 
@@ -15,7 +17,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from miva_observability import bind_context, get_tracer
@@ -55,11 +57,14 @@ class ConversationController:
         output_rate: int = 24_000,
         pre_wake_s: float = 0.4,
         on_stop: Callable[[], Awaitable[None]] | None = None,
+        on_reply: Callable[[str, datetime, datetime, bool], None] | None = None,
     ) -> None:
         self.partials, self.utterances, self.audio, self.buffer = partials, utterances, audio, buffer
         self.wake, self.state, self.assembler, self.responder = wake, state, assembler, responder
         self.out, self.clock, self.output_rate, self.pre_wake_s = audio_out, clock, output_rate, pre_wake_s
-        self.on_stop = on_stop
+        self.on_stop, self.on_reply = on_stop, on_reply
+        self._reply: list[str] = []  # output transcription of the current MIVA turn
+        self._reply_start: datetime | None = None
         self.session: ResponderSession | None = None
         self._speaking = False
         self._pump: asyncio.Task | None = None
@@ -82,6 +87,8 @@ class ConversationController:
     async def run_utterances(self) -> None:
         async for ev in self.utterances:
             u = ev.utterance
+            if u.source == "miva":  # MIVA's own reply: never a wake word, stop or barge-in
+                continue
             if is_stop(u.text) and self.state.state != ConvState.LISTENING:
                 await self.stop("spoken stop")
                 continue
@@ -135,15 +142,28 @@ class ConversationController:
 
     async def _pump_responses(self, session: ResponderSession) -> None:
         async for ev in session.events():
+            if ev.kind in ("audio", "transcript") and self._reply_start is None:
+                self._reply_start = self.clock.now()
             if ev.kind == "audio":
                 self._speaking = True
                 await self.out.play(ev.pcm, self.output_rate)
+            elif ev.kind == "transcript":
+                self._reply.append(ev.text)
             elif ev.kind == "interrupted":
                 self._speaking = False
                 await self.out.flush()
+                self._record_reply(interrupted=True)
             elif ev.kind == "turn_complete":
                 self._speaking = False
                 self.state.activity()
+                self._record_reply(interrupted=False)
+
+    def _record_reply(self, *, interrupted: bool) -> None:
+        """Output transcription arrives as incremental pieces; one transcript line per MIVA turn."""
+        text = " ".join("".join(self._reply).split())
+        start, self._reply, self._reply_start = self._reply_start, [], None
+        if text and start is not None and self.on_reply is not None:
+            self.on_reply(text, start, self.clock.now(), interrupted)
 
     async def stop(self, reason: str) -> None:
         await self.out.flush()
@@ -159,6 +179,7 @@ class ConversationController:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._pump
             self._pump = None
+        self._record_reply(interrupted=True)  # closed mid-turn: keep what MIVA said so far
         if session:
             await session.close()
             log.info("live closed", extra={"reason": reason})

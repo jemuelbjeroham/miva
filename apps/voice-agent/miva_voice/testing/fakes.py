@@ -70,6 +70,7 @@ class FakeTranscriberStream:
 class FakeResponderSession:
     reply: list[bytes]
     finish_turn: bool = True
+    said: list[str] = field(default_factory=list)  # output-transcription pieces, like Gemini Live sends
     contexts: list[LiveContext] = field(default_factory=list)
     audio_in: int = 0
     closed: bool = False
@@ -83,6 +84,8 @@ class FakeResponderSession:
         if self.audio_in and self.reply:  # answer once audio has arrived
             for chunk in self.reply:
                 await self._q.put(ResponderEvent("audio", pcm=chunk))
+            for piece in self.said:
+                await self._q.put(ResponderEvent("transcript", text=piece))
             if self.finish_turn:
                 await self._q.put(ResponderEvent("turn_complete"))
             self.reply = []
@@ -101,16 +104,21 @@ class FakeResponderSession:
 
 class FakeResponder:
     def __init__(
-        self, reply: list[bytes] | None = None, *, connect_delay_s: float = 0.0, finish_turn: bool = True
+        self,
+        reply: list[bytes] | None = None,
+        *,
+        connect_delay_s: float = 0.0,
+        finish_turn: bool = True,
+        said: list[str] | None = None,
     ) -> None:
-        self.reply, self.finish_turn = reply or [], finish_turn
+        self.reply, self.finish_turn, self.said = reply or [], finish_turn, said or []
         self.delay = connect_delay_s
         self.sessions: list[FakeResponderSession] = []
 
     async def connect(self) -> FakeResponderSession:
         if self.delay:
             await asyncio.sleep(self.delay)
-        s = FakeResponderSession(list(self.reply), self.finish_turn)
+        s = FakeResponderSession(list(self.reply), self.finish_turn, list(self.said))
         self.sessions.append(s)
         return s
 

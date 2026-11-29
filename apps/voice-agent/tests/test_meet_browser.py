@@ -169,7 +169,7 @@ async def test_canvas_keyframe_source_and_chat(browser, harness, bus):
 
 async def test_full_session_diarizes_and_answers_on_wake(tmp_path, harness):
     tr = FakeTranscriber(["the side B file looks short", "MIVA, what is on the screen?"])
-    responder = FakeResponder([tone(330, 0.6, rate=24_000, amp=0.5)])
+    responder = FakeResponder([tone(330, 0.6, rate=24_000, amp=0.5)], said=[" Side B is", " short."])
     ports = Ports(tr, responder, NoopRedactor())
     try:
         app = VoiceAgentApplication(_cfg(tmp_path), ports=ports, observability=False)
@@ -204,6 +204,12 @@ async def test_full_session_diarizes_and_answers_on_wake(tmp_path, harness):
             await asyncio.sleep(0.05)
             levels.append(await page.evaluate("harness.micLevel()"))
         assert max(levels) > 0.05, "MIVA's answer was spoken into the call"
+        for _ in range(50):
+            u = (await utts.get(5)).utterance
+            if u.source == "miva":
+                break
+        assert u.text == "Side B is short." and u.speaker.display_name == "MIVA" and u.session_id == session.session_id
+        assert u.incident_id == "INC-9"
         st = app.status()
         assert st.active and st.conversation_state == "engaged" and st.utterances >= 1 and st.keyframes >= 1
         assert "transcription" in st.workers and "keyframes.capture" in st.workers

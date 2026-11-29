@@ -20,5 +20,7 @@ class KeyframeTagger:
     async def run(self) -> None:
         async for ev in self.utterances:
             u = ev.utterance
+            if u.source == "miva":  # only people point at the screen; MIVA describing it is not a cue
+                continue
             if CUES.search(u.text) and (ref := self.store.nearest(u.ts)):
                 self.store.tag(ref.id)

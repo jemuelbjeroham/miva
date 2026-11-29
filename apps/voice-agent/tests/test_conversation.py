@@ -2,7 +2,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from miva_contracts import Speaker, SpeakerTrust, Utterance
+from miva_contracts import APPROVAL_TRUST, Speaker, SpeakerTrust, Utterance
 from miva_voice.audio.pcm import tone
 from miva_voice.audio.ring_buffer import RollingAudioBuffer
 from miva_voice.conversation.context import (
@@ -146,10 +146,11 @@ def test_context_text_fences_injection():
 
 
 class Harness:
-    def __init__(self, bus, clock, tmp_path, reply=(b"\x01\x00" * 800,), delay=0.0, finish_turn=True):
+    def __init__(self, bus, clock, tmp_path, reply=(b"\x01\x00" * 800,), delay=0.0, finish_turn=True, said=()):
         self.bus, self.clock = bus, clock
         self.out = FakeAudioOut()
-        self.responder = FakeResponder(list(reply), connect_delay_s=delay, finish_turn=finish_turn)
+        self.responder = FakeResponder(list(reply), connect_delay_s=delay, finish_turn=finish_turn, said=list(said))
+        self.replies: list[tuple[str, bool]] = []
         self.store = KeyframeStore(tmp_path, "MEET-1")
         self.ledger = TranscriptLedger(bus)
         self.state = ConversationStateMachine(clock, engaged_window_s=10)
@@ -166,10 +167,16 @@ class Harness:
             responder=self.responder,
             audio_out=self.out,
             clock=clock,
+            on_reply=self._on_reply,
         )
         self.tasks = [
             asyncio.create_task(f()) for f in (self.ctl.run_audio, self.ctl.run_partials, self.ctl.run_utterances)
         ]
+
+    def _on_reply(self, text, start, end, interrupted):
+        assert end >= start
+        self.replies.append((text, interrupted))
+        self.ledger.append(Utterance(ts=start, end_ts=end, speaker=Speaker.miva(), text=text, source="miva"))
 
     def audio(self, seconds=1.0, t0=None):
         t0 = t0 or self.clock.now()
@@ -211,6 +218,31 @@ async def test_hallucinated_wake_word_in_partial_only_never_wakes(bus, clock, tm
     h.say("Hey, you are in listening mode.")
     await h.settle()
     assert h.ctl.wakes == 0 and h.responder.sessions == [] and h.state.state == ConvState.LISTENING
+    h.close()
+
+
+async def test_miva_reply_is_transcribed_once_per_turn_and_never_wakes_or_stops_it(bus, clock, tmp_path):
+    # Live sends output transcription as incremental pieces; MIVA itself saying "MIVA ..." or "stop" is inert.
+    h = Harness(bus, clock, tmp_path, said=[" MIVA here.", " Side B", " is 18 minutes", " short. Stop", " the copy?"])
+    h.audio(1.0)
+    h.say("MIVA, status of side B?")
+    await h.settle()
+    assert h.replies == [("MIVA here. Side B is 18 minutes short. Stop the copy?", False)]
+    mine = [u for u in h.ledger.since(clock.now() - timedelta(minutes=1)) if u.source == "miva"]
+    assert len(mine) == 1 and mine[0].speaker.display_name == "MIVA" and mine[0].speaker.role is None
+    assert mine[0].speaker.trust not in APPROVAL_TRUST, "MIVA's own words can never approve"
+    assert h.state.state == ConvState.ENGAGED and h.ctl.session is not None, "its own 'Stop' did not stop it"
+    assert h.ctl.wakes == 1 and h.out.flushes == 0
+    h.close()
+
+
+async def test_miva_reply_cut_short_is_kept_and_marked(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path, said=[" Side B is"], finish_turn=False)
+    h.audio(1.0)
+    h.say("MIVA, status?")
+    await h.settle()
+    await h.ctl.stop("spoken stop")
+    assert h.replies == [("Side B is", True)]
     h.close()
 
 

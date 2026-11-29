@@ -120,6 +120,20 @@ async def test_tagger_marks_keyframe_on_cue(tmp_path, bus, clock):
     task.cancel()
 
 
+async def test_tagger_ignores_miva_describing_the_screen(tmp_path, bus, clock):
+    from miva_contracts import Speaker, Utterance
+    from miva_voice.core.events import UtteranceEvent
+
+    store = KeyframeStore(tmp_path, "MEET-1")
+    store.save(Frame(slide(1), clock.now()), "h")
+    task = asyncio.create_task(KeyframeTagger(bus.subscribe(UTTERANCE), store).run())
+    text = "On the screen you can see side B drops"
+    bus.publish(UTTERANCE, UtteranceEvent(Utterance(speaker=Speaker.miva(), text=text, source="miva")))
+    await asyncio.sleep(0.01)
+    assert not store.latest(1)[0].tagged, "only people point at the screen"
+    task.cancel()
+
+
 @pytest.mark.parametrize("n", [0, 1, 3])
 def test_latest_n_bounds(tmp_path, clock, n):
     store = KeyframeStore(tmp_path, "MEET-1")
