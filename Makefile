@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-full eval-voice backend voice mcp sim ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -39,7 +39,15 @@ ui:
 ui-test:
 	cd apps/ui && npm test && npm run typecheck
 
-eval:
+COMPONENT ?= all
+MODE ?= offline
+eval:                           # each AI component vs golden data (evals/golden); MODE=live uses real Jev/Gemini
+	uv run python -m evals.run --component $(COMPONENT) --mode $(MODE)
+
+eval-live:                      # costs money: sends the (simulated) golden cases to TypeSafe / Google
+	uv run python -m evals.run --component $(COMPONENT) --mode live
+
+eval-scenarios:                 # end-to-end scenarios (runner still a stub)
 	uv run python -m evals.runners.run_scenarios --suite smoke
 
 eval-full:

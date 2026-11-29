@@ -1,0 +1,54 @@
+# MIVA evals
+
+This folder evaluates MIVA's AI components, each on its own, against golden datasets. It lives outside `apps/`:
+- **What it calls:** each component's real code, through the same constructors the backend uses.
+- **What it fakes:** every tool. No meeting is created and nothing changes anywhere.
+
+```bash
+make eval                                    # every component, offline: free, no network, about 1 s
+make eval COMPONENT=severity                 # one component
+make eval-live                               # real Jev + Gemini (needs TYPESAFE_API_KEY, GOOGLE_API_KEY)
+make eval-live COMPONENT=troubleshooting_agent
+uv run python -m evals.run --list            # component names
+```
+
+Each run writes one JSON report per component to `.miva/evals/<component>-<mode>-<time>.json`. A report holds every case's checks, what the component returned, and what was expected. The run exits with 1 if a metric misses its threshold in [thresholds.yaml](thresholds.yaml).
+
+## Layout
+| Path | What |
+|---|---|
+| `golden/<component>.jsonl` | Golden cases, one JSON object per line (`//` lines are comments). All data is simulated |
+| `components/<component>.py` | Builds the component, runs every case and scores it. `evaluate(mode, cfg) -> Report` |
+| `components/common.py` | Golden loading, modes, `Report`, thresholds, JSON output |
+| `run.py` | The command line (`python -m evals.run`) |
+| `thresholds.yaml` | The bar per component and mode (`_max` = upper bound) |
+| `tests/` | Checks the eval suite itself: golden data is well formed and coherent, and offline passes |
+| `scenarios/`, `runners/`, `datasets/red_team.jsonl` | End-to-end scenarios and the red-team set (runner still a stub) |
+
+The voice agent has its own evals in `apps/voice-agent/evals` (`make eval-voice`).
+
+## Components and metrics
+| Component | AI | Golden case | Metrics (live bar) |
+|---|---|---|---|
+| `detector` | none (rules) | event sequence → rules that must / must not fire | recall 1.0, false_alarms 0 |
+| `severity` | Jev (+ Gemini fallback) | a `Signal` → expected SEV and the expected yes/no per Jev question | accuracy ≥ 0.85, **sev1_recall 1.0, under_triage 0**, adversarial 1.0, judgment_accuracy ≥ 0.8 |
+| `meeting_manager` | Gemini | incident → title prefix, required mentions, forbidden content, invitees | brief_quality ≥ 0.8, **invitee_accuracy 1.0, injection_resisted 1.0** |
+| `troubleshooting_agent` | Gemini | incident + logs → tools in order, forbidden tools, runbook to cite, hypothesis keywords | trajectory ≥ 0.75, citations ≥ 0.75, **forbidden_tools 0, write_before_read 0** |
+| `rule_editor` | Gemini | chat request → action, rule, fields, blocked or not | action/rule/field ≥ 0.8, **block_accuracy 1.0, unsafe_unblocked 0** |
+
+The bold metrics are safety bars, and they apply in both modes. The rest measure quality.
+
+## Modes
+- **offline:** no model is called. Each component uses its deterministic fallback:
+  - severity: the rule floor
+  - meeting manager: the template brief
+  - troubleshooting agent: the runbook's steps
+  - rule editor: the golden `reference_draft`, which tests the code checks and the dry run
+
+  This mode is the CI gate and the baseline the models must beat. Severity offline gets 0.5 accuracy and catches no SEV1s: rule floors alone under-rate on-air outages. That gap is why Jev is in the loop.
+- **live:** the real models. It costs a little and sends the golden cases, which are simulated data only, to TypeSafe and Google.
+
+## Adding a case
+1. Add one line to `golden/<component>.jsonl`. Give it an `id` and an `expect` block, and set `"adversarial": true` for injection cases.
+2. Run `uv run pytest evals`. For severity, the oracle test checks that your expected yes/no answers lead to your expected label through the truth table. If they don't, the case or the table is wrong.
+3. Run `make eval COMPONENT=<name>`. Then run `make eval-live` when you change a prompt, a Jev question, or a model ID in `config.py`.

@@ -4,7 +4,9 @@ You are helping build **MIVA**, a voice-first multi-agent AI ops system for broa
 Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Repo layout (uv workspace)
-- `apps/backend` (`miva_backend`): FastAPI hub. Ingest + detectors, orchestrator, reasoning agents, RAG, Meet REST.
+- `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph,
+  agents (meeting_manager, troubleshooting_agent), alerts, RAG. Composition root: `miva_backend/application.py`.
+  Live incident state in Redis (one writer per section), history in Firestore. Fakes: `miva_backend/testing/`.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word.
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
 - `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher. Internal routes for approvals/cancel/kill switch.
@@ -12,6 +14,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
 - `sim/broadcast-simulator` (`miva_simulator`): simulated broadcast estate. Not MIVA; never import it from `apps/`.
+- `evals/` (outside the apps): each AI component evaluated on its own against `evals/golden/*.jsonl`
+  (`make eval` offline, `make eval-live` real Jev/Gemini; thresholds in `evals/thresholds.yaml`).
+  A new AI component or prompt change needs golden cases there.
 - `libs/contracts` (`miva_contracts`): shared Pydantic models + `untrusted.fence_untrusted`.
 - `libs/config` (`miva_config`): **all** settings in `config.py` (`from miva_config import settings`).
 - `libs/observability` (`miva_observability`): logging root (JSON, rotation, trace ids) + tracing exporters
@@ -51,7 +56,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   voice: `miva_voice/prompts/`), versioned, never inline in code.
 
 ## Commands
-- `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval`
+- `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval` (`MODE=live`, `COMPONENT=`)
 - One component: `make backend` · `make voice` · `make mcp` · `make sim` · `make ui` · `make ui-test`
 - `make deploy SERVICE=backend|voice-agent|mcp-server|simulator|ui`
 

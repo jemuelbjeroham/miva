@@ -1,0 +1,64 @@
+"""Evaluate MIVA's AI components one at a time against golden data.
+
+    uv run python -m evals.run                              # every component, offline (free, no network)
+    uv run python -m evals.run --component severity --mode live
+    uv run python -m evals.run --list
+
+Writes one JSON report per component to .miva/evals/ and exits 1 if any metric misses evals/thresholds.yaml.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib
+import logging
+import sys
+
+from miva_config import settings
+
+from .components.common import LiveUnavailable, Report, offline_cfg
+
+COMPONENTS = ["detector", "severity", "meeting_manager", "troubleshooting_agent", "rule_editor"]
+
+
+async def run(components: list[str], mode: str) -> list[Report]:
+    cfg = offline_cfg() if mode == "offline" else settings()
+    reports = []
+    for name in components:
+        module = importlib.import_module(f"evals.components.{name}")
+        report = await module.evaluate(mode, cfg)
+        report.apply_thresholds()
+        path = report.write()
+        print(report.summary())
+        print(f"  report: {path}\n")
+        reports.append(report)
+    return reports
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--component", default="all", choices=["all", *COMPONENTS])
+    ap.add_argument("--mode", default="offline", choices=["offline", "live"])
+    ap.add_argument("--list", action="store_true", help="list components and exit")
+    ap.add_argument("-v", "--verbose", action="store_true", help="show component logs")
+    args = ap.parse_args(argv)
+    if args.list:
+        print("\n".join(COMPONENTS))
+        return 0
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.ERROR, format="%(levelname)s %(name)s %(message)s"
+    )
+    components = COMPONENTS if args.component == "all" else [args.component]
+    try:
+        reports = asyncio.run(run(components, args.mode))
+    except LiveUnavailable as e:
+        print(f"cannot run live: {e}", file=sys.stderr)
+        return 2
+    failed = [r.component for r in reports if not r.passed]
+    print("ALL PASSED" if not failed else f"FAILED: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
