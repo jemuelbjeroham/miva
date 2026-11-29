@@ -20,6 +20,7 @@ CASES = {
     "console_event.json": console.ConsoleEvent,
     "approval_decision.json": console.ApprovalDecision,
     "ui_log_batch.json": console.UiLogBatch,
+    "alert_event.json": console.AlertEvent,
 }
 
 
@@ -91,3 +92,8 @@ def test_ui_log_records_are_constrained():
     for bad in bad_cases:
         with pytest.raises(ValidationError):
             console.UiLogRecord.model_validate(rec | bad)
+
+
+def test_alert_event_matches_the_backend_notifier():
+    a = console.AlertEvent.model_validate(_load("alert_event.json"))
+    assert (a.level, a.severity, a.sound) == ("critical", "SEV1", True)

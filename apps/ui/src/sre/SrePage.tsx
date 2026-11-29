@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SreSnapshot, TimeRange, WidgetSpec } from "../contracts";
 import { useAdapters, useLog } from "../state/adapters";
+import { AlertLayer, SoundToggle, useAlerts } from "./alerts";
 import { useApprovalDecider, useChat, useLayout, useNow, useSnapshot, useVoice } from "../state/hooks";
 import { countWord, hhmm, plural } from "../lib/format";
 import { Logo, Plus, Power, Widgets } from "../ui/icons";
@@ -51,6 +52,7 @@ export function SrePage() {
   const voice = useVoice((t) => chat.addTurn(t));
 
   const decide = useApprovalDecider(adapters.sre);
+  const alerts = useAlerts();
   const log = useLog();
   const editedOnce = useRef(false);
   useEffect(() => {
@@ -109,6 +111,7 @@ export function SrePage() {
 
   return (
     <div className="app">
+      <AlertLayer {...alerts} />
       <header className="topbar">
         <div className="topbar-inner">
           <a className="brand" href="#/sre">
@@ -132,6 +135,7 @@ export function SrePage() {
                 <Power /> Kill switch {data.kill_switch_armed ? "armed" : "engaged"}
               </span>
             )}
+            <SoundToggle {...alerts} />
             <button className={`btn ${editing ? "btn-primary" : ""}`} type="button" aria-pressed={editing} onClick={() => setEditing((e) => !e)}>
               <Widgets /> {editing ? "Done" : "Customize"}
             </button>

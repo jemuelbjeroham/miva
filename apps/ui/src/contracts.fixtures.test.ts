@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { ChatEvent, ChatTurn, ConsoleEvent } from "./contracts";
+import type { AlertEvent, ChatEvent, ChatTurn, ConsoleEvent } from "./contracts";
 import { MockSreData, draftSpec } from "./adapters/mock/mockAdapters";
 import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
@@ -28,6 +28,11 @@ async function payloads(): Promise<Record<string, unknown>> {
     { role: "miva", text: "Audio is 180 ms late on A." },
   ];
   const chatEvents: ChatEvent[] = [{ type: "text", delta: "Here is " }, { type: "widget", spec }, { type: "error", message: "x" }, { type: "done" }];
+  const alerts: AlertEvent[] = [];
+  const sre = new MockSreData(clock, 0, 0);
+  sre.subscribe((f) => f.type === "alert" && alerts.push(f));
+  sre.raiseAlert("critical");
+  const alert = alerts[0];
   const logs = new MemorySink();
   const log = new Logger([logs], "console-3f0c", "debug", { console: "operator" }, clock);
   log.info("wall.select", { source_id: "CH-04-A" });
@@ -44,6 +49,7 @@ async function payloads(): Promise<Record<string, unknown>> {
     "chat_events.json": chatEvents,
     "console_event.json": event,
     "approval_decision.json": { approved: true },
+    "alert_event.json": alert,
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
   };
 }

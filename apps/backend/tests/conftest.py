@@ -1,0 +1,62 @@
+import pytest
+from miva_backend.application import BackendApp
+from miva_backend.classifiers.severity import GeminiSeverity
+from miva_backend.state.archive import MemoryArchive
+from miva_backend.state.store import MemoryStateStore
+from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok
+from miva_config import Settings
+from miva_contracts import Severity
+from miva_contracts.incident import BridgeBrief, Hypothesis, TroubleshootingPlan, TroubleshootStep
+
+
+@pytest.fixture
+def cfg() -> Settings:
+    s = Settings(_env_file=None)
+    s.detector.health_poll_enabled = False
+    return s
+
+
+def plan() -> TroubleshootingPlan:
+    return TroubleshootingPlan(
+        summary="Side A lost its contribution feed; B is healthy.",
+        hypotheses=[Hypothesis(cause="Contribution link down", likelihood="high", evidence=["signal=lost on A"])],
+        steps=[
+            TroubleshootStep(n=1, action="Check feed health", tool="get_source_feed_health", why="confirm"),
+            TroubleshootStep(n=2, action="Switch to B", tool="switch_source_input", why="restore"),
+            TroubleshootStep(n=3, action="Do magic", tool="rm_rf_everything", why="invented tool"),
+        ],
+        citations=["RB-SOURCE-001", "MADE-UP-9"],
+        confidence="high",
+    )
+
+
+def fake_llms() -> dict:
+    return {
+        "severity": FakeLLM({GeminiSeverity: GeminiSeverity(label="SEV2", reason="unclear")}),
+        "meeting": FakeLLM({BridgeBrief: BridgeBrief(title="SEV1 CH-04: feed lost", description="d", impact="black")}),
+        "troubleshooting": FakeLLM({TroubleshootingPlan: plan()}),
+        "rule_editor": FakeLLM(),
+    }
+
+
+@pytest.fixture
+def make_backend(cfg):
+    """BackendApp with in-memory state and fakes for every external service."""
+
+    def make(**kw):
+        defaults = dict(
+            store=MemoryStateStore(),
+            archive=MemoryArchive(),
+            jev=FakeJev({"on_air_impact_now": 0.95}),
+            llms=fake_llms(),
+            tools=FakeTools({"meeting_create": meeting_ok()}),
+            voice=FakeVoice(),
+            clock=Clock(),
+            background=False,
+        )
+        return BackendApp(cfg, **(defaults | kw))
+
+    return make
+
+
+SEV = Severity

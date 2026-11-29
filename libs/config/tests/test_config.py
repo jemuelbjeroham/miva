@@ -34,7 +34,10 @@ def test_models_are_configured():
     s = Settings(_env_file=None)
     for f in (
         "gemini_live_model",
-        "gemini_planner_model",
+        "gemini_troubleshooting_model",
+        "gemini_meeting_model",
+        "gemini_severity_model",
+        "gemini_rule_editor_model",
         "gemini_scribe_model",
         "gemini_executor_model",
         "gemini_embedding_model",

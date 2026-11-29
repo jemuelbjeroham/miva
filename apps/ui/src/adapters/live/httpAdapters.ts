@@ -6,7 +6,7 @@ import type {
   ChatContext,
   ChatEvent,
   ChatTurn,
-  ConsoleEvent,
+  ConsoleFrame,
   OperatorSnapshot,
   SourceDetail,
   SourceState,
@@ -149,11 +149,11 @@ export function reconnectingSocket(
 }
 
 function subscribeEvents(baseUrl: string, socketFactory: SocketFactory, log: Logger) {
-  return (onEvent: (e: ConsoleEvent) => void, onStatus?: (s: LinkStatus) => void): Unsubscribe =>
+  return (onEvent: (e: ConsoleFrame) => void, onStatus?: (s: LinkStatus) => void): Unsubscribe =>
     reconnectingSocket(
       `${toWs(baseUrl)}/events`,
       (d) => {
-        const e = d as ConsoleEvent;
+        const e = d as ConsoleFrame;
         if (e && typeof e.type === "string") onEvent(e);
       },
       onStatus,
@@ -178,6 +178,10 @@ export class HttpSreData implements SreDataSource {
 
   async decide(token: string, approved: boolean): Promise<void> {
     await this.http.post(`/sre/approvals/${encodeURIComponent(token)}`, { approved });
+  }
+
+  async acknowledgeAlert(incidentId: string): Promise<void> {
+    await this.http.post(`/sre/alerts/${encodeURIComponent(incidentId)}/ack`, {});
   }
 }
 

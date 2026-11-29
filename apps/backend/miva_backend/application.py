@@ -1,0 +1,234 @@
+"""Composition root for the backend: the only place that picks concrete classes.
+
+    async with BackendApp() as backend:   # builds everything, starts the detector tick, health poll, relay
+        await backend.ingest(event)
+
+Anything can be overridden (tests pass in-memory stores and fake models / tools). Components without their
+external service degrade instead of failing: no TYPESAFE_API_KEY -> Gemini severity fallback -> rule floor;
+no Gemini -> template brief / runbook plan; Redis down -> in-memory state (logged as an error).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+import yaml
+from miva_config import Settings, settings
+from miva_contracts import HealthSample, LogEvent
+from miva_contracts.console import ConsoleEvent
+from miva_observability import get_logger
+
+from .agents.evidence import EvidenceGatherer
+from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
+from .agents.meeting_manager import MeetingManager
+from .agents.troubleshooting_agent import TroubleshootingAgent
+from .classifiers.jev_client import JevClient
+from .classifiers.severity import SeverityClassifier
+from .clients.mcp import McpToolClient, ToolCaller
+from .clients.voice import VoiceAgentClient
+from .detector.engine import DetectorEngine
+from .detector.rule_editor import RuleEditor
+from .detector.rules import load_rules
+from .events.bus import EventBus
+from .ingest.health_poller import HealthPoller
+from .ingest.window import EventWindow, health_to_event, utcnow
+from .notify.alerts import AlertNotifier
+from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
+from .orchestrator.policy import Policy
+from .rag.store import KnowledgeBase, LocalKnowledgeBase
+from .state.archive import FirestoreArchive, IncidentArchive, MemoryArchive, NullArchive
+from .state.redis_store import RedisStateStore
+from .state.store import MemoryStateStore, StateStore
+
+log = get_logger(__name__)
+_UNSET: Any = object()
+
+
+def known_tools(cfg: Settings) -> set[str]:
+    tools = yaml.safe_load((cfg.policy_dir / "actions.yaml").read_text())["tools"]
+    return {name for name, spec in tools.items() if spec.get("tier") != "forbidden"}
+
+
+class BackendApp:
+    def __init__(
+        self,
+        cfg: Settings | None = None,
+        *,
+        store: StateStore | None = None,
+        archive: IncidentArchive | None = None,
+        jev: Any = _UNSET,
+        llms: dict[str, StructuredLLM | None] | None = None,
+        tools: ToolCaller | None = None,
+        voice: Any = _UNSET,
+        knowledge: KnowledgeBase | None = None,
+        clock: Callable[[], datetime] = utcnow,
+        background: bool = True,
+    ) -> None:
+        self.cfg = cfg or settings()
+        self._overrides = dict(store=store, archive=archive, jev=jev, llms=llms, tools=tools, voice=voice)
+        self.knowledge_override, self.clock, self.background = knowledge, clock, background
+        self._tasks: list[asyncio.Task] = []
+        self._closers: list[Callable] = []
+
+    # ------------------------------------------------------------------ build
+    async def _store(self) -> StateStore:
+        if self._overrides["store"] is not None:
+            return self._overrides["store"]
+        s = self.cfg.state
+        if s.backend == "memory":
+            return MemoryStateStore(s.timeline_max, self.cfg.detector.correlate_s)
+        store = RedisStateStore.from_url(
+            s.redis_url,
+            prefix=s.key_prefix,
+            open_ttl_s=s.open_ttl_s,
+            timeline_max=s.timeline_max,
+            correlate_s=self.cfg.detector.correlate_s,
+        )
+        try:
+            await asyncio.wait_for(store.r.ping(), 2)
+            return store
+        except Exception:  # noqa: BLE001
+            log.error("Redis unreachable at %s: using in-memory incident state (single process only)", s.redis_url)
+            await store.close()
+            return MemoryStateStore(s.timeline_max, self.cfg.detector.correlate_s)
+
+    def _archive(self) -> IncidentArchive:
+        if self._overrides["archive"] is not None:
+            return self._overrides["archive"]
+        kind = self.cfg.state.archive
+        if kind == "memory":
+            return MemoryArchive()
+        if kind == "firestore":
+            try:
+                return FirestoreArchive(self.cfg.state.firestore_collection, project=self.cfg.google_cloud_project)
+            except Exception:  # noqa: BLE001 - no credentials / emulator locally
+                log.warning("Firestore unavailable: incident history is not persisted")
+        return NullArchive()
+
+    def _llm(self, role: str, model: str) -> StructuredLLM | None:
+        llms = self._overrides["llms"]
+        if llms is not None:
+            return llms.get(role)
+        return GeminiStructured(model, self.cfg) if gemini_available(self.cfg) else None
+
+    async def __aenter__(self) -> BackendApp:
+        cfg = self.cfg
+        self.policy = Policy.load(cfg.policy_dir)
+        self.store = await self._store()
+        self._closers.append(self.store.close)
+        self.archive = self._archive()
+        self.bus = EventBus()
+        self.window = EventWindow(cfg.detector.window_s, cfg.detector.max_events_per_channel, self.clock)
+        self.engine = DetectorEngine(load_rules(cfg.policy_dir / "detection_rules.yaml"), self.window, self.clock)
+
+        jev = self._overrides["jev"]
+        if jev is _UNSET:
+            jev = (
+                JevClient(
+                    cfg.typesafe_api_key.get_secret_value(), cfg.typesafe_api_base, cfg.jev_model, cfg.jev_timeout_s
+                )
+                if cfg.typesafe_api_key
+                else None
+            )
+            if jev is not None:
+                self._closers.append(jev.aclose)
+        classifier = SeverityClassifier(
+            jev, self._llm("severity", cfg.gemini_severity_model), yes=cfg.jev_yes, no=cfg.jev_no
+        )
+
+        tools = self._overrides["tools"]
+        if tools is None:
+            client = McpToolClient(cfg.mcp_url, cfg.tools.live_tool_timeout_s)
+            self._closers.append(client.aclose)
+            tools = client
+        voice = self._overrides["voice"]
+        if voice is _UNSET:
+            voice = VoiceAgentClient(cfg)
+        knowledge = self.knowledge_override or LocalKnowledgeBase.from_dir(cfg.agents.knowledge_dir)
+        a = cfg.agents
+
+        self.alerts = AlertNotifier(self.store, self.bus)
+        self.meeting = MeetingManager(
+            self.store,
+            tools,
+            self.policy,
+            llm=self._llm("meeting", cfg.gemini_meeting_model),
+            voice=voice,
+            join_bridge=a.join_bridge,
+        )
+        gatherer = EvidenceGatherer(
+            self.window,
+            knowledge,
+            self.archive,
+            log_lines=a.evidence_log_lines,
+            knowledge_k=a.knowledge_top_k,
+            past_k=a.past_incidents_top_k,
+        )
+        self.troubleshooting = TroubleshootingAgent(
+            self.store, gatherer, known_tools(cfg), llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model)
+        )
+        self.controller = IncidentController(
+            self.store,
+            classifier,
+            self.policy,
+            alerts=self.alerts,
+            meeting=self.meeting,
+            troubleshooting=self.troubleshooting,
+            archive=self.archive,
+            budgets=Budgets(a.alert_timeout_s, a.meeting_timeout_s, a.troubleshooting_timeout_s),
+        )
+        self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor", cfg.gemini_rule_editor_model))
+
+        if self.background:
+            self._spawn(self._tick_loop(), "detector-tick")
+            self._spawn(self._relay_changes(), "state-relay")
+            if cfg.detector.health_poll_enabled:
+                poller = HealthPoller(cfg.simulator_url, self.ingest_health, cfg.detector.health_poll_s)
+                self._closers.append(poller.aclose)
+                self._spawn(poller.run(), "health-poll")
+        log.info(
+            "backend ready",
+            extra={"state": type(self.store).__name__, "archive": type(self.archive).__name__, "jev": jev is not None},
+        )
+        return self
+
+    def _spawn(self, coro, name: str) -> None:
+        self._tasks.append(asyncio.create_task(coro, name=name))
+
+    async def __aexit__(self, *exc) -> None:
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        await self.controller.drain()
+        for close in reversed(self._closers):
+            with contextlib.suppress(Exception):
+                await close()
+
+    # ------------------------------------------------------------------ work
+    async def ingest(self, event: LogEvent) -> list[SignalOutcome]:
+        return [await self.controller.on_signal(s) for s in self.engine.ingest(event)]
+
+    async def ingest_health(self, sample: HealthSample) -> None:
+        await self.ingest(health_to_event(sample))
+
+    async def tick(self) -> list[SignalOutcome]:
+        return [await self.controller.on_signal(s) for s in self.engine.tick()]
+
+    async def _tick_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.cfg.detector.tick_s)
+            try:
+                await self.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("detector tick failed")
+
+    async def _relay_changes(self) -> None:
+        """State changes (from any backend instance, via Redis pub/sub) -> WS /events refetch hints."""
+        async for change in self.store.changes():
+            self.bus.publish(ConsoleEvent(type="incident", incident_id=change.incident_id, ts=change.ts))

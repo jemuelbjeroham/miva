@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readConfig, toWs } from "../config";
-import type { ChatEvent, ConsoleEvent } from "../contracts";
+import type { ChatEvent, ConsoleFrame } from "../contracts";
 import { createAdapters } from ".";
 import { HttpChat, HttpError, HttpSreData, parseSse } from "./live/httpAdapters";
 import { LocalLayoutStore } from "./localLayout";
@@ -38,7 +38,7 @@ describe("MockSreData", () => {
 
   it("decides an approval once, logs it and notifies subscribers", async () => {
     const src = new MockSreData(() => NOW, 0, 0);
-    const events: ConsoleEvent[] = [];
+    const events: ConsoleFrame[] = [];
     const off = src.subscribe((e) => events.push(e));
     await src.decide("PA-91f2", true);
     const s = await src.snapshot("24h");
@@ -94,7 +94,7 @@ describe("HttpSreData", () => {
       sockets.push(s);
       return s as unknown as WebSocket;
     });
-    const events: ConsoleEvent[] = [];
+    const events: ConsoleFrame[] = [];
     const statuses: string[] = [];
     const off = src.subscribe((e) => events.push(e), (s) => statuses.push(s));
     expect(sockets[0].url).toBe("wss://api/events");

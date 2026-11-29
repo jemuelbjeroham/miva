@@ -83,6 +83,23 @@ class Signal(BaseModel):
     channel: str | None = None
     summary: str
     evidence: list[LogEvent] = Field(default_factory=list)
+    # Set by the rule engine (all optional so hand-built Signals still work):
+    side: Side | None = None
+    fault_domain: FaultDomain | None = None  # from the rule: decides the owning team (policies/routing.yaml)
+    min_severity: Severity | None = None  # floor: the classifier can raise severity, never lower it below this
+    rule_version: int | None = None
+    facts: dict[str, Any] = Field(default_factory=dict)  # code-known facts (on_air, duration_s, backup status)
+
+
+class HealthSample(BaseModel):
+    """One health reading for a simulated system (polled by the backend). Folded into the detector window."""
+
+    ts: datetime = Field(default_factory=_now)
+    system: str  # "playout" | "source" | "probe" | "encoder" ...
+    channel: str | None = None
+    side: Side | None = None
+    status: str = "ok"  # "ok" | "degraded" | "down"
+    metrics: dict[str, float | int | str | bool] = Field(default_factory=dict)
 
 
 # ---------- people & speech ----------

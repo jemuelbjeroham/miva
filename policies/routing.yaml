@@ -4,3 +4,10 @@ fault_domains:
   playout:    { team: playout_sre,           label: "Playout chain, assets, encoders" }
   monitoring: { team: monitoring_management, label: "Monitoring probes / alerting" }
 fallback_team: playout_sre        # when Jev confidence < JEV_MIN_CONFIDENCE and Gemini can't decide
+
+# Bridge invitees (meeting manager). Picked by code from these tables, never by a model.
+team_roles:
+  video_engineering:     [video_engineer]
+  playout_sre:           [playout_sre]
+  monitoring_management: [monitoring_engineer]
+always_invite_roles: [shift_lead]   # SEV1 / SEV2 bridges

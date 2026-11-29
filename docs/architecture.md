@@ -21,8 +21,13 @@
 ## Component boundaries
 | From → To | Channel | Carries |
 |---|---|---|
-| simulator → backend | Pub/Sub push `/ingest` | `LogEvent` |
-| backend → UI, voice agent | WS `/events` | incident + agent activity (voice agent uses it to speak first) |
+| simulator → backend | HTTP `POST /ingest/batch` (Pub/Sub push later) | `LogEvent` |
+| backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
+| backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
+| backend → Firestore | Firestore API | incident history (`IncidentState`), "seen before?" lookups |
+| backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
+| voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
+| backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
 | UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, SSE `/sre/chat` | `SreSnapshot`; approval decision (approver = signed-in seat); chat + drafted `WidgetSpec` (data, never code) |
 | UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`, SSE `/operator/chat`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
 | multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
@@ -43,20 +48,26 @@ streaming transcription, diarization from Meet's active-speaker highlight + per-
 keyframe capture (pHash + colour + text-change, settle, rate limit). Gemini Live is connected **only** after
 "MIVA, …", with context assembled on the fly (recent transcript + latest 3 redacted keyframes, 250 ms budget).
 
-## Orchestration
-`apps/backend/miva_backend/graph.py` (LangGraph): open_incident → voice_announce → severity → route → plan →
-execute → (escalate) → review. Nodes are injected, so each agent also runs standalone.
+## Orchestration (see `apps/backend/README.md`)
+`orchestrator/controller.py` (deterministic) runs `graph.py` (LangGraph) per incident: classify (Jev) → in
+parallel, as `policies/severity.yaml` says: `alert_notifier`, `meeting_manager`, `troubleshooting_agent` →
+finalize (archive). Each agent writes only its own section of the incident state in Redis; MIVA on the bridge
+reads that state. Nodes are injected, so each agent also runs standalone.
 
 ## Incident lifecycle
-1. **Detect:** simulator logs → backend `/ingest` → deterministic detector → `Signal` → orchestrator opens `Incident`.
-2. **Converse:** backend emits the incident on `/events`; voice agent speaks first and collects operator context.
-3. **Severity:** Jev Choice SEV1–4 (fallback: Gemini / human if low confidence).
-4. **Route:** Jev Choice {source, playout, monitoring} → team via `policies/routing.yaml`.
-5. **Plan:** planner builds a typed `Plan` from evidence + multimodal RAG (approved docs only).
-6. **Execute:** executor calls MCP tools. Medium/high steps return `pending_approval`; the voice agent reads back,
-   captures an identified speaker's yes/no, backend relays it to MCP `/internal/approvals`. Surprises → re-plan.
-   If a human is needed: page the owning team + create a Meet bridge; the voice agent joins via the Meet transport.
-7. **Learn:** scribe drafts review, runbook, alert rule, routing rule → owners approve → indexed in RAG.
+1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine
+   (`policies/detection_rules.yaml`, no LLM) → `Signal`. One signal per (rule, channel) per cooldown.
+2. **Open or merge:** a repeat or related signal on a channel with an open incident joins it; a worse rule floor
+   re-triages it and starts only the agents that have not run.
+3. **Severity:** Jev answers four judgments (on air now / soon / redundancy lost / monitoring only); a truth
+   table in code picks SEV1–4; unsettled → Gemini → conservative label; never below the rule's floor.
+4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
+   `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
+   (logs + runbooks + past incidents → checked `TroubleshootingPlan`).
+5. **Plan → execute:** executor calls MCP tools; medium/high steps return `pending_approval`; the voice agent
+   reads back and captures an identified speaker's yes/no; backend relays it to MCP `/internal/approvals`.
+6. **Learn:** scribe drafts review, runbook, alert rule, routing rule → owners approve → indexed in RAG.
+   Detector rule changes from chat / voice are proposals with a dry run; applying one needs an approval.
 
 ## Safety model
 - The MCP server is the **only** path to tools. Deny-by-default policy per tool, risk tiers, role-bound single-use

@@ -1,5 +1,5 @@
 /** In-browser stand-ins for the backend and voice agent. Same ports as the live adapters; no network. */
-import type { ChatContext, ChatEvent, ChatTurn, ConsoleEvent, Severity, TimeRange, WidgetSpec } from "../../contracts";
+import type { AlertEvent, ChatContext, ChatEvent, ChatTurn, ConsoleEvent, ConsoleFrame, Severity, TimeRange, WidgetSpec } from "../../contracts";
 import type { LinkStatus, MivaChat, SreDataSource, Unsubscribe, VoiceLink, VoiceState } from "../ports";
 import { buildSnapshot, seedState, type MockState } from "./sampleData";
 
@@ -14,16 +14,42 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 export class MockSreData implements SreDataSource {
   private state: MockState;
-  private listeners = new Set<(e: ConsoleEvent) => void>();
+  private listeners = new Set<(e: ConsoleFrame) => void>();
   private tick: ReturnType<typeof setInterval> | null = null;
   private seq = 100;
+  private demoQueued = false;
 
   constructor(
     private readonly clock: () => number = Date.now,
     private readonly latencyMs = 150,
     private readonly liveEveryMs = 25_000,
+    /** Sample-data demo: raise a critical alert this long after the first subscriber (0 = never). */
+    private readonly demoAlertAfterMs = 0,
   ) {
     this.state = seedState(clock());
+  }
+
+  /** What the backend sends when a SEV1 opens (sample data: the CH-04 incident). */
+  raiseAlert(level: AlertEvent["level"] = "critical") {
+    const inc = this.state.incidents.find((i) => i.severity === (level === "critical" ? "SEV1" : "SEV2")) ?? this.state.incidents[0];
+    const frame: AlertEvent = {
+      type: "alert",
+      incident_id: inc.id,
+      level,
+      severity: inc.severity,
+      channel: inc.channel,
+      summary: inc.summary,
+      sound: level === "critical",
+      ts: new Date(this.clock()).toISOString(),
+    };
+    this.listeners.forEach((l) => l(frame));
+  }
+
+  acknowledged: string[] = [];
+
+  async acknowledgeAlert(incidentId: string) {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    this.acknowledged.push(incidentId);
   }
 
   async snapshot(range: TimeRange, signal?: AbortSignal) {
@@ -31,10 +57,14 @@ export class MockSreData implements SreDataSource {
     return structuredClone(buildSnapshot(this.state, range, this.clock()));
   }
 
-  subscribe(onEvent: (e: ConsoleEvent) => void, onStatus?: (s: LinkStatus) => void): Unsubscribe {
+  subscribe(onEvent: (e: ConsoleFrame) => void, onStatus?: (s: LinkStatus) => void): Unsubscribe {
     this.listeners.add(onEvent);
     onStatus?.("live");
     if (!this.tick && this.liveEveryMs > 0) this.tick = setInterval(() => this.heartbeat(), this.liveEveryMs);
+    if (this.demoAlertAfterMs > 0 && !this.demoQueued) {
+      this.demoQueued = true;
+      setTimeout(() => this.raiseAlert("critical"), this.demoAlertAfterMs);
+    }
     return () => {
       this.listeners.delete(onEvent);
       if (!this.listeners.size && this.tick) {

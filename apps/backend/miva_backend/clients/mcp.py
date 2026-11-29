@@ -1,6 +1,73 @@
-"""Backend clients for the MIVA MCP server.
+"""Backend -> MIVA MCP server. Every tool the backend's agents use goes through here, so it passes the
+MCP dispatcher's policy, limits, kill switch and audit (CLAUDE.md rule 2).
 
-- Agents (ADK) use the MCP endpoint `{MCP_URL}/mcp` as a toolset; every call is guarded inside the MCP server.
-- `MCPInternalClient` posts approvals / cancels / kill switch to `{MCP_URL}/internal/*` with the shared token.
-TODO(day4)
+- `ToolCaller`: what agents depend on (tests inject a fake).
+- `McpToolClient`: MCP streamable HTTP client to `{mcp_url}/mcp`; one connection, reopened after a failure.
+- `MCPInternalClient` (approvals / cancel / kill switch over `/internal/*`): TODO with the approval pipeline.
 """
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from typing import Any, Protocol
+
+from miva_contracts import ActionResult
+from miva_observability import get_logger
+
+log = get_logger(__name__)
+
+
+class ToolCaller(Protocol):
+    async def call(self, tool: str, incident_id: str, args: dict[str, Any]) -> ActionResult: ...
+
+
+class McpToolClient:
+    def __init__(self, url: str, timeout_s: float = 40.0, client_factory=None) -> None:
+        self.url = url.rstrip("/") + ("" if url.rstrip("/").endswith("/mcp") else "/mcp")
+        self.timeout_s, self._factory = timeout_s, client_factory
+        self._client = None
+        self._lock = asyncio.Lock()
+
+    async def _connect(self):
+        async with self._lock:
+            if self._client is None:
+                if self._factory is not None:
+                    client = self._factory()
+                else:
+                    from mcp import Client
+
+                    client = Client(self.url, read_timeout_seconds=self.timeout_s)
+                await client.__aenter__()
+                self._client = client
+            return self._client
+
+    async def call(self, tool: str, incident_id: str, args: dict[str, Any]) -> ActionResult:
+        try:
+            client = await self._connect()
+            res = await asyncio.wait_for(client.call_tool(tool, {**args, "incident_id": incident_id}), self.timeout_s)
+        except TimeoutError:
+            return ActionResult(ok=False, tool=tool, error=f"{tool} timed out")
+        except Exception as e:  # noqa: BLE001 - transport failure is a result for the agent, not a crash
+            # One line: an unreachable server is expected locally and must not flood the logs with a traceback.
+            log.warning("mcp call failed", extra={"tool": tool, "incident_id": incident_id, "error": repr(e)[:300]})
+            log.debug("mcp call failed (detail)", exc_info=True)
+            await self._drop()
+            return ActionResult(ok=False, tool=tool, error=f"MCP unreachable: {type(e).__name__}")
+        text = "".join(getattr(c, "text", "") for c in res.content)
+        if res.is_error:
+            return ActionResult(ok=False, tool=tool, error=text[:500] or "tool error")
+        try:
+            return ActionResult.model_validate(json.loads(text))
+        except ValueError:
+            return ActionResult(ok=False, tool=tool, error="unreadable tool result")
+
+    async def _drop(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.__aexit__(None, None, None)
+
+    async def aclose(self) -> None:
+        await self._drop()

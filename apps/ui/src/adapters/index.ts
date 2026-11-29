@@ -31,7 +31,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
   const feed = new MockSourceFeed();
   return {
     mode: "mock",
-    sre: new MockSreData(),
+    // Sample-data demo of the critical alert: open #/sre?demo=alert (raised 4 s after load).
+    sre: new MockSreData(Date.now, 150, 25_000, window.location.hash.includes("demo=alert") ? 4000 : 0),
     chat: new MockChat(),
     layout,
     operator: new MockOperatorData(feed),

@@ -183,6 +183,24 @@ export interface ConsoleEvent {
   ts: string;
 }
 
+/**
+ * WS /events when an incident needs people now. critical (SEV1): red glow + sound until acknowledged;
+ * warning (SEV2): amber glow, no sound. Acknowledge: POST /sre/alerts/{incident_id}/ack.
+ */
+export interface AlertEvent {
+  type: "alert";
+  incident_id: string;
+  level: "critical" | "warning";
+  severity: Severity;
+  channel: string | null;
+  summary: string; // UNTRUSTED
+  sound: boolean;
+  ts: string;
+}
+
+/** Everything that arrives on WS /events. */
+export type ConsoleFrame = ConsoleEvent | AlertEvent;
+
 // ------------------------------------------------------------------ custom widgets
 /**
  * A widget MIVA drafts from a chat request. It is DATA, never code: the console evaluates it with a fixed set of

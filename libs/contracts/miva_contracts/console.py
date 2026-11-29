@@ -128,6 +128,22 @@ class ConsoleEvent(_Wire):
     ts: datetime
 
 
+class AlertEvent(_Wire):
+    """Frame on WS /events when an incident needs people now. SEV1: critical (red glow + sound), SEV2: warning.
+
+    The console acknowledges with POST /sre/alerts/{incident_id}/ack (who acknowledged comes from the session).
+    """
+
+    type: Literal["alert"]
+    incident_id: str
+    level: Literal["critical", "warning"]
+    severity: Severity
+    channel: str | None = None
+    summary: str  # UNTRUSTED
+    sound: bool
+    ts: datetime
+
+
 class ApprovalDecision(_Wire):
     """Body of POST /sre/approvals/{token} and /operator/approvals/{token}. The approver comes from the session."""
 

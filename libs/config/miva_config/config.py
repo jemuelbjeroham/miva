@@ -118,6 +118,42 @@ class ToolSettings(BaseModel):
     cli_autostart_mcp: bool = True  # local `make meet-new/meet-join`: start the MCP server if none is running
 
 
+class DetectorSettings(BaseModel):
+    """Rule-based anomaly detector (no LLM). Rules themselves live in policies/detection_rules.yaml."""
+
+    window_s: float = 300.0  # per-channel sliding window of logs + health samples
+    max_events_per_channel: int = 2000
+    tick_s: float = 2.0  # absence (heartbeat) rules are checked on this tick
+    health_poll_s: float = 5.0  # backend polls the simulator's /health
+    health_poll_enabled: bool = True
+    correlate_s: float = 600.0  # a signal on a channel with an incident opened this recently joins that incident
+
+
+class StateSettings(BaseModel):
+    """Incident state: Redis for fast shared access, Firestore for history."""
+
+    backend: Literal["redis", "memory"] = "redis"  # memory = single process, tests and offline dev
+    redis_url: str = "redis://localhost:6379/0"
+    key_prefix: str = "miva"
+    open_ttl_s: int = 6 * 3600  # an incident stays "open" for merging repeat signals this long
+    timeline_max: int = 500
+    archive: Literal["firestore", "memory", "none"] = "firestore"
+    firestore_collection: str = "incidents"
+
+
+class AgentSettings(BaseModel):
+    """Incident agents run in parallel under the controller; each has its own time budget."""
+
+    alert_timeout_s: float = 5.0
+    meeting_timeout_s: float = 60.0
+    troubleshooting_timeout_s: float = 90.0
+    evidence_log_lines: int = 60  # recent channel logs given to the troubleshooting agent
+    knowledge_top_k: int = 3
+    past_incidents_top_k: int = 3
+    join_bridge: bool = True  # meeting manager asks the voice agent to join the new bridge
+    knowledge_dir: Path = REPO_ROOT / "apps" / "backend" / "miva_backend" / "rag" / "seed"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=REPO_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", env_nested_delimiter="__"
@@ -132,7 +168,10 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------------- Gemini models
     # Verify against https://ai.google.dev/gemini-api/docs/models (and Vertex availability) before changing.
     gemini_live_model: str = "gemini-3.8-live"  # voice agent: low-latency audio-to-audio
-    gemini_planner_model: str = "gemini-3.8-flash"  # planner: reasoning over evidence + RAG
+    gemini_troubleshooting_model: str = "gemini-3.8-flash"  # troubleshooting agent: evidence + RAG -> plan
+    gemini_meeting_model: str = "gemini-3.5-flash-lite"  # meeting manager: bridge title + brief
+    gemini_severity_model: str = "gemini-3.8-flash"  # severity fallback when Jev is unsettled or down
+    gemini_rule_editor_model: str = "gemini-3.8-flash"  # drafts detector rule changes from chat / voice
     gemini_scribe_model: str = "gemini-3.8-flash"  # scribe: reviews, runbooks, rules
     gemini_executor_model: str = "gemini-3.5-flash-lite"  # executor: small, fast, follows the plan
     gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
@@ -142,7 +181,11 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- Jev (TypeSafe)
     typesafe_api_base: str = "https://api.typesafe.ai"
-    jev_min_confidence: float = 0.75  # below this -> Gemini fallback, then human
+    jev_model: str = "jev-1.14.0"  # pinned (alias "jev-latest" moves); check docs.typesafe.ai/go/models
+    jev_timeout_s: float = 8.0
+    jev_yes: float = 0.7  # Noul above this reads as yes
+    jev_no: float = 0.3  # below this as no; in between is "unsettled" (Gemini fallback, then human review)
+    jev_min_confidence: float = 0.75  # router (Choice): below this -> Gemini fallback, then human
 
     # ---------------------------------------------------------------- Safety (enforced in the MCP server)
     agent_actions_enabled: bool = True  # kill switch default
@@ -165,6 +208,9 @@ class Settings(BaseSettings):
     keyframes: KeyframeSettings = Field(default_factory=KeyframeSettings)
     conversation: ConversationSettings = Field(default_factory=ConversationSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
+    detector: DetectorSettings = Field(default_factory=DetectorSettings)
+    state: StateSettings = Field(default_factory=StateSettings)
+    agents: AgentSettings = Field(default_factory=AgentSettings)
 
     # ---------------------------------------------------------------- Local emulators
     # Google client libs read these from os.environ; compose sets them for containers.

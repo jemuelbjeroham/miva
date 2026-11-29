@@ -1,0 +1,157 @@
+"""Meeting manager agent: opens the incident bridge.
+
+1. Invitees from policy (owning team's roles + shift leads for SEV1/2). Code picks them, never the model.
+2. Gemini writes the title / impact / description from the incident facts (fenced). Template if no model.
+3. MCP `meeting_create` (Calendar event + Meet link, invites emailed). `pending_approval` is kept as a state,
+   so the approval pipeline can be wired in later without changing this agent.
+4. Asks the voice agent to join, so MIVA is on the bridge when people arrive.
+Writes only the `bridge` section of the incident state. Runs standalone: `await MeetingManager(...).run(id)`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Protocol
+
+from miva_contracts import JoinRequest, Severity
+from miva_contracts.incident import BridgeBrief, BridgeSection, IncidentState
+from miva_contracts.untrusted import fence_untrusted
+from miva_observability import get_logger
+
+from ..clients.mcp import ToolCaller
+from ..orchestrator.policy import Policy
+from ..state.store import StateStore
+from .llm import StructuredLLM, load_prompt
+
+log = get_logger(__name__)
+NAME = "meeting_manager"
+_LINK = re.compile(r"(?:https?://|www\.)\S+", re.I)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def scrub(text: str) -> str:
+    """No links or addresses in an invite: they could only come from untrusted text (logs, model output)."""
+    return _EMAIL.sub("[address removed]", _LINK.sub("[link removed]", text))
+
+
+def scrubbed(brief: BridgeBrief) -> BridgeBrief:
+    clean = BridgeBrief(
+        title=scrub(brief.title)[:120], description=scrub(brief.description)[:1500], impact=scrub(brief.impact)[:300]
+    )
+    if clean != brief:
+        log.warning("bridge brief scrubbed: links or addresses removed")
+    return clean
+
+
+class BridgeJoiner(Protocol):
+    async def join(self, req: JoinRequest): ...
+
+
+def incident_facts(st: IncidentState) -> dict:
+    det, sev = st.detection, st.severity
+    return {
+        "incident_id": st.incident_id,
+        "severity": sev.label.value if sev else None,
+        "channel": st.channel,
+        "summary": st.summary,
+        "detected_at": st.opened_at.isoformat(timespec="seconds"),
+        "rule": det.rule_id if det else None,
+        "side": det.signal.side.value if det and det.signal.side else None,
+        "facts": det.signal.facts if det else {},
+        "owning_team": det.owning_team.value if det and det.owning_team else None,
+    }
+
+
+def template_brief(st: IncidentState) -> BridgeBrief:
+    sev = st.severity.label.value if st.severity else "SEV?"
+    on_air = st.detection.signal.facts.get("on_air") if st.detection else None
+    return BridgeBrief(
+        title=f"{sev} {st.channel or ''}: {st.summary}"[:120],
+        impact="On air now" if on_air else "No on-air impact confirmed yet",
+        description=(
+            f"Incident {st.incident_id} detected at {st.opened_at:%H:%M:%S} UTC.\n{st.summary}\n"
+            "MIVA is gathering logs and drafting a troubleshooting plan, and is joining this call."
+        ),
+    )
+
+
+class MeetingManager:
+    name = NAME
+
+    def __init__(
+        self,
+        store: StateStore,
+        tools: ToolCaller,
+        policy: Policy,
+        *,
+        llm: StructuredLLM | None = None,
+        voice: BridgeJoiner | None = None,
+        join_bridge: bool = True,
+    ) -> None:
+        self.store, self.tools, self.policy, self.llm, self.voice = store, tools, policy, llm, voice
+        self.join_bridge = join_bridge
+
+    async def _put(self, incident_id: str, section: BridgeSection) -> None:
+        await self.store.put_section(incident_id, "bridge", section, writer=NAME)
+
+    async def _brief(self, st: IncidentState) -> BridgeBrief:
+        if self.llm is None:
+            log.info("bridge brief from template (no model)")
+            return template_brief(st)
+        try:
+            user = "Incident facts:\n" + fence_untrusted(json.dumps(incident_facts(st), default=str), "incident", 4000)
+            brief = await self.llm.generate(BridgeBrief, load_prompt("meeting_manager"), user)
+            log.info("bridge brief from model", extra={"title_chars": len(brief.title)})
+            return brief
+        except Exception:  # noqa: BLE001 - a missing brief must never block the bridge
+            log.warning("bridge brief model failed; using template", extra={"incident_id": st.incident_id})
+            return template_brief(st)
+
+    async def run(self, incident_id: str) -> BridgeSection:
+        st = await self.store.get(incident_id)
+        if st is None or st.detection is None:
+            raise ValueError(f"incident {incident_id} has no detection yet")
+        severity = st.severity.label if st.severity else Severity.SEV2
+        team = st.detection.owning_team or self.policy.team_for(st.detection.fault_domain)
+        invitees = self.policy.invitees(team, severity)
+        section = BridgeSection(status="creating", invitees=invitees)
+        await self._put(incident_id, section)
+        log.info("creating bridge", extra={"team": team.value, "severity": severity.value, "invitees": len(invitees)})
+
+        brief = scrubbed(await self._brief(st))
+        section = section.model_copy(update={"title": brief.title})
+        res = await self.tools.call(
+            "meeting_create",
+            incident_id,
+            {"title": brief.title, "attendees": invitees, "description": f"{brief.impact}\n\n{brief.description}"},
+        )
+        log.info("meeting_create returned", extra={"ok": res.ok, "status": res.status, "error": res.error})
+        if res.status == "pending_approval":
+            section = section.model_copy(update={"status": "awaiting_approval"})
+            await self._put(incident_id, section)
+            await self.store.add_timeline(incident_id, NAME, "bridge waiting for approval")
+            return section
+        meet_url = res.output.get("meet_url") if res.ok else None
+        if not meet_url:
+            section = section.model_copy(update={"status": "failed", "error": (res.error or "no Meet link")[:300]})
+            await self._put(incident_id, section)
+            await self.store.add_timeline(incident_id, NAME, f"bridge failed: {section.error}")
+            return section
+
+        log.info("bridge ready", extra={"meet_url": meet_url})
+        section = section.model_copy(update={"status": "ready", "meet_url": meet_url})
+        await self._put(incident_id, section)
+        await self.store.add_timeline(incident_id, NAME, f"bridge created, {len(invitees)} invited")
+
+        if self.join_bridge and self.voice is not None:
+            try:
+                await self.voice.join(JoinRequest(meet_url=meet_url, incident_id=incident_id, domain_restricted=False))
+                section = section.model_copy(update={"miva_joined": True})
+                log.info("voice agent asked to join the bridge")
+                await self.store.add_timeline(incident_id, NAME, "MIVA joining the bridge")
+            except Exception as e:  # noqa: BLE001 - the bridge exists; MIVA not joining is recorded, not fatal
+                log.warning("voice agent could not join the bridge", extra={"error": repr(e)[:200]})
+                section = section.model_copy(update={"error": f"MIVA could not join: {type(e).__name__}"})
+            await self._put(incident_id, section)
+        return section

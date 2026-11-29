@@ -1,17 +1,18 @@
-"""Multi-agent routing graph (LangGraph). In deployment every agent is a node of this graph; each agent
-(including the voice agent, a separate service reached over HTTP) also runs standalone for testing.
+"""Incident graph (LangGraph): the order of work for one incident. The controller builds it with real nodes;
+tests inject stubs, so every agent also runs standalone.
 
-    START -> open_incident -> voice_announce -> severity -> route -> plan -> execute
-          -> (needs humans?) -> escalate -> review -> END
-                             \\---------------> review -> END
+    START -> classify -> fan-out (in parallel, per policies/severity.yaml):
+                           alert                   (SEV1 critical / SEV2 warning)
+                           meeting_manager         (bridge: SEV1 / SEV2)
+                           troubleshooting_agent   (initial plan: SEV1-3)
+             -> finalize (archive to Firestore) -> END
 
-Nodes are injected (`AgentNodes`), so tests and local runs can swap any agent for a stub. The default
-nodes are placeholders until each agent is built (backend work, next tasks).
+The branches share nothing through the graph: each writes its own section of the incident state (Redis),
+which is where MIVA on the bridge reads from. Later flows (executor, scribe) attach as further nodes.
 """
 
 from __future__ import annotations
 
-import logging
 import operator
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
@@ -19,36 +20,32 @@ from typing import Annotated
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from miva_contracts import Classification, Incident, Plan, Severity, Signal
+from miva_contracts import Signal
+from miva_contracts.incident import SeverityVerdict
+from miva_observability import get_logger
 from pydantic import BaseModel, Field
 
-log = logging.getLogger(__name__)
+log = get_logger(__name__)
+
+BRANCHES = ("alert", "meeting_manager", "troubleshooting_agent")
 
 
 class IncidentGraphState(BaseModel):
+    incident_id: str
     signal: Signal
-    incident: Incident | None = None
-    severity: Classification | None = None
-    fault_domain: Classification | None = None
-    plan: Plan | None = None
-    executed: bool = False
-    needs_humans: bool = False
-    meet_url: str | None = None
-    trail: Annotated[list[str], operator.add] = Field(default_factory=list)  # which agent did what, in order
+    verdict: SeverityVerdict | None = None
+    branches: list[str] = Field(default_factory=list)  # chosen by the controller from policy
+    alert_level: str | None = None
+    trail: Annotated[list[str], operator.add] = Field(default_factory=list)  # which node ran, in order
 
 
 Node = Callable[[IncidentGraphState], Awaitable[dict]]
 
 
-async def _open_incident(s: IncidentGraphState) -> dict:
-    inc = Incident(summary=s.signal.summary, channel=s.signal.channel, signal_ids=[s.signal.id])
-    return {"incident": inc, "trail": ["open_incident"]}
-
-
-def _placeholder(name: str, **update: object) -> Node:
+def _placeholder(name: str) -> Node:
     async def node(_s: IncidentGraphState) -> dict:
-        log.info("graph node not wired yet", extra={"node": name})
-        return {**update, "trail": [name]}
+        log.info("graph node not wired", extra={"node": name})
+        return {"trail": [name]}
 
     node.__name__ = name
     return node
@@ -56,19 +53,16 @@ def _placeholder(name: str, **update: object) -> Node:
 
 @dataclass
 class AgentNodes:
-    open_incident: Node = _open_incident
-    voice_announce: Node = _placeholder("voice_announce")  # -> voice agent service (speaks first)
-    severity: Node = _placeholder("severity")  # Jev
-    route: Node = _placeholder("route")  # Jev
-    plan: Node = _placeholder("plan")  # Gemini + RAG (LangChain)
-    execute: Node = _placeholder("execute")  # small Gemini via MCP tools
-    escalate: Node = _placeholder("escalate")  # page team + Meet bridge + voice agent joins
-    review: Node = _placeholder("review")  # scribe
+    classify: Node = _placeholder("classify")
+    alert: Node = _placeholder("alert")
+    meeting_manager: Node = _placeholder("meeting_manager")
+    troubleshooting_agent: Node = _placeholder("troubleshooting_agent")
+    finalize: Node = _placeholder("finalize")
 
 
-def needs_humans(s: IncidentGraphState) -> str:
-    sev = s.severity.label if s.severity else None
-    return "escalate" if s.needs_humans or sev in (Severity.SEV1, Severity.SEV2) and not s.executed else "review"
+def fan_out(s: IncidentGraphState) -> list[str]:
+    chosen = [b for b in s.branches if b in BRANCHES]
+    return chosen or ["finalize"]
 
 
 def build_graph(nodes: AgentNodes | None = None) -> CompiledStateGraph:
@@ -76,16 +70,9 @@ def build_graph(nodes: AgentNodes | None = None) -> CompiledStateGraph:
     g = StateGraph(IncidentGraphState)
     for f in fields(AgentNodes):
         g.add_node(f.name, getattr(nodes, f.name))
-    g.add_edge(START, "open_incident")
-    for a, b in [
-        ("open_incident", "voice_announce"),
-        ("voice_announce", "severity"),
-        ("severity", "route"),
-        ("route", "plan"),
-        ("plan", "execute"),
-    ]:
-        g.add_edge(a, b)
-    g.add_conditional_edges("execute", needs_humans, {"escalate": "escalate", "review": "review"})
-    g.add_edge("escalate", "review")
-    g.add_edge("review", END)
+    g.add_edge(START, "classify")
+    g.add_conditional_edges("classify", fan_out, [*BRANCHES, "finalize"])
+    for b in BRANCHES:
+        g.add_edge(b, "finalize")
+    g.add_edge("finalize", END)
     return g.compile()

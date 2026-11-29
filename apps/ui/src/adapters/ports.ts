@@ -6,7 +6,7 @@ import type {
   ChatContext,
   ChatEvent,
   ChatTurn,
-  ConsoleEvent,
+  ConsoleFrame,
   OperatorSnapshot,
   SourceDetail,
   SourceState,
@@ -22,7 +22,7 @@ export type LinkStatus = "connecting" | "live" | "offline";
 // ------------------------------------------------------------------ shared
 /** Backend push channel (WS /events). Both consoles refetch their snapshot when something changes. */
 export interface ConsoleEvents {
-  subscribe(onEvent: (event: ConsoleEvent) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+  subscribe(onEvent: (event: ConsoleFrame) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
 }
 
 /**
@@ -54,6 +54,8 @@ export interface VoiceLink {
 /** Read model for the SRE overview, plus approval decisions. */
 export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
   snapshot(range: TimeRange, signal?: AbortSignal): Promise<SreSnapshot>;
+  /** Stop a critical alert's sound and glow for everyone. Who acknowledged comes from the session. */
+  acknowledgeAlert(incidentId: string): Promise<void>;
 }
 
 /** Where the SRE dashboard layout is kept (this browser now; the user's profile on the backend later). */

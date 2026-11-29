@@ -1,0 +1,10 @@
+{
+  "type": "alert",
+  "incident_id": "INC-2041",
+  "level": "critical",
+  "severity": "SEV1",
+  "channel": "CH-04 Sports",
+  "summary": "Lip-sync drift after encoder failover",
+  "sound": true,
+  "ts": "2026-11-29T22:04:00.000Z"
+}

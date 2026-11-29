@@ -1,0 +1,82 @@
+# Rule-based anomaly detector (apps/backend/miva_backend/detector). Deterministic: no LLM reads raw logs.
+# Each rule is DATA for one of five evaluators written in Python (threshold, match, rate, absence, disagreement),
+# so an edited rule can change parameters but never run new code. Edits drafted from chat / voice become a
+# RuleChangeProposal that needs an approval before it is applied (approval pipeline: to be wired).
+#
+# min_severity: the classifier may raise severity above this, never lower it below.
+# summary placeholders: {channel} {side} {system} {value}
+version: 1
+rules:
+  - id: asset_duration_mismatch
+    kind: threshold
+    description: Scheduled asset is much shorter than its slot (truncated file)
+    systems: [playout]
+    attr: duration_delta_s
+    op: ">"
+    value: 30
+    fault_domain: playout
+    min_severity: SEV3
+    window_s: 60
+    cooldown_s: 300
+    summary: "{channel} side {side}: asset shorter than scheduled by {value} s"
+
+  - id: source_feed_loss
+    kind: match
+    description: Contribution feed reports signal lost
+    systems: [source]
+    attrs: { signal: lost }
+    min_count: 2
+    fault_domain: source
+    min_severity: SEV2
+    window_s: 15
+    cooldown_s: 300
+    summary: "{channel} side {side}: source feed lost"
+
+  - id: audio_silence
+    kind: threshold
+    description: Programme audio below -60 dBFS for several readings
+    systems: [source]
+    attr: audio_dbfs
+    op: "<"
+    value: -60
+    min_count: 3
+    fault_domain: source
+    min_severity: SEV2
+    window_s: 15
+    cooldown_s: 300
+    summary: "{channel} side {side}: audio silent ({value} dBFS)"
+
+  - id: probe_disagreement
+    kind: disagreement
+    description: Probe reports black while the source says the feed is healthy
+    claim_system: probe
+    claim: { black: true }
+    contradiction_system: source
+    contradiction: { signal: ok }
+    fault_domain: monitoring
+    min_severity: SEV4
+    window_s: 15
+    cooldown_s: 600
+    summary: "{channel}: probe reports black but the source is healthy"
+
+  - id: probe_offline
+    kind: absence
+    description: Monitoring probe stopped reporting
+    systems: [probe]
+    silence_s: 15
+    fault_domain: monitoring
+    min_severity: SEV3
+    window_s: 60
+    cooldown_s: 600
+    summary: "{channel}: probe stopped reporting"
+
+  - id: error_burst
+    kind: rate
+    description: Burst of ERROR lines from one channel
+    level: ERROR
+    min_count: 8
+    fault_domain: playout
+    min_severity: SEV4
+    window_s: 30
+    cooldown_s: 300
+    summary: "{channel}: burst of errors from {system}"

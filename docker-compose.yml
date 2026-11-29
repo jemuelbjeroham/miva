@@ -9,6 +9,10 @@ services:
     command: gcloud emulators pubsub start --host-port=0.0.0.0:8086
     ports: ["8086:8086"]
 
+  redis:                # live incident state shared by the backend's agents (Memorystore in the cloud)
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
   simulator:            # simulated broadcast estate (not MIVA)
     build: { context: ., dockerfile: sim/broadcast-simulator/Dockerfile }
     env_file: .env
@@ -31,8 +35,9 @@ services:
       PUBSUB_EMULATOR_HOST: pubsub:8086
       MCP_URL: http://mcp-server:8080
       SIMULATOR_URL: http://simulator:8080
+      STATE__REDIS_URL: redis://redis:6379/0
     ports: ["8000:8080"]
-    depends_on: [firestore, pubsub, mcp-server]
+    depends_on: [firestore, pubsub, mcp-server, redis]
 
   voice-agent:          # MIVA voice agent: Gemini Live (console transport)
     build: { context: ., dockerfile: apps/voice-agent/Dockerfile }

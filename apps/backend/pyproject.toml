@@ -20,6 +20,7 @@ dependencies = [
   "google-apps-meet",
   "mcp",
   "tenacity>=8",
+  "redis>=5.2",
 ]
 
 [tool.uv.sources]
