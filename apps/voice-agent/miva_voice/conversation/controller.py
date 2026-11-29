@@ -8,6 +8,8 @@ On wake  : in PARALLEL -> (a) assemble context, (b) connect Live. Then send cont
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
            What MIVA says (Live's output transcription) is handed to `on_reply` once per turn, so the meeting
            transcript holds both sides. MIVA's own lines never wake, stop or interrupt it.
+Tools    : Live may call tools (served by the MCP server via `Toolbox`). Calls run in the background so audio
+           keeps flowing; the engaged window is held open while a tool runs; results go back to Live.
 Timeout  : close Live, back to LISTENING. "stop"/"wait" -> flush + close immediately.
 """
 
@@ -29,6 +31,7 @@ from ..core.events import AudioChunk, PartialTranscript, UtteranceEvent
 from .context import ContextAssembler, WakeTrigger
 from .responder import Responder, ResponderSession
 from .state import ConversationStateMachine, ConvState
+from .tools import NoTools, Toolbox, ToolCall
 from .wake import WakeWordDetector, is_stop
 
 log = logging.getLogger(__name__)
@@ -58,11 +61,15 @@ class ConversationController:
         pre_wake_s: float = 0.4,
         on_stop: Callable[[], Awaitable[None]] | None = None,
         on_reply: Callable[[str, datetime, datetime, bool], None] | None = None,
+        toolbox: Toolbox | None = None,
     ) -> None:
         self.partials, self.utterances, self.audio, self.buffer = partials, utterances, audio, buffer
         self.wake, self.state, self.assembler, self.responder = wake, state, assembler, responder
         self.out, self.clock, self.output_rate, self.pre_wake_s = audio_out, clock, output_rate, pre_wake_s
         self.on_stop, self.on_reply = on_stop, on_reply
+        self.toolbox: Toolbox = toolbox or NoTools()
+        self._tool_tasks: set[asyncio.Task] = set()
+        self.tool_calls: list[tuple[ToolCall, dict]] = []  # this session's calls and results (status/debug)
         self._reply: list[str] = []  # output transcription of the current MIVA turn
         self._reply_start: datetime | None = None
         self.session: ResponderSession | None = None
@@ -116,7 +123,7 @@ class ConversationController:
             bind_context(wake_at=trigger.ts.isoformat()),
         ):
             ctx_task = asyncio.create_task(self.assembler.assemble(trigger))
-            live_task = asyncio.create_task(self.responder.connect())
+            live_task = asyncio.create_task(self._connect_live())
             try:
                 ctx, session = await asyncio.gather(ctx_task, live_task)
             except Exception:
@@ -140,8 +147,16 @@ class ConversationController:
                 },
             )
 
+    async def _connect_live(self) -> ResponderSession:
+        return await self.responder.connect(await self.toolbox.specs())
+
     async def _pump_responses(self, session: ResponderSession) -> None:
         async for ev in session.events():
+            if ev.kind == "tool_call":
+                task = asyncio.create_task(self._run_tools(session, ev.calls), name="live-tools")
+                self._tool_tasks.add(task)
+                task.add_done_callback(self._tool_tasks.discard)
+                continue
             if ev.kind in ("audio", "transcript") and self._reply_start is None:
                 self._reply_start = self.clock.now()
             if ev.kind == "audio":
@@ -157,6 +172,19 @@ class ConversationController:
                 self._speaking = False
                 self.state.activity()
                 self._record_reply(interrupted=False)
+
+    async def _run_tools(self, session: ResponderSession, calls: tuple[ToolCall, ...]) -> None:
+        self.state.activity()  # a tool may take seconds: don't let the engaged window close under it
+        results = list(zip(calls, await asyncio.gather(*(self.toolbox.call(c) for c in calls)), strict=True))
+        for call, res in results:
+            log.info("tool call", extra={"tool": call.name, "ok": res.get("ok"), "status": res.get("status")})
+        self.tool_calls.extend(results)
+        self.state.activity()
+        if self.session is session:  # Live may have closed while the tool ran (e.g. meet_end)
+            try:
+                await session.send_tool_results(results)
+            except Exception:
+                log.warning("could not return tool results to Live", exc_info=True)
 
     def _record_reply(self, *, interrupted: bool) -> None:
         """Output transcription arrives as incremental pieces; one transcript line per MIVA turn."""
@@ -187,3 +215,6 @@ class ConversationController:
 
     async def aclose(self) -> None:
         await self._close_live("shutdown")
+        for t in list(self._tool_tasks):
+            t.cancel()
+        await self.toolbox.aclose()

@@ -31,6 +31,7 @@ from .conversation.context import ContextAssembler, KeyframeSource, RosterSource
 from .conversation.controller import ConversationController
 from .conversation.responder import GeminiLiveResponder, Responder
 from .conversation.state import ConversationStateMachine
+from .conversation.tools import McpToolbox, NoTools, Toolbox
 from .conversation.wake import WakeWordDetector
 from .core.bus import EventBus
 from .core.clock import Clock, SystemClock
@@ -76,6 +77,7 @@ class Ports:
     redactor: Redactor
     frame_source: Callable[[Page, SelectorProfile, Clock], FrameSource] = PageCanvasSource
     screen_reader: ScreenReader | None = None  # None: Gemini (only called when someone shares the screen to chat)
+    toolbox: Callable[[Settings, str], Toolbox] | None = None  # None: the MCP server at cfg.mcp_url
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
@@ -189,6 +191,13 @@ class VoiceAgentApplication:
             budget_ms=cv.context_budget_ms,
         )
         bridge = self._bridge_factory(cfg, bus, clock)
+        tool_scope = req.incident_id or session_id  # what every tool call is filed under (MCP audit + limits)
+        if not cv.tools_enabled:
+            toolbox: Toolbox = NoTools()
+        elif self.ports.toolbox is not None:
+            toolbox = self.ports.toolbox(cfg, tool_scope)
+        else:
+            toolbox = McpToolbox(f"{cfg.mcp_url}/mcp", tool_scope, timeout_s=cfg.tools.live_tool_timeout_s)
 
         def _on_reply(text: str, start: datetime, end: datetime, interrupted: bool) -> None:
             ledger.append(
@@ -218,6 +227,7 @@ class VoiceAgentApplication:
             pre_wake_s=cv.pre_wake_audio_s,
             on_stop=_on_stop,
             on_reply=_on_reply,
+            toolbox=toolbox,
         )
 
         speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)
@@ -231,6 +241,7 @@ class VoiceAgentApplication:
             "conversation.partials": controller.run_partials,
             "conversation.utterances": controller.run_utterances,
             "conversation.timer": controller.run_timer,
+            "conversation.tools": toolbox.specs,  # warm-up: fetch the tool list before the first wake
         }
         if per_track:
             workers["diarization.tracks"] = TrackActivityMonitor(bus.subscribe(AUDIO_TRACK, 1024), tracks_tl, vad).run

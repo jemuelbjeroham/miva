@@ -74,3 +74,27 @@ backoff). pHash / JPEG work runs in a thread pool.
 - Spoken-stop → backend cancel is a hook (`_on_stop`) until the backend endpoint exists.
 - Post-call diarization pipeline (recording → `GeminiBatchDiarizer` → `map_labels`) is built and tested, but not
   triggered automatically at call end yet.
+
+## Tools (Gemini Live function calling)
+MIVA's tools are served by the MCP server. `make meet-new` / `make meet-join` start it for you when nothing
+answers at `mcp_url` (`tools.cli_autostart_mcp`) and print `[tools] N tools for MIVA`; with `make voice`, run
+`make mcp` yourself. Every call goes voice agent → MCP
+`/mcp` → dispatcher (policy, kill switch, limits, audit) → adapter. Meeting tools come back to this service's
+`/meet/*` routes, which `make meet-new` / `make meet-join` also serve while MIVA is in the call.
+
+| Tool | What it does | Notes |
+|---|---|---|
+| `web_search`, `web_search_with_content` | Tavily search (+ page text) | `TAVILY_API_KEY` |
+| `meet_chat_send` | posts text in Meet chat | split into ≤500-char messages |
+| `meet_chat_share_screen` | posts the latest shared-screen frame as text / summary | Meet chat takes no images; Gemini reads the redacted frame (`gemini_screen_model`) |
+| `meet_chat_read` | latest chat messages | senders of other people: selector `chat_group_header` is CALIBRATE |
+| `meet_add_participant` | People → Add people → Send email | Meet emails a join link |
+| `meet_end` | Leave call → "End the call for everyone" | then MIVA's session stops; the end-for-all selector is CALIBRATE |
+| `meeting_create` | Calendar event with a Meet link; Calendar emails invites | one-time `make calendar-auth` |
+| `ticket_create/update/search` | placeholders | always fail with "not connected"; MIVA never claims a ticket exists |
+
+- No human approval (HITL) for these tools by product decision (`policies/actions.yaml`: read_only / low).
+- `incident_id` is never chosen by the model: code fills in the meeting's incident (or session id).
+- Every tool output reaches Live inside `<untrusted>`; chat text, web pages and screen text are data only.
+- Per-incident action limit (`max_actions_per_incident`, default 10) counts non-read-only calls such as chat posts.
+

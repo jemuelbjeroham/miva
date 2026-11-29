@@ -6,8 +6,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from google.genai import types
@@ -16,42 +16,52 @@ from miva_config import Settings
 from ..genai import genai_client
 from ..prompts import load_prompt
 from .context import LiveContext
+from .tools import ToolCall, ToolSpec
 
 log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class ResponderEvent:
-    kind: str  # "audio" | "interrupted" | "turn_complete" | "transcript"
+    kind: str  # "audio" | "interrupted" | "turn_complete" | "transcript" | "tool_call"
     pcm: bytes = b""
     text: str = ""
+    calls: tuple[ToolCall, ...] = field(default_factory=tuple)
 
 
 class ResponderSession(Protocol):
     async def send_context(self, ctx: LiveContext) -> None: ...
     async def send_audio(self, pcm: bytes) -> None: ...
+    async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None: ...
     def events(self) -> AsyncIterator[ResponderEvent]: ...
     async def close(self) -> None: ...
 
 
 class Responder(Protocol):
-    async def connect(self) -> ResponderSession: ...
+    async def connect(self, tools: Sequence[ToolSpec] = ()) -> ResponderSession: ...
 
 
 class GeminiLiveResponder:
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
 
-    def connect_config(self) -> types.LiveConnectConfig:
+    def connect_config(self, tools: Sequence[ToolSpec] = ()) -> types.LiveConnectConfig:
+        decls = [
+            types.FunctionDeclaration(name=t.name, description=t.description, parameters_json_schema=t.parameters)
+            for t in tools
+        ]
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=load_prompt("voice"),
             input_audio_transcription=types.AudioTranscriptionConfig(custom_vocabulary=["MIVA"]),
             output_audio_transcription=types.AudioTranscriptionConfig(),
+            tools=[types.Tool(function_declarations=decls)] if decls else None,
         )
 
-    async def connect(self) -> ResponderSession:
-        cm = genai_client(self.cfg).aio.live.connect(model=self.cfg.gemini_live_model, config=self.connect_config())
+    async def connect(self, tools: Sequence[ToolSpec] = ()) -> ResponderSession:
+        cm = genai_client(self.cfg).aio.live.connect(
+            model=self.cfg.gemini_live_model, config=self.connect_config(tools)
+        )
         session = await cm.__aenter__()
         return _LiveSession(cm, session, self.cfg.audio.sample_rate)
 
@@ -68,9 +78,19 @@ class _LiveSession:
     async def send_audio(self, pcm: bytes) -> None:
         await self._s.send_realtime_input(audio=types.Blob(data=pcm, mime_type=self._mime))
 
+    async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
+        await self._s.send_tool_response(
+            function_responses=[types.FunctionResponse(id=c.id, name=c.name, response=r) for c, r in results]
+        )
+
     async def events(self) -> AsyncIterator[ResponderEvent]:
         while True:
             async for msg in self._s.receive():
+                if msg.tool_call and msg.tool_call.function_calls:
+                    calls = tuple(
+                        ToolCall(fc.id or "", fc.name or "", dict(fc.args or {})) for fc in msg.tool_call.function_calls
+                    )
+                    yield ResponderEvent("tool_call", calls=calls)
                 sc = msg.server_content
                 if sc is None:
                     continue
@@ -90,5 +110,7 @@ class _LiveSession:
             await self._cm.__aexit__(None, None, None)
 
 
-async def connect_with_timeout(responder: Responder, timeout_s: float = 5.0) -> ResponderSession:
-    return await asyncio.wait_for(responder.connect(), timeout_s)
+async def connect_with_timeout(
+    responder: Responder, tools: Sequence[ToolSpec] = (), timeout_s: float = 5.0
+) -> ResponderSession:
+    return await asyncio.wait_for(responder.connect(tools), timeout_s)

@@ -15,6 +15,7 @@ from miva_voice.conversation.context import (
 )
 from miva_voice.conversation.controller import ConversationController
 from miva_voice.conversation.state import ConversationStateMachine, ConvState
+from miva_voice.conversation.tools import ToolCall
 from miva_voice.conversation.wake import WakeWordDetector, is_stop
 from miva_voice.core.events import AudioChunk, PartialTranscript, Participant, RosterSnapshot
 from miva_voice.core.topics import AUDIO_MIX, PARTIAL, UTTERANCE
@@ -22,7 +23,7 @@ from miva_voice.diarization.roster import RosterState
 from miva_voice.keyframes.frames import Frame
 from miva_voice.keyframes.redactor import NoopRedactor
 from miva_voice.keyframes.store import KeyframeStore
-from miva_voice.testing.fakes import FakeAudioOut, FakeResponder
+from miva_voice.testing.fakes import FakeAudioOut, FakeResponder, FakeToolbox
 from miva_voice.testing.images import slide
 from miva_voice.transcript.ledger import TranscriptLedger
 
@@ -335,4 +336,40 @@ async def test_failed_live_connect_returns_to_listening(bus, clock, tmp_path):
     h.say("MIVA, hello")
     await h.settle()
     assert h.state.state == ConvState.LISTENING and h.ctl.session is None
+    h.close()
+
+
+async def test_live_tool_call_runs_and_result_goes_back(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path)
+    box = FakeToolbox({"web_search": {"ok": True, "status": "done", "output": "<untrusted>42</untrusted>"}})
+    h.ctl.toolbox = box
+    h.responder.tool_calls = [ToolCall("call-1", "web_search", {"query": "CH07 news"})]
+    h.audio(1.0)
+    h.say("MIVA, search the web for CH07 news")
+    await h.settle(0.1)
+    s = h.responder.sessions[0]
+    assert [t.name for t in s.tools] == ["web_search"], "the tool list was declared to Live"
+    assert box.calls == [ToolCall("call-1", "web_search", {"query": "CH07 news"})]
+    assert s.tool_results[0][0].id == "call-1" and s.tool_results[0][1]["ok"] is True
+    assert h.out.played, "Live answered after getting the result"
+    assert h.ctl.tool_calls and h.ctl.state.state.value == "engaged"
+    h.close()
+
+
+async def test_tool_result_is_dropped_if_live_closed_meanwhile(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path)
+
+    class SlowBox(FakeToolbox):
+        async def call(self, call):
+            await asyncio.sleep(0.1)
+            return {"ok": True}
+
+    h.ctl.toolbox = SlowBox({"meet_end": {}})
+    h.responder.tool_calls = [ToolCall("c", "meet_end", {})]
+    h.audio(1.0)
+    h.say("MIVA, end the call")
+    await h.settle()
+    await h.ctl.stop("call ended")
+    await asyncio.sleep(0.15)
+    assert h.responder.sessions[0].tool_results == [], "no write to a closed Live session"
     h.close()

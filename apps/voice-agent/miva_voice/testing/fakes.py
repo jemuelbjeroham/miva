@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from ..conversation.context import LiveContext
 from ..conversation.responder import ResponderEvent
+from ..conversation.tools import ToolCall, ToolSpec
 from ..keyframes.frames import Frame
 from ..transcription.base import TranscriptResult
 
@@ -71,6 +72,9 @@ class FakeResponderSession:
     reply: list[bytes]
     finish_turn: bool = True
     said: list[str] = field(default_factory=list)  # output-transcription pieces, like Gemini Live sends
+    tool_calls: list[ToolCall] = field(default_factory=list)  # Live asks for these once audio arrives
+    tools: list[ToolSpec] = field(default_factory=list)  # what connect() declared
+    tool_results: list[tuple[ToolCall, dict]] = field(default_factory=list)
     contexts: list[LiveContext] = field(default_factory=list)
     audio_in: int = 0
     closed: bool = False
@@ -81,6 +85,10 @@ class FakeResponderSession:
 
     async def send_audio(self, pcm: bytes) -> None:
         self.audio_in += len(pcm)
+        if self.audio_in and self.tool_calls:  # like Live: call tools first, answer after the results
+            calls, self.tool_calls = tuple(self.tool_calls), []
+            await self._q.put(ResponderEvent("tool_call", calls=calls))
+            return
         if self.audio_in and self.reply:  # answer once audio has arrived
             for chunk in self.reply:
                 await self._q.put(ResponderEvent("audio", pcm=chunk))
@@ -89,6 +97,10 @@ class FakeResponderSession:
             if self.finish_turn:
                 await self._q.put(ResponderEvent("turn_complete"))
             self.reply = []
+
+    async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
+        self.tool_results.extend(results)
+        await self.send_audio(b"")  # results in -> Live speaks its answer
 
     async def interrupt(self) -> None:
         await self._q.put(ResponderEvent("interrupted"))
@@ -110,17 +122,43 @@ class FakeResponder:
         connect_delay_s: float = 0.0,
         finish_turn: bool = True,
         said: list[str] | None = None,
+        tool_calls: list[ToolCall] | None = None,
     ) -> None:
         self.reply, self.finish_turn, self.said = reply or [], finish_turn, said or []
+        self.tool_calls = tool_calls or []
         self.delay = connect_delay_s
         self.sessions: list[FakeResponderSession] = []
 
-    async def connect(self) -> FakeResponderSession:
+    async def connect(self, tools=()) -> FakeResponderSession:
         if self.delay:
             await asyncio.sleep(self.delay)
-        s = FakeResponderSession(list(self.reply), self.finish_turn, list(self.said))
+        s = FakeResponderSession(
+            list(self.reply), self.finish_turn, list(self.said), list(self.tool_calls), list(tools)
+        )
         self.sessions.append(s)
         return s
+
+
+class FakeToolbox:
+    """Scripted tools: name -> result dict (or an exception to raise). Records every call."""
+
+    def __init__(self, results: dict[str, dict] | None = None, specs: list[ToolSpec] | None = None) -> None:
+        self.results = results or {}
+        self._specs = (
+            specs if specs is not None else [ToolSpec(n, f"fake {n}", {"type": "object"}) for n in self.results]
+        )
+        self.calls: list[ToolCall] = []
+        self.closed = False
+
+    async def specs(self) -> list[ToolSpec]:
+        return self._specs
+
+    async def call(self, call: ToolCall) -> dict:
+        self.calls.append(call)
+        return self.results.get(call.name, {"ok": False, "error": "unknown tool"})
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 class FakeScreenReader:

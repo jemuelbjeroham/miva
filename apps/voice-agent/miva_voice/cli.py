@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 
 from miva_config import settings
 from miva_contracts import JoinRequest
@@ -29,7 +30,6 @@ async def _signin() -> None:
 
 
 async def _run(url: str, incident: str | None, *, fake: bool, auto_admit: bool = False) -> None:
-    from .application import VoiceAgentApplication
 
     cfg = settings()
     meet: dict[str, object] = {}
@@ -39,17 +39,120 @@ async def _run(url: str, incident: str | None, *, fake: bool, auto_admit: bool =
         meet["auto_admit"] = True
     if meet:
         cfg = cfg.model_copy(update={"meet": cfg.meet.model_copy(update=meet)})
+    mcp = await _ensure_mcp(cfg) if cfg.conversation.tools_enabled and cfg.tools.cli_autostart_mcp else None
+    try:
+        await _join_and_print(cfg, url, incident, fake=fake)
+    finally:
+        if mcp is not None:
+            mcp.terminate()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(mcp.wait(), 5)
+
+
+async def _ensure_mcp(cfg):
+    """MIVA's tools live in the MCP server. Locally, start it as a child process if nothing answers at mcp_url,
+    so `make meet-new` alone gives MIVA its tools. Returns the child (stopped on exit) or None."""
+    import sys
+    from urllib.parse import urlparse
+
+    import httpx
+    from miva_config.config import REPO_ROOT, RUNTIME_DIR
+
+    async def healthy() -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=1.0) as c:
+                return (await c.get(f"{cfg.mcp_url}/healthz")).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    if await healthy():
+        print(f"  [tools] MCP server already running at {cfg.mcp_url}")
+        return None
+    port = urlparse(cfg.mcp_url).port or 8020
+    log_path = RUNTIME_DIR / "logs" / "mcp-server" / "cli-child.out"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    out = await asyncio.to_thread(open, log_path, "ab")  # handed to the child for its lifetime
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "miva_mcp.main:app",
+        "--port",
+        str(port),
+        cwd=REPO_ROOT,
+        stdout=out,
+        stderr=out,
+    )
+    for _ in range(40):
+        if await healthy():
+            print(f"  [tools] started the MCP server at {cfg.mcp_url} (pid {proc.pid}); stops when MIVA exits")
+            return proc
+        if proc.returncode is not None:
+            break
+        await asyncio.sleep(0.25)
+    print(f"  [tools] could not start the MCP server (see {log_path}); MIVA will talk without tools")
+    return proc if proc.returncode is None else None
+
+
+async def _join_and_print(cfg, url: str, incident: str | None, *, fake: bool) -> None:
+    from .application import VoiceAgentApplication
+
     async with VoiceAgentApplication(cfg) as va:
         session = await va.join(JoinRequest(meet_url=url, incident_id=incident, domain_restricted=not fake))
         sub = session.p.bus.subscribe(UTTERANCE)
         print(f"joined {url} as {session.session_id}. Ctrl-C to leave.")
+        specs = await session.p.controller.toolbox.specs()
+        names = ", ".join(sorted(s.name for s in specs))
+        print(f"  [tools] {len(specs)} tools for MIVA" + (f": {names}" if specs else " (MCP server unreachable)"))
         monitor = asyncio.create_task(_monitor(session))
+        routes = asyncio.create_task(_serve_meet_routes(va, cfg.voice_agent_url))
         try:
             async for ev in sub:
                 u = ev.utterance
                 print(f"[{u.ts:%H:%M:%S}] {u.speaker.display_name} ({u.speaker.trust}): {u.text}")
         finally:
             monitor.cancel()
+            routes.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await routes  # let the route server close cleanly before the app shuts down
+
+
+async def _serve_meet_routes(va, base_url: str) -> None:
+    """Serve the voice agent's HTTP routes for THIS session, so the MCP server's meeting tools (chat, invite,
+    end) reach the call MIVA is in. Ctrl-C stays with the CLI: uvicorn must not take over signal handling."""
+    from urllib.parse import urlparse
+
+    import uvicorn
+
+    from .main import create_app
+
+    class _Running:  # hand the already-running application to the app's lifespan
+        async def __aenter__(self):
+            return va
+
+        async def __aexit__(self, *exc):
+            return None
+
+    class _Server(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+    u = urlparse(base_url)
+    config = uvicorn.Config(
+        create_app(_Running), host=u.hostname or "127.0.0.1", port=u.port or 8010, log_level="warning"
+    )
+    server = _Server(config)
+    task = asyncio.create_task(server.serve())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        server.should_exit = True  # graceful: let uvicorn finish its lifespan instead of being torn mid-await
+        with contextlib.suppress(Exception):
+            await task
+        raise
+    except (OSError, SystemExit):
+        print(f"  [tools] could not serve meeting routes on {base_url}: is `make voice` already running?")
 
 
 async def _monitor(session, every_s: float = 3.0) -> None:

@@ -96,6 +96,7 @@ class ConversationSettings(BaseModel):
     pre_wake_audio_s: float = 0.4  # audio kept before the wake word starts
     transcriber_idle_close_s: float = 20.0  # close the streaming transcriber after this much silence
     live_warm: bool = False  # never keep Gemini Live open while idle
+    tools_enabled: bool = True  # Live may call MCP tools (cfg.mcp_url); MIVA still talks if the server is down
     transcript_dir: Path = RUNTIME_DIR / "transcripts"  # JSONL per meeting session
 
 
@@ -113,6 +114,8 @@ class ToolSettings(BaseModel):
     google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
     google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     voice_agent_timeout_s: float = 30.0  # MCP -> voice agent meeting actions (browser clicks take a few s)
+    live_tool_timeout_s: float = 40.0  # voice agent -> MCP tool call, as seen by Gemini Live
+    cli_autostart_mcp: bool = True  # local `make meet-new/meet-join`: start the MCP server if none is running
 
 
 class Settings(BaseSettings):
