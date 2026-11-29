@@ -16,6 +16,15 @@
 </div>
 <div id="call">
   <span id="in-call">In call</span> <button id="leave">Leave call</button> <button id="host-controls">Host controls</button>
+  <button id="people-toggle">People</button>
+  <div id="people-panel" style="display:none"><button id="add-people">Add people</button></div>
+  <div id="invite-dialog" role="dialog" style="display:none">
+    <input id="invite-input" aria-label="Enter name or email"><ul id="invite-results"></ul>
+    <span id="invite-chips"></span><button id="invite-send">Send email</button>
+  </div>
+  <div id="end-dialog" role="dialog" style="display:none">
+    <button id="just-leave">Just leave the call</button><button id="end-for-all">End the call for everyone</button>
+  </div>
   <div id="host-panel" style="display:none">
     <label><input type="radio" name="accessType" value="open">Open</label>
     <label><input type="radio" name="accessType" value="trusted" checked>Trusted</label>
@@ -72,7 +81,11 @@ document.getElementById('join').onclick = async () => {
   document.getElementById('call').style.display = 'block';
   renderTiles(); H.joined = true;
 };
-document.getElementById('leave').onclick = () => { H.left = true; document.getElementById('call').style.display = 'none'; };
+document.getElementById('leave').onclick = () => {
+  if (H.hostWithOthers) { document.getElementById('end-dialog').style.display = 'block'; return; }
+  H.left = true; document.getElementById('call').style.display = 'none';
+};
+H.hostWithOthers = false;
 H.micLevel = () => {
   if (!H.micAnalyser) return 0; const a = new Float32Array(H.micAnalyser.fftSize);
   H.micAnalyser.getFloatTimeDomainData(a); return Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
@@ -121,10 +134,46 @@ H.startShare = (presenter = 'Asha Rao') => {
 H.setSlide = (n) => { slide = n; draw(); };
 H.stopShare = () => { clearInterval(H.timer); const t = document.getElementById('presentation-tile'); t.style.display = 'none'; t.querySelector('video').srcObject = null; };
 
-// ---- chat
+// ---- chat: shaped like real Meet (a group per sender run; header = sender + time; one node per message)
+let msgSeq = 0;
+function addChat(sender, text) {
+  const log = document.getElementById('chat-log');
+  let li = log.lastElementChild;
+  if (!li || li.dataset.sender !== sender) {
+    li = document.createElement('li'); li.dataset.sender = sender;
+    li.innerHTML = `<div class="header">${sender ? `<span class="who"></span> ` : ''}<span class="time">14:22</span></div>`;
+    if (sender) li.querySelector('.who').textContent = sender;
+    log.appendChild(li);
+  }
+  const m = document.createElement('div'); m.dataset.messageId = 'msg-' + (++msgSeq);
+  m.innerHTML = '<div class="text"></div>'; m.querySelector('.text').textContent = text; li.appendChild(m);
+}
+H.receiveChat = (sender, text) => addChat(sender, text);  // someone else typed in chat
 document.getElementById('chat-toggle').onclick = () => { document.getElementById('chat-input').style.display = 'block'; };
 document.getElementById('chat-input').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); H.chat.push(e.target.value); const li = document.createElement('li'); li.textContent = e.target.value; document.getElementById('chat-log').appendChild(li); e.target.value = ''; }
+  if (e.key === 'Enter') { e.preventDefault(); H.chat.push(e.target.value); addChat('', e.target.value); e.target.value = ''; }
 });
+
+// ---- people: Add people -> type email -> pick result -> Send email
+H.invited = [];
+let chips = [];
+document.getElementById('people-toggle').onclick = () => { document.getElementById('people-panel').style.display = 'block'; };
+document.getElementById('add-people').onclick = () => { document.getElementById('invite-dialog').style.display = 'block'; };
+document.getElementById('invite-input').addEventListener('input', e => {
+  const ul = document.getElementById('invite-results'); ul.innerHTML = '';
+  if (e.target.value.includes('@')) {
+    const li = document.createElement('li'); li.textContent = e.target.value;
+    li.onclick = () => { chips.push(li.textContent); ul.innerHTML = ''; e.target.value = ''; };
+    ul.appendChild(li);
+  }
+});
+document.getElementById('invite-send').onclick = () => {
+  H.invited.push(...chips); chips = []; document.getElementById('invite-dialog').style.display = 'none';
+};
+
+// ---- host leaving with others present: Meet offers to end the call for everyone
+H.ended = false;
+document.getElementById('end-for-all').onclick = () => { H.ended = true; H.left = true; document.getElementById('end-dialog').style.display = 'none'; document.getElementById('call').style.display = 'none'; };
+document.getElementById('just-leave').onclick = () => { H.left = true; document.getElementById('end-dialog').style.display = 'none'; document.getElementById('call').style.display = 'none'; };
 </script>
 </body></html>

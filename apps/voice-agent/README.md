@@ -16,7 +16,7 @@ make meet-signin          # once: sign the MIVA Google account into .miva/chrome
 make meet-new             # MIVA creates a Meet, prints the link, joins as host, sets access to Open (+ admits knocks)
 make meet-join URL=https://meet.google.com/xxx-yyyy-zzz     # real call, prints the attributed transcript
 make meet-calibrate URL=...                                 # summarise tile text + speaking changes to fix CALIBRATE selectors
-make voice                # HTTP service: POST /join {meet_url, incident_id}, POST /leave, GET /status
+make voice                # HTTP service: POST /join {meet_url, incident_id}, POST /leave, GET /status, /meet/*
 ```
 
 On the Mac the **in-page audio bridge** is used (no virtual audio devices needed). The GCE VM uses the same code

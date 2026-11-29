@@ -22,3 +22,18 @@ tools:
   publish_routing_rule:    { tier: high,   approver_roles: [shift_lead] }
   delete_asset:            { tier: forbidden }
   edit_schedule:           { tier: forbidden }
+
+  # ---- MIVA meeting + web tools (2026-11-29). No human approval (HITL) by product decision: read_only and low
+  # tiers run directly, but still pass the kill switch, per-incident action limit and audit in the dispatcher.
+  web_search:              { tier: read_only }
+  web_search_with_content: { tier: read_only }
+  meet_chat_read:          { tier: read_only }
+  meet_chat_send:          { tier: low }
+  meet_chat_share_screen:  { tier: low }
+  meet_add_participant:    { tier: low }
+  meet_end:                { tier: low }
+  meeting_create:          { tier: low }
+  # Ticketing is a placeholder (adapters/tickets.py): the tools exist and always fail until a system is connected.
+  ticket_search:           { tier: read_only }
+  ticket_create:           { tier: low }
+  ticket_update:           { tier: low }

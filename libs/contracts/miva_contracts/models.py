@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -237,3 +237,70 @@ class MeetingStatus(BaseModel):
     workers: list[str] = Field(default_factory=list)
     utterances: int = 0
     keyframes: int = 0
+
+
+# ---------- meeting tools (MCP server <-> voice agent) ----------
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+Email = Annotated[str, Field(pattern=EMAIL_PATTERN, max_length=254)]
+
+
+class ChatMessage(BaseModel):
+    """One message read from the Meet chat panel. `sender` and `text` are UNTRUSTED (typed by participants)."""
+
+    id: str
+    sender: str
+    text: str
+    time_label: str | None = None  # as Meet shows it ("14:22"); no date
+
+
+class ChatSendRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class ScreenShareRequest(BaseModel):
+    """Post the latest shared-screen keyframe to chat as text (Meet chat accepts no images)."""
+
+    mode: str = Field(default="extract", pattern="^(extract|summary)$")  # verbatim text | short summary
+    focus: str | None = Field(default=None, max_length=300)  # e.g. "the error lines"
+
+
+class AddParticipantRequest(BaseModel):
+    email: Email
+
+
+class MeetActionResult(BaseModel):
+    ok: bool
+    detail: str = ""
+    messages: list[ChatMessage] = Field(default_factory=list)  # chat reads
+    posted: str | None = None  # text MIVA posted (chat sends, screen shares)
+
+
+class CreateMeetingRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    attendees: list[Email] = Field(default_factory=list, max_length=50)
+    start: datetime | None = None  # None = now
+    duration_minutes: int = Field(default=30, ge=5, le=480)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class CreatedMeeting(BaseModel):
+    event_id: str
+    meet_url: str
+    calendar_url: str | None = None
+    start: datetime
+    end: datetime
+    attendees: list[str] = Field(default_factory=list)  # Calendar emailed each of these an invite
+
+
+class WebResult(BaseModel):
+    title: str
+    url: str
+    snippet: str = ""  # UNTRUSTED web text
+    content: str | None = None  # page text (UNTRUSTED), only for search-with-content, truncated
+    score: float | None = None
+
+
+class WebSearchResponse(BaseModel):
+    query: str
+    answer: str | None = None  # provider's short answer (UNTRUSTED)
+    results: list[WebResult] = Field(default_factory=list)

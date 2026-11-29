@@ -99,6 +99,22 @@ class ConversationSettings(BaseModel):
     transcript_dir: Path = RUNTIME_DIR / "transcripts"  # JSONL per meeting session
 
 
+class ToolSettings(BaseModel):
+    """MCP tool adapters (non-secret). Keys live in .env: TAVILY_API_KEY, GOOGLE_OAUTH_CLIENT_ID/SECRET,
+    GOOGLE_CALENDAR_REFRESH_TOKEN (written by `make calendar-auth`)."""
+
+    tavily_url: str = "https://api.tavily.com"
+    web_max_results: int = 5
+    web_content_max_chars: int = 3000  # per result, search-with-content only
+    web_timeout_s: float = 20.0
+    calendar_api_url: str = "https://www.googleapis.com/calendar/v3"
+    calendar_id: str = "primary"  # the bot account's own calendar
+    calendar_scope: str = "https://www.googleapis.com/auth/calendar.events"
+    google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    voice_agent_timeout_s: float = 30.0  # MCP -> voice agent meeting actions (browser clicks take a few s)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=REPO_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", env_nested_delimiter="__"
@@ -119,6 +135,7 @@ class Settings(BaseSettings):
     gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
     gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
     gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization
+    gemini_screen_model: str = "gemini-3.8-flash"  # reads a shared-screen keyframe into text for Meet chat
 
     # ---------------------------------------------------------------- Jev (TypeSafe)
     typesafe_api_base: str = "https://api.typesafe.ai"
@@ -144,6 +161,7 @@ class Settings(BaseSettings):
     audio: AudioSettings = Field(default_factory=AudioSettings)
     keyframes: KeyframeSettings = Field(default_factory=KeyframeSettings)
     conversation: ConversationSettings = Field(default_factory=ConversationSettings)
+    tools: ToolSettings = Field(default_factory=ToolSettings)
 
     # ---------------------------------------------------------------- Local emulators
     # Google client libs read these from os.environ; compose sets them for containers.
@@ -159,6 +177,10 @@ class Settings(BaseSettings):
     meet_bot_token: SecretStr | None = None  # backend -> meet bot POST /join (bearer)
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
+    tavily_api_key: SecretStr | None = None  # web_search tools
+    google_oauth_client_id: str | None = None  # Desktop OAuth client for the bot account's Calendar
+    google_oauth_client_secret: SecretStr | None = None
+    google_calendar_refresh_token: SecretStr | None = None  # written by `make calendar-auth`
 
     @field_validator(
         "google_api_key",
@@ -169,6 +191,10 @@ class Settings(BaseSettings):
         "langfuse_public_key",
         "langfuse_secret_key",
         "meet_bot_token",
+        "tavily_api_key",
+        "google_oauth_client_id",
+        "google_oauth_client_secret",
+        "google_calendar_refresh_token",
         mode="before",
     )
     @classmethod

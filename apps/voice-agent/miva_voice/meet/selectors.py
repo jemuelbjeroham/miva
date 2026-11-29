@@ -38,6 +38,20 @@ class SelectorProfile:
     # A tile counts as speaking for `speaking_hold_ms` after its last change (complements `tile_speaking`).
     tile_speaking_activity: str = ""
     speaking_hold_ms: int = 600
+    # Chat panel (read). A message carries the id; its group carries the header (sender + time).
+    chat_message: str = ""
+    chat_message_text: str = ""
+    chat_group: str = ""
+    chat_group_header: str = ""
+    chat_time: str = ""
+    # People panel -> "Add people" dialog -> email -> result -> "Send email".
+    people_open: str = ""
+    add_people: str = ""
+    invite_input: str = ""
+    invite_result: str = ""
+    invite_send: str = ""
+    # Shown to the host after "Leave call" when others are still in the call; tried in order.
+    end_for_all: tuple[str, ...] = ()
 
 
 MEET = SelectorProfile(
@@ -70,6 +84,22 @@ MEET = SelectorProfile(
     panel_close='[aria-label="Close"]',
     allowed_hosts=("meet.google.com",),
     tile_speaking_activity='[jsname="QgSmzd"]',  # verified 2026-11-29: level indicator, classes churn while audible
+    # verified 2026-11-29 on the bot's own messages; another sender's name in the header is CALIBRATE
+    chat_message="div[data-message-id]",
+    chat_message_text='[jsname="dTKtvb"]',
+    chat_group='[jsname="Ypafjf"]',
+    chat_group_header=".HNucUd",  # CALIBRATE: sender name for other people's messages
+    chat_time='[jsname="biJjHb"]',
+    people_open='[jsname="ocqpFe"]',  # verified 2026-11-29: participant-count badge opens the People panel
+    add_people='button:has-text("Add people")',  # verified 2026-11-29
+    invite_input='input[aria-label="Enter name or email"]',  # verified 2026-11-29
+    invite_result='[role="dialog"] li',  # verified 2026-11-29: one result per typed address
+    invite_send='[role="dialog"] button:has-text("Send email")',  # verified 2026-11-29
+    end_for_all=(  # CALIBRATE: only appears with others in the call (alone, "Leave call" just leaves)
+        'button:has-text("End the call for everyone")',
+        'button:has-text("End call for everyone")',
+        '[role="dialog"] button:has-text("End call")',
+    ),
 )
 
 FAKE = SelectorProfile(
@@ -96,6 +126,17 @@ FAKE = SelectorProfile(
     panel_close="#host-close",
     allowed_hosts=("127.0.0.1", "localhost"),
     tile_speaking_activity=".level",
+    chat_message="#chat-log [data-message-id]",
+    chat_message_text=".text",
+    chat_group="#chat-log li",
+    chat_group_header=".header",
+    chat_time=".time",
+    people_open="#people-toggle",
+    add_people="#add-people",
+    invite_input="#invite-input",
+    invite_result="#invite-results li",
+    invite_send="#invite-send",
+    end_for_all=("#end-for-all",),
 )
 
 PROFILES = {"meet": MEET, "fake": FAKE}

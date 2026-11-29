@@ -44,14 +44,17 @@ from .diarization.timeline import IntervalTimeline
 from .keyframes.capture import KeyframeCapture
 from .keyframes.detector import ChangeDetector
 from .keyframes.redactor import NoopRedactor, Redactor
+from .keyframes.screen_reader import GeminiScreenReader, ScreenReader
 from .keyframes.sources import FrameSource, PageCanvasSource
 from .keyframes.store import KeyframeStore
 from .keyframes.tagger import KeyframeTagger
+from .meet.actions import MeetingActions
 from .meet.admit import AdmitWatcher
 from .meet.audio import PageAudioBridge, PulseAudioBridge
 from .meet.audio.base import AudioBridge
 from .meet.browser import BrowserSession
 from .meet.chat import MeetChat
+from .meet.controls import MeetControls
 from .meet.dom_watcher import MeetDomWatcher
 from .meet.join import JoinFlow, validate_meet_url
 from .meet.selectors import PROFILES, SelectorProfile
@@ -72,10 +75,13 @@ class Ports:
     responder: Responder
     redactor: Redactor
     frame_source: Callable[[Page, SelectorProfile, Clock], FrameSource] = PageCanvasSource
+    screen_reader: ScreenReader | None = None  # None: Gemini (only called when someone shares the screen to chat)
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
-        return cls(GeminiLiveTranscriber(cfg), GeminiLiveResponder(cfg), NoopRedactor())
+        return cls(
+            GeminiLiveTranscriber(cfg), GeminiLiveResponder(cfg), NoopRedactor(), screen_reader=GeminiScreenReader(cfg)
+        )
 
 
 class VoiceAgentApplication:
@@ -254,11 +260,15 @@ class VoiceAgentApplication:
             page_workers = {"meet.dom": watcher.run, "keyframes.capture": capture.run}
             if cfg.meet.auto_admit:
                 page_workers["meet.admit"] = AdmitWatcher(page, selectors, poll_s=cfg.meet.auto_admit_poll_s).run
-            return PageParts(
-                JoinFlow(page, selectors, cfg.meet.join_timeout_s),
-                page_workers,
-                MeetChat(page, selectors),
+            chat = MeetChat(page, selectors)
+            actions = MeetingActions(
+                chat,
+                MeetControls(page, selectors),
+                store,
+                self.ports.redactor,
+                self.ports.screen_reader or GeminiScreenReader(cfg),
             )
+            return PageParts(JoinFlow(page, selectors, cfg.meet.join_timeout_s), page_workers, chat, actions)
 
         parts = SessionParts(
             bus=bus,

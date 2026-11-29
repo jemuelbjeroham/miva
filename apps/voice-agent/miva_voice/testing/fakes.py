@@ -123,6 +123,15 @@ class FakeResponder:
         return s
 
 
+class FakeScreenReader:
+    def __init__(self, text: str = "ERROR CH07: side B truncated at 00:18:00") -> None:
+        self.text, self.calls = text, []
+
+    async def read(self, jpeg: bytes, *, mode: str, focus: str | None) -> str:
+        self.calls.append((len(jpeg), mode, focus))
+        return self.text
+
+
 class FakeAudioOut:
     def __init__(self) -> None:
         self.played: list[bytes] = []

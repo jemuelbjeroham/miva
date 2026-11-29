@@ -5,7 +5,7 @@ IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SER
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
 .PHONY: install test test-fast lint fmt dev eval eval-full eval-voice backend voice mcp sim ui deploy \
-        meet-signin meet-harness meet-new meet-join meet-calibrate
+        meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
 	uv sync --all-packages
@@ -58,6 +58,8 @@ meet-join:                      # make meet-join URL=https://meet.google.com/xxx
 	uv run --package miva-voice-agent python -m miva_voice join $(URL)
 meet-calibrate:                 # summarise Meet tile text + speaking changes to fix CALIBRATE selectors
 	uv run --package miva-voice-agent python -m miva_voice calibrate $(URL)
+calendar-auth:                  # once: let the bot account's Calendar create meetings + send invites
+	uv run --package miva-mcp-server python -m miva_mcp.calendar_auth
 
 deploy:
 	docker build -f $(DIR)/Dockerfile -t $(IMAGE) $(CTX) && docker push $(IMAGE)

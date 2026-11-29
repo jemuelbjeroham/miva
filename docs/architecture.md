@@ -28,6 +28,8 @@
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/mcp` | tool calls → `ActionResult` |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
 | MCP server → simulator | HTTP | adapter calls |
+| MCP server → voice agent | HTTP `/meet/*` + `MEET_BOT_TOKEN` | in-call actions: chat send/read, screen-as-text, invite, end (`MeetActionResult`) |
+| MCP server → Tavily, Google Calendar | HTTPS | `web_search*`; `meeting_create` (Calendar event + Meet link, invites emailed) |
 
 All payloads are `libs/contracts` models.
 

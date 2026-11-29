@@ -16,6 +16,7 @@ from .conversation.controller import ConversationController
 from .core.bus import EventBus
 from .core.supervisor import Supervisor, Worker
 from .keyframes.store import KeyframeStore
+from .meet.actions import MeetingActions
 from .meet.audio.base import AudioBridge
 from .meet.browser import BrowserSession
 from .meet.chat import MeetChat
@@ -36,6 +37,7 @@ class PageParts:
     join: JoinFlow
     workers: dict[str, Worker] = field(default_factory=dict)
     chat: MeetChat | None = None
+    actions: MeetingActions | None = None  # chat / invite / end, for the MCP server's MeetingRoom adapter
 
 
 @dataclass

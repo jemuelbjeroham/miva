@@ -13,6 +13,10 @@ SECRET_FIELDS = {
     "langfuse_public_key",
     "langfuse_secret_key",
     "meet_bot_token",
+    "tavily_api_key",
+    "google_oauth_client_id",
+    "google_oauth_client_secret",
+    "google_calendar_refresh_token",
 }
 
 

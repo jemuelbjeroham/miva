@@ -17,7 +17,12 @@ from mcp.server.mcpserver import MCPServer
 from miva_config import Settings, settings
 from miva_observability import Observability
 
+from .adapters.google_calendar import GoogleCalendarScheduler
+from .adapters.tavily import TavilyWebSearch
+from .adapters.tickets import PlaceholderTicketing
+from .adapters.voice_agent import VoiceAgentMeetingRoom
 from .audit import AuditLog
+from .bindings import MivaAdapters, bind_miva_tools
 from .dispatcher import Dispatcher
 from .guardrails.approvals import ApprovalStore
 from .guardrails.policy_engine import PolicyEngine
@@ -26,8 +31,19 @@ from .registry import ToolRegistry
 from .tools import register_tools
 
 
-def build_dispatcher(cfg: Settings) -> Dispatcher:
+def default_adapters(cfg: Settings) -> MivaAdapters:
+    """Concrete adapters (composition root). A missing key leaves that tool unconfigured, not the server down."""
+    return MivaAdapters(
+        web=TavilyWebSearch(cfg) if cfg.tavily_api_key else None,
+        room=VoiceAgentMeetingRoom(cfg),
+        scheduler=GoogleCalendarScheduler(cfg),
+        tickets=PlaceholderTicketing(),
+    )
+
+
+def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dispatcher:
     registry = ToolRegistry()  # TODO(day1-2): register simulator adapters from adapters/simulator.py
+    bind_miva_tools(registry, adapters if adapters is not None else default_adapters(cfg))
     return Dispatcher(
         PolicyEngine.from_dir(cfg.policy_dir),
         registry,
@@ -38,9 +54,11 @@ def build_dispatcher(cfg: Settings) -> Dispatcher:
     )
 
 
-def create_app(cfg: Settings | None = None, *, observability: bool = True) -> FastAPI:
+def create_app(
+    cfg: Settings | None = None, *, observability: bool = True, adapters: MivaAdapters | None = None
+) -> FastAPI:
     cfg = cfg or settings()
-    dispatcher = build_dispatcher(cfg)
+    dispatcher = build_dispatcher(cfg, adapters)
     server = MCPServer("miva", instructions="MIVA broadcast-ops tools. Every call is policy-checked and audited.")
     register_tools(server, dispatcher)
     mcp_app = server.streamable_http_app(host=cfg.mcp_host)
@@ -55,6 +73,7 @@ def create_app(cfg: Settings | None = None, *, observability: bool = True) -> Fa
 
     app = FastAPI(title="MIVA MCP server", lifespan=lifespan)
     app.state.dispatcher = dispatcher
+    app.state.mcp_server = server
 
     @app.get("/healthz")
     def healthz() -> dict:
