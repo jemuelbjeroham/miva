@@ -11,6 +11,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from miva_contracts import ActionResult, Approval
+from miva_observability import get_logger
 
 from .dispatcher import Dispatcher
 from .guardrails.approvals import ApprovalError
@@ -29,7 +30,12 @@ def build_router(dispatcher: Dispatcher, internal_token: str) -> APIRouter:
         try:
             return await dispatcher.approve(approval)
         except ApprovalError as e:
+            get_logger(__name__).warning("approval refused", extra={"reason": str(e)})
             raise HTTPException(status_code=403, detail=str(e)) from e
+
+    @router.post("/approvals/{token}/reject")
+    def reject(token: str, by: str = "console:unverified") -> dict:
+        return {"rejected": dispatcher.reject(token, by)}
 
     @router.post("/incidents/{incident_id}/cancel")
     def cancel(incident_id: str) -> dict:

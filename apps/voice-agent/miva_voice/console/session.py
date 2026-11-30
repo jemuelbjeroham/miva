@@ -21,9 +21,13 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
+from miva_contracts import PendingAction
 from miva_contracts.operator import ReportOutcome
 from miva_contracts.voice import (
     INBOUND,
+    VoiceApprovalDecisionFrame,
+    VoiceApprovalFrame,
+    VoiceApprovalResultFrame,
     VoiceConfirmFrame,
     VoiceContextFrame,
     VoiceFormEditFrame,
@@ -83,6 +87,8 @@ class ConsoleVoiceSession:
         await self._state("listening")
         if st.intake.values:
             await self.form_changed()
+        for pending in st.approvals.outstanding():  # cards still waiting from before the mic went off
+            await self.approval_pending(pending)
         watchdog = asyncio.create_task(self._idle_watch(), name="console-idle")
         try:
             while (msg := await self.transport.receive()) is not None:
@@ -144,6 +150,9 @@ class ConsoleVoiceSession:
             if self.live is not None:
                 with contextlib.suppress(Exception):
                     await self.live.end_audio()
+        elif isinstance(frame, VoiceApprovalDecisionFrame):
+            log.info("approval clicked on the console", extra={"approved": frame.approved})
+            self._spawn(st.approvals.decide(frame.token, frame.approved), "console-approval")
         elif isinstance(frame, VoiceConfirmFrame):
             self._spawn(self._tapped(frame.accept), "console-confirm")
         elif isinstance(frame, VoiceFormEditFrame):
@@ -297,6 +306,12 @@ class ConsoleVoiceSession:
 
     async def ticket_sent(self, outcome: ReportOutcome) -> None:
         await self._send(VoiceTicketFrame(outcome=outcome))
+
+    async def approval_pending(self, pending: PendingAction) -> None:
+        await self._send(VoiceApprovalFrame(approval=pending))
+
+    async def approval_result(self, result: VoiceApprovalResultFrame) -> None:
+        await self._send(result)
 
     async def announce(self, text: str) -> None:
         """Something MIVA must say now (built by code from ids and statuses)."""

@@ -1,0 +1,7 @@
+{
+  "type": "approval_result",
+  "token": "tok-1",
+  "status": "done",
+  "tool": "restart_pod",
+  "detail": "restart_pod was approved on the console and done."
+}

@@ -7,6 +7,8 @@ import { parseLevel } from "./lib/log";
 
 export interface UiConfig {
   dataSource: "mock" | "live";
+  /** Push-to-talk: the voice agent's WS /voice ("live", default), or the scripted MockVoice (explicit opt-in). */
+  voiceSource: "mock" | "live";
   backendUrl: string;
   voiceUrl: string;
   /** Voice audio formats: what the voice agent's WS /voice/{session} expects and sends. */
@@ -23,6 +25,9 @@ export function readConfig(env: Env = import.meta.env as Env): UiConfig {
   const dataSource = env.VITE_DATA_SOURCE === "live" ? "live" : "mock";
   return {
     dataSource,
+    // Talk always uses the real microphone and the voice agent, even while the console data is sample data.
+    // The scripted voice is only for tests and offline demos, and only when asked for: VITE_VOICE_SOURCE=mock.
+    voiceSource: env.VITE_VOICE_SOURCE === "mock" ? "mock" : "live",
     backendUrl: (env.VITE_BACKEND_URL ?? "http://localhost:8000").replace(/\/$/, ""),
     voiceUrl: (env.VITE_VOICE_URL ?? "http://localhost:8010").replace(/\/$/, ""),
     micSampleRate: 16000,

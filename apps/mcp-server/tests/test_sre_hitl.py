@@ -1,0 +1,132 @@
+"""SRE console agent: maximum tool access, and a person approves every action on the console (HITL).
+Guardrail tests: never skip or weaken them."""
+
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+from miva_config import Settings
+from miva_contracts import Approval, Speaker, SpeakerTrust
+from miva_mcp import bindings as t
+from miva_mcp.adapters.pager import SimulatedPager
+from miva_mcp.adapters.simulator import SimulatorEstate
+from miva_mcp.adapters.ticketing import SimulatedTicketing
+from miva_mcp.bindings import MivaAdapters
+from miva_mcp.guardrails.approvals import ApprovalError
+from miva_mcp.main import create_app
+
+
+class FakePods:
+    def __init__(self):
+        self.restarts = []
+
+    async def pod_status(self, channel, system):
+        return {"pods": [{"pod": "source-ch-04-a", "status": "degraded"}]}
+
+    async def restart_pod(self, channel, system):
+        self.restarts.append((channel, system))
+        return {"restarted": True, "cleared_faults": ["source_feed_loss"]}
+
+
+class FakeTroubleshooter:
+    async def troubleshoot(self, text, channel):
+        from miva_contracts.incident import TroubleshootAdvice
+
+        return TroubleshootAdvice(plan=None, source="none")
+
+
+SRE = Speaker(speaker_id="console:sre", display_name="SRE console", role="playout_sre", trust=SpeakerTrust.HIGH)
+
+
+@pytest.fixture
+def pods():
+    return FakePods()
+
+
+@pytest.fixture
+def app(pods):
+    adapters = MivaAdapters(
+        tickets=SimulatedTicketing(), pager=SimulatedPager(), pods=pods, troubleshooter=FakeTroubleshooter()
+    )
+    return create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+
+
+async def _call(app, tool, args):
+    async with Client(app.state.mcp_servers["sre"]) as c:
+        res = await c.call_tool(tool, {"incident_id": "console:s1", **args})
+    assert not res.is_error, res.content
+    return json.loads(res.content[0].text)
+
+
+async def test_sre_reads_run_at_once(app):
+    out = await _call(app, t.CHECK_POD_STATUS, {"channel": "CH-04"})
+    assert out["ok"] and out["output"]["pods"][0]["status"] == "degraded"
+    assert (await _call(app, t.TROUBLESHOOT, {"text": "CH-04 black"}))["ok"]
+
+
+async def test_every_sre_action_waits_for_console_approval_even_low_tier(app, pods):
+    out = await _call(app, t.RESTART_POD, {"channel": "CH-04", "system": "source"})
+    assert out["status"] == "pending_approval" and not pods.restarts
+    assert out["pending"]["risk_tier"] == "medium" and "restart_pod" in out["pending"]["readback"]
+    low = await _call(app, t.TICKET_CREATE, {"title": "x"})
+    assert low["status"] == "pending_approval", "low tier too: the SRE agent is under HITL for every action"
+    assert low["pending"]["approver_roles"] == ["playout_sre", "shift_lead"]
+
+
+async def test_approval_runs_it_once_and_a_rejection_drops_it(app, pods):
+    d = app.state.dispatcher
+    out = await _call(app, t.RESTART_POD, {"channel": "CH-04", "system": "source"})
+    token = out["pending"]["token"]
+    done = await d.approve(Approval(token=token, speaker=SRE, approved=True))
+    assert done.ok and pods.restarts == [("CH-04", "source")]
+    with pytest.raises(ApprovalError, match="already-used"):
+        await d.approve(Approval(token=token, speaker=SRE, approved=True))
+    out = await _call(app, t.RESTART_POD, {"channel": "CH-07", "system": "probe"})
+    assert d.reject(out["pending"]["token"], "console:sre") and len(pods.restarts) == 1
+    assert d.audit.entries[-1]["event"] == "rejected"
+
+
+async def test_wrong_role_or_low_trust_cannot_approve(app, pods):
+    d = app.state.dispatcher
+    for speaker in (
+        SRE.model_copy(update={"role": "operator"}),
+        SRE.model_copy(update={"trust": SpeakerTrust.LOW}),
+    ):
+        out = await _call(app, t.RESTART_POD, {"channel": "CH-04", "system": "source"})
+        with pytest.raises(ApprovalError):
+            await d.approve(Approval(token=out["pending"]["token"], speaker=speaker, approved=True))
+    assert pods.restarts == []
+
+
+def test_reject_route_needs_the_internal_token(app):
+    with TestClient(app) as c:
+        assert c.post("/internal/approvals/x/reject").status_code == 401
+        r = c.post("/internal/approvals/x/reject", headers={"Authorization": "Bearer itok"})
+        assert r.json() == {"rejected": False}
+
+
+def test_operator_agent_keeps_its_four_tools_and_no_hitl_override():
+    from miva_mcp.guardrails.access import ToolAccess
+
+    acc = ToolAccess.from_dir(Settings(_env_file=None).policy_dir)
+    assert acc.action_approvers("operator") is None and acc.action_approvers("sre") == ["playout_sre", "shift_lead"]
+
+
+async def test_simulator_adapter_requests():
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append((req.method, req.url.path, dict(req.url.params)))
+        return httpx.Response(200, json=[] if req.method == "GET" else {"restarted": True})
+
+    est = SimulatorEstate(
+        Settings(_env_file=None), client=httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://s")
+    )
+    await est.pod_status("CH-04", None)
+    await est.restart_pod("CH-04", "source")
+    assert seen == [
+        ("GET", "/pods", {"channel": "CH-04"}),
+        ("POST", "/pods/restart", {"channel": "CH-04", "system": "source"}),
+    ]

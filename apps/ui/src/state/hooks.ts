@@ -4,6 +4,7 @@ import type {
   ChatTurn,
   FormField,
   OperatorSnapshot,
+  PendingAction,
   ReportOutcome,
   SummaryForReview,
   SourceDetail,
@@ -11,6 +12,7 @@ import type {
   SreSnapshot,
   TicketFormView,
   TimeRange,
+  VoiceApprovalResult,
   WidgetSpec,
 } from "../contracts";
 import type { ApprovalDecider, ConsoleEvents, LinkStatus, MivaChat, StoredLayout, VoiceState } from "../adapters/ports";
@@ -410,4 +412,43 @@ export function useTicketForm() {
     setOutcome(null);
   }, []);
   return { form, outcome, confirm, edit, dismiss };
+}
+
+export interface VoiceApprovalCard {
+  pending: PendingAction;
+  result: VoiceApprovalResult | null;
+}
+
+/** Actions MIVA asked for over voice that wait for a person's approval on this console (human in the loop).
+ * Logs tool names and decisions, never the readback text. */
+export function useVoiceApprovals(keepResultMs = 8000) {
+  const { voice } = useAdapters();
+  const log = useLog();
+  const [cards, setCards] = useState<VoiceApprovalCard[]>([]);
+
+  useEffect(() => {
+    const a = voice.onApproval((pending) => {
+      log.info("approval.shown", { tool: pending.request.tool, tier: pending.risk_tier ?? null });
+      setCards((cs) => [...cs.filter((c) => c.pending.token !== pending.token), { pending, result: null }]);
+    });
+    const b = voice.onApprovalResult((result) => {
+      log.info("approval.result", { tool: result.tool, status: result.status });
+      setCards((cs) => cs.map((c) => (c.pending.token === result.token ? { ...c, result } : c)));
+      setTimeout(() => setCards((cs) => cs.filter((c) => c.pending.token !== result.token)), keepResultMs);
+    });
+    return () => {
+      a();
+      b();
+    };
+  }, [voice, log, keepResultMs]);
+
+  const decide = useCallback(
+    async (token: string, approved: boolean) => {
+      const tool = cards.find((c) => c.pending.token === token)?.pending.request.tool ?? null;
+      log.info(approved ? "approval.approve" : "approval.reject", { tool });
+      await voice.decideApproval(token, approved);
+    },
+    [voice, log, cards],
+  );
+  return { cards, decide };
 }

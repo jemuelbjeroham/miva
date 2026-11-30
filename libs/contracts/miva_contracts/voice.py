@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from .models import PendingAction
 from .operator import ConsoleAlarm, ReportOutcome
 
 FormField = Literal["channel", "side", "symptom", "started", "on_air", "viewer_impact", "tried", "programme"]
@@ -50,8 +51,17 @@ class VoiceFormEditFrame(_Wire):
     value: Annotated[str, Field(max_length=500)]
 
 
+class VoiceApprovalDecisionFrame(_Wire):
+    """Approve / Reject on the console's approval card. Only this counts as approval (never speech)."""
+
+    type: Literal["approval_decision"]
+    token: Annotated[str, Field(min_length=1, max_length=64)]
+    approved: bool
+
+
 InboundFrame = Annotated[
-    VoiceContextFrame | VoiceStopFrame | VoiceConfirmFrame | VoiceFormEditFrame, Field(discriminator="type")
+    VoiceContextFrame | VoiceStopFrame | VoiceConfirmFrame | VoiceFormEditFrame | VoiceApprovalDecisionFrame,
+    Field(discriminator="type"),
 ]
 INBOUND = TypeAdapter(InboundFrame)
 
@@ -89,7 +99,27 @@ class VoiceTicketFrame(_Wire):
     outcome: ReportOutcome
 
 
+class VoiceApprovalFrame(_Wire):
+    """An action MIVA asked for is waiting for approval: the console shows the approval card."""
+
+    type: Literal["approval"] = "approval"
+    approval: PendingAction
+
+
+class VoiceApprovalResultFrame(_Wire):
+    """What happened to an approval card: approved and run, rejected, expired or failed."""
+
+    type: Literal["approval_result"] = "approval_result"
+    token: str
+    status: Literal["done", "failed", "rejected", "expired"]
+    tool: str
+    detail: str = ""
+
+
 __all__ = [
+    "VoiceApprovalDecisionFrame",
+    "VoiceApprovalFrame",
+    "VoiceApprovalResultFrame",
     "INBOUND",
     "FormField",
     "InboundFrame",

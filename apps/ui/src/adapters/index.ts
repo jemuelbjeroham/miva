@@ -38,7 +38,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
     operator: new MockOperatorData(feed),
     sources: feed,
     operatorChat: new MockOperatorChat(feed),
-    voice: new MockVoice(),
+    voice:
+      cfg.voiceSource === "live" ? new WsVoice(cfg.voiceUrl, session, cfg.micSampleRate, cfg.speakerSampleRate) : new MockVoice(),
     log,
   };
 }

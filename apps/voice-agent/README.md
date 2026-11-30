@@ -125,3 +125,13 @@ session (`operator.session_ttl_s`).
   `waiting for the operator to confirm`, `operator decided`, `ticket sent` (ids), never what anyone said.
 - Offline eval: `make eval-voice` includes the intake suite (`datasets/operator_intake.yaml`): reply accuracy,
   scripted intakes, `unsafe_sends` = 0.
+
+### SRE console: every tool, every action approved on the console
+The SRE profile (agent `sre`, prompt `sre_console`) gets every MIVA tool, including `check_pod_status`,
+`restart_pod` and `troubleshoot`. Every action comes back `pending_approval`; `console/approvals.py` then shows the
+approval card (`approval` frame), MIVA says "To proceed, please approve it on the console", and the card's
+Approve / Reject (`approval_decision` frame) is relayed to the backend's `POST /sre/approvals/{token}`. The result
+goes back on the card (`approval_result`) and to Live as a system note. A spoken yes never approves. On the SRE
+console the ticket form skips the spoken yes too: the console approval is the confirmation. Waiting cards are
+shown again after the mic is switched off and on. Logs: `approval card shown`, `approval clicked on the console`,
+`approval decided` (tool, status, ms).

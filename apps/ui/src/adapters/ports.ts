@@ -9,6 +9,7 @@ import type {
   ConsoleFrame,
   FormField,
   OperatorSnapshot,
+  PendingAction,
   ReportOutcome,
   SourceDetail,
   SourceState,
@@ -17,6 +18,7 @@ import type {
   IncidentSummary,
   TicketFormView,
   TimeRange,
+  VoiceApprovalResult,
   VoiceContextFrame,
   WidgetSpec,
 } from "../contracts";
@@ -65,6 +67,12 @@ export interface VoiceLink {
   confirmTicket(accept: boolean): Promise<void>;
   /** The operator corrects a field by typing. */
   editForm(field: FormField, value: string): Promise<void>;
+  /** An action MIVA asked for waits for a person's approval (human in the loop): show the approval card. */
+  onApproval(cb: (pending: PendingAction) => void): Unsubscribe;
+  /** What happened after Approve / Reject (or expiry). */
+  onApprovalResult(cb: (result: VoiceApprovalResult) => void): Unsubscribe;
+  /** Approve / Reject clicked on the card. The only way to approve: speech never does. */
+  decideApproval(token: string, approved: boolean): Promise<void>;
 }
 
 // ------------------------------------------------------------------ SRE console

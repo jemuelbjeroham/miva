@@ -16,6 +16,7 @@ from typing import Literal
 from miva_contracts.voice import VoiceContextFrame
 from miva_observability import get_logger
 
+from .approvals import ApprovalBackend, ConsoleApprovals
 from .confirm import ConfirmGate
 from .intake import TicketIntake
 from .tools import ConsoleToolbox, RawToolbox
@@ -29,11 +30,12 @@ class ConsoleProfile:
     console: Console
     agent: str  # MCP endpoint /agents/<agent>/mcp
     prompt: str  # miva_voice/prompts/<prompt>.md
+    voice_confirm: bool = True  # ticket / page need the person's spoken yes (SRE: the console approval instead)
 
 
 PROFILES: dict[Console, ConsoleProfile] = {
     "operator": ConsoleProfile("operator", "operator", "operator_console"),
-    "sre": ConsoleProfile("sre", "sre", "sre_console"),
+    "sre": ConsoleProfile("sre", "sre", "sre_console", voice_confirm=False),  # HITL on the console
 }
 
 
@@ -45,6 +47,7 @@ class ConsoleState:
     intake: TicketIntake
     gate: ConfirmGate
     toolbox: ConsoleToolbox
+    approvals: ConsoleApprovals
     frame: VoiceContextFrame | None = None
     last_seen: float = field(default_factory=time.monotonic)
 
@@ -63,11 +66,13 @@ class ConsoleSessions:
     def __init__(
         self,
         toolbox_for: Callable[[str, str], RawToolbox],
+        approval_backend: ApprovalBackend,
         *,
         ttl_s: float = 1800.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.toolbox_for, self.ttl_s, self.clock = toolbox_for, ttl_s, clock
+        self.approval_backend = approval_backend
         self._states: dict[str, ConsoleState] = {}
 
     async def get(self, session_id: str, console: Console, seat: str) -> ConsoleState:
@@ -81,8 +86,19 @@ class ConsoleSessions:
             profile = PROFILES[console]
             intake, gate = TicketIntake(), ConfirmGate()
             scope = f"console:{session_id[:24]}"  # what MCP files the calls under (audit + limits)
-            toolbox = ConsoleToolbox(self.toolbox_for(profile.agent, scope), intake, gate, None, seat=seat)
-            st = ConsoleState(session_id, profile, seat, intake, gate, toolbox)
+            box: list[ConsoleToolbox] = []
+            approvals = ConsoleApprovals(self.approval_backend, lambda: box[0]._hooks)
+            toolbox = ConsoleToolbox(
+                self.toolbox_for(profile.agent, scope),
+                intake,
+                gate,
+                None,
+                seat=seat,
+                approvals=approvals,
+                voice_confirm=profile.voice_confirm,
+            )
+            box.append(toolbox)
+            st = ConsoleState(session_id, profile, seat, intake, gate, toolbox, approvals)
             self._states[session_id] = st
             log.info("console state created", extra={"console": console, "sessions": len(self._states)})
         st.last_seen = self.clock()

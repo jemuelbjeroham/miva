@@ -23,12 +23,27 @@ agents:
     description: "MIVA on the operator console's push-to-talk"
     tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge]
   sre:
-    description: "MIVA on the SRE console's push-to-talk"
+    description: "MIVA on the SRE console's push-to-talk: maximum access"
+    # Human in the loop: every action (any tool above read_only) waits for a person to approve it on the SRE
+    # console, even if the tool's own tier would let it run. Approver roles for tiers that name none:
+    approval: { actions: true, approver_roles: [playout_sre, shift_lead] }
     tools:
       - check_logs_of_channel
-      - create_ticket
-      - call_oncall_sre
-      - create_bridge
+      - check_pod_status
+      - troubleshoot
       - ticket_search
       - web_search
       - web_search_with_content
+      - meet_chat_read
+      - create_ticket
+      - ticket_create
+      - ticket_update
+      - call_oncall_sre
+      - page_team
+      - create_bridge
+      - meeting_create
+      - meet_chat_send
+      - meet_chat_share_screen
+      - meet_add_participant
+      - meet_end
+      - restart_pod

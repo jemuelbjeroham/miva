@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SreSnapshot, TimeRange, WidgetSpec } from "../contracts";
 import { useAdapters, useLog } from "../state/adapters";
 import { AlertLayer, SoundToggle, useAlerts } from "./alerts";
-import { useApprovalDecider, useChat, useLayout, useNow, useSnapshot, useVoice } from "../state/hooks";
+import { useApprovalDecider, useChat, useLayout, useNow, useSnapshot, useVoice, useVoiceApprovals } from "../state/hooks";
 import { countWord, hhmm, plural } from "../lib/format";
 import { Logo, Plus, Power, Widgets } from "../ui/icons";
 import { CustomizePanel } from "./CustomizePanel";
 import { DEFAULT_LAYOUT, add, addCustom, move, remove, resize } from "./layout";
 import { MivaDock } from "./MivaDock";
 import { SummaryReview } from "./SummaryReview";
+import { VoiceApprovals } from "./VoiceApprovals";
 import { WidgetFrame, type EditHandlers } from "./WidgetFrame";
 import { CustomWidget } from "./widgets/CustomWidget";
 import { KNOWN_TYPES, WIDGETS } from "./widgets/registry";
@@ -52,6 +53,7 @@ export function SrePage() {
   const chat = useChat(adapters.chat, SRE_CONTEXT);
   const voice = useVoice((t) => chat.addTurn(t));
   useEffect(() => adapters.voice.setContext(SRE_CONTEXT), [adapters.voice]);
+  const voiceApprovals = useVoiceApprovals();
 
   const decide = useApprovalDecider(adapters.sre);
   const alerts = useAlerts();
@@ -172,6 +174,8 @@ export function SrePage() {
               Could not load the overview: {error}
             </p>
           )}
+
+          <VoiceApprovals cards={voiceApprovals.cards} now={now} onDecide={voiceApprovals.decide} />
 
           <SummaryReview />
 

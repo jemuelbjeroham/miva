@@ -32,11 +32,15 @@ FAULT_DOMAIN = {
 
 CHANNELS = ["CH-01", "CH-02", "CH-04", "CH-07"]
 
+# Simulated pods: one per (system, channel, side). A restart clears the faults of that system's domain.
+POD_SYSTEMS = {"playout": "playout", "source": "source", "probe": "monitoring", "encoder": "source"}
+
 
 @dataclass
 class Estate:
     channels: list[str] = field(default_factory=lambda: list(CHANNELS))
     faults: dict[str, set[FaultType]] = field(default_factory=dict)
+    restarts: dict[str, int] = field(default_factory=dict)
 
     def inject(self, fault: FaultType, channel: str) -> dict:
         if channel not in self.channels:
@@ -100,6 +104,46 @@ class Estate:
                     )
                 )
         return out
+
+    def pods(self, channel: str | None = None, system: str | None = None) -> list[dict]:
+        """Simulated pods with a status derived from the active faults (and a restart counter)."""
+        out = []
+        for ch in self.channels:
+            if channel and ch != channel:
+                continue
+            domains = {FAULT_DOMAIN[f] for f in self.faults.get(ch, set())}
+            for sys_name, domain in POD_SYSTEMS.items():
+                if system and sys_name != system:
+                    continue
+                for side in (Side.A, Side.B):
+                    name = f"{sys_name}-{ch.lower()}-{side.value.lower()}"
+                    out.append(
+                        {
+                            "pod": name,
+                            "channel": ch,
+                            "system": sys_name,
+                            "side": side.value,
+                            "on_air": side == Side.A,
+                            "status": "degraded" if domain in domains else "running",
+                            "restarts": self.restarts.get(name, 0),
+                        }
+                    )
+        return out
+
+    def restart(self, channel: str, system: str) -> dict:
+        """Restart a system's pods on a channel: clears that domain's faults on the channel."""
+        if channel not in self.channels:
+            raise KeyError(channel)
+        if system not in POD_SYSTEMS:
+            raise ValueError(system)
+        domain = POD_SYSTEMS[system]
+        active = self.faults.get(channel, set())
+        cleared = sorted(f.value for f in active if FAULT_DOMAIN[f] == domain)
+        self.faults[channel] = {f for f in active if FAULT_DOMAIN[f] != domain}
+        for side in ("a", "b"):
+            name = f"{system}-{channel.lower()}-{side}"
+            self.restarts[name] = self.restarts.get(name, 0) + 1
+        return {"channel": channel, "system": system, "restarted": True, "cleared_faults": cleared}
 
     def health(self) -> list[HealthSample]:
         out = []

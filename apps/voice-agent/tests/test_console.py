@@ -255,12 +255,12 @@ SPEECH = (np.sin(np.linspace(0, 300, 320)) * 12000).astype(np.int16).tobytes()
 SILENCE = np.zeros(320, dtype=np.int16).tobytes()
 
 
-async def _session(remote=None, responder=None):
-    states = ConsoleSessions(lambda agent, scope: remote or mcp())
-    st = await states.get("sess-1", "operator", SEAT)
+async def _session(remote=None, responder=None, console="operator"):
+    backend = FakeConsoleBackend(OperatorVoiceContext())
+    states = ConsoleSessions(lambda agent, scope: remote or mcp(), backend)
+    st = await states.get("sess-1", console, SEAT)
     tr = FakeConsoleTransport()
     responder = responder or FakeResponder()
-    backend = FakeConsoleBackend(OperatorVoiceContext())
     s = ConsoleVoiceSession(st, tr, responder, backend, vad=EnergyVad(-45), idle_close_s=30)
     return s, st, tr, responder, backend
 
@@ -326,7 +326,7 @@ async def test_tapping_send_confirms_and_cancel_drops_the_form():
 
 
 async def test_the_form_survives_a_reconnect():
-    states = ConsoleSessions(lambda agent, scope: mcp())
+    states = ConsoleSessions(lambda agent, scope: mcp(), FakeConsoleBackend())
     a = await states.get("s1", "operator", SEAT)
     a.intake.update(symptom="black picture")
     b = await states.get("s1", "operator", SEAT)
@@ -360,3 +360,106 @@ def test_ws_voice_route_hands_the_socket_to_the_app(monkeypatch):
         ws.send_text(json.dumps(CTX | {"console": "sre"}))
         assert ws.receive_json() == {"type": "state", "state": "listening"}
     assert seen["console"] == "sre" and seen["seat"] == SEAT and json.loads(seen["first"])["type"] == "context"
+
+
+# ------------------------------------------------------------------ SRE console: HITL on the console
+PENDING = {
+    "token": "tok-1",
+    "request": {
+        "incident_id": "console:s",
+        "tool": "restart_pod",
+        "args": {"channel": "CH-04", "system": "source"},
+        "requested_by": "sre",
+    },
+    "readback": "Run restart_pod (channel=CH-04, system=source)?",
+    "approver_roles": ["playout_sre", "shift_lead"],
+    "expires_at": "2099-01-01T00:00:00Z",
+    "risk_tier": "medium",
+}
+
+
+def sre_mcp():
+    pend = {"ok": False, "status": "pending_approval", "tool": "restart_pod", "pending": PENDING}
+    ticket_pend = dict(
+        pend,
+        tool="create_ticket",
+        pending=dict(PENDING, token="tok-2", request=dict(PENDING["request"], tool="create_ticket")),
+    )
+    names = (
+        "create_ticket",
+        "call_oncall_sre",
+        "check_logs_of_channel",
+        "create_bridge",
+        "restart_pod",
+        "check_pod_status",
+        "troubleshoot",
+    )
+    return FakeToolbox(
+        {
+            "restart_pod": pend,
+            "create_ticket": ticket_pend,
+            "check_pod_status": {"ok": True, "status": "done", "output": {"pods": []}},
+        },
+        specs=[ToolSpec(n, n, {"type": "object"}) for n in names],
+    )
+
+
+async def test_sre_action_shows_the_approval_card_and_only_a_click_runs_it():
+    s, st, tr, responder, backend = await _session(remote=sre_mcp(), console="sre")
+    task = asyncio.create_task(s.run())
+    await tr.inbox.put(json.dumps(CTX | {"console": "sre"}))
+    await tr.inbox.put(SPEECH)
+    await _settle()
+    live = responder.sessions[0]
+    assert live.prompt == "sre_console" and {"restart_pod", "troubleshoot"} <= {t.name for t in live.tools}
+    await live.push(
+        ResponderEvent("tool_call", calls=(ToolCall("r1", "restart_pod", {"channel": "CH-04", "system": "source"}),))
+    )
+    await _settle()
+    card = tr.frames("approval")[0]["approval"]
+    assert card["token"] == "tok-1" and card["risk_tier"] == "medium"
+    told = live.tool_results[0][1]
+    assert told["status"] == "pending_approval" and "approve it on the console" in told["say"]
+    await live.push(ResponderEvent("input_transcript", text="yes, approve it"), ResponderEvent("turn_complete"))
+    await _settle()
+    assert not getattr(backend, "decisions", []), "speech never approves"
+    await tr.inbox.put(json.dumps({"type": "approval_decision", "token": "tok-1", "approved": True}))
+    await _settle(60)
+    assert backend.decisions == [("tok-1", True)]
+    res = tr.frames("approval_result")[0]
+    assert res["status"] == "done" and res["tool"] == "restart_pod"
+    assert any("approved on the console and done" in t and respond for t, respond in live.texts)
+    await tr.inbox.put(None)
+    await task
+
+
+async def test_sre_ticket_goes_straight_to_a_console_approval_and_reject_cancels_it():
+    s, st, tr, responder, backend = await _session(remote=sre_mcp(), console="sre")
+    task = asyncio.create_task(s.run())
+    await tr.inbox.put(json.dumps(CTX | {"console": "sre"}))
+    await _settle()
+    out = await st.toolbox.call(ToolCall("1", "ticket_form_update", ANSWERS))
+    assert out["complete"]
+    out = await st.toolbox.call(ToolCall("2", "create_ticket", {}))
+    assert out["status"] == "pending_approval", "SRE: no spoken yes; the console approval is the confirmation"
+    assert tr.frames("approval")[-1]["approval"]["token"] == "tok-2"
+    await tr.inbox.put(json.dumps({"type": "approval_decision", "token": "tok-2", "approved": False}))
+    await _settle(60)
+    assert backend.decisions == [("tok-2", False)] and st.intake.status == "cancelled"
+    assert tr.frames("approval_result")[-1]["status"] == "rejected"
+    await tr.inbox.put(None)
+    await task
+
+
+async def test_sre_reads_run_without_a_card_and_cards_survive_a_reconnect():
+    s, st, tr, responder, backend = await _session(remote=sre_mcp(), console="sre")
+    out = await st.toolbox.call(ToolCall("1", "check_pod_status", {"channel": "CH-04"}))
+    assert out["ok"] and not tr.frames("approval")
+    await st.toolbox.call(ToolCall("2", "restart_pod", {"channel": "CH-04", "system": "source"}))
+    tr2 = FakeConsoleTransport()
+    s2 = ConsoleVoiceSession(st, tr2, responder, backend, vad=EnergyVad(-45))
+    task = asyncio.create_task(s2.run())
+    await _settle()
+    assert tr2.frames("approval")[0]["approval"]["token"] == "tok-1", "the card is shown again after reconnecting"
+    await tr2.inbox.put(None)
+    await task

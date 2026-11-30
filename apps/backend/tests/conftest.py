@@ -15,6 +15,7 @@ def cfg() -> Settings:
     s.detector.health_poll_enabled = False
     s.agents.incident_memory = "memory"  # never write the repo's .miva/knowledge from tests
     s.meet_bot_token = None
+    s.ticketing.matcher = "lexical"  # never load the cross-encoder's weights in unit tests
     return s
 
 

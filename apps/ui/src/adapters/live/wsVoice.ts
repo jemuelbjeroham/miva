@@ -9,7 +9,16 @@
  * The seat identity comes from the transport on the upgrade request, never from a frame.
  * Send / Cancel on the form card works with the mic off too: a short control-only socket carries the tap.
  */
-import type { ChatTurn, FormField, ReportOutcome, TicketFormView, VoiceInFrame, VoiceOutFrame } from "../../contracts";
+import type {
+  ChatTurn,
+  FormField,
+  PendingAction,
+  ReportOutcome,
+  TicketFormView,
+  VoiceApprovalResult,
+  VoiceInFrame,
+  VoiceOutFrame,
+} from "../../contracts";
 import { toWs } from "../../config";
 import type { Unsubscribe, VoiceContext, VoiceLink, VoiceState } from "../ports";
 
@@ -37,6 +46,8 @@ export class WsVoice implements VoiceLink {
   private transcriptCbs = new Set<(t: ChatTurn, final: boolean) => void>();
   private formCbs = new Set<(f: TicketFormView) => void>();
   private ticketCbs = new Set<(o: ReportOutcome) => void>();
+  private approvalCbs = new Set<(p: PendingAction) => void>();
+  private approvalResultCbs = new Set<(r: VoiceApprovalResult) => void>();
   private ws: WebSocket | null = null;
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -103,6 +114,20 @@ export class WsVoice implements VoiceLink {
     return this.control({ type: "form_edit", field, value });
   }
 
+  onApproval(cb: (p: PendingAction) => void): Unsubscribe {
+    this.approvalCbs.add(cb);
+    return () => this.approvalCbs.delete(cb);
+  }
+
+  onApprovalResult(cb: (r: VoiceApprovalResult) => void): Unsubscribe {
+    this.approvalResultCbs.add(cb);
+    return () => this.approvalResultCbs.delete(cb);
+  }
+
+  decideApproval(token: string, approved: boolean): Promise<void> {
+    return this.control({ type: "approval_decision", token, approved });
+  }
+
   private contextFrame(): VoiceOutFrame {
     return { type: "context", console: "operator", ...this.context };
   }
@@ -136,7 +161,8 @@ export class WsVoice implements VoiceLink {
       ws.onmessage = (m) => {
         const kind = this.onMessage(m.data);
         const cancelled = kind === "form" && frame.type === "confirm" && !frame.accept;
-        if (kind === "ticket" || cancelled || (kind === "form" && frame.type === "form_edit")) done();
+        const decided = kind === "approval_result" && frame.type === "approval_decision";
+        if (kind === "ticket" || cancelled || decided || (kind === "form" && frame.type === "form_edit")) done();
       };
       ws.onclose = () => done();
       ws.send(JSON.stringify(frame));
@@ -166,6 +192,8 @@ export class WsVoice implements VoiceLink {
         this.transcriptCbs.forEach((cb) => cb({ role: msg.role === "miva" ? "miva" : "user", text: msg.text }, !!msg.final));
       if (msg.type === "form" && msg.form) this.formCbs.forEach((cb) => cb(msg.form));
       if (msg.type === "ticket" && msg.outcome) this.ticketCbs.forEach((cb) => cb(msg.outcome));
+      if (msg.type === "approval" && msg.approval) this.approvalCbs.forEach((cb) => cb(msg.approval));
+      if (msg.type === "approval_result") this.approvalResultCbs.forEach((cb) => cb(msg));
       return msg.type;
     } catch {
       return null; /* ignore malformed frames */

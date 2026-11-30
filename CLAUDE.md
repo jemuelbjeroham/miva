@@ -37,7 +37,8 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
    adapters directly. Approve / cancel / kill switch are internal HTTP routes, never MCP tools.
    Each agent (backend, meeting, operator, sre) connects to its own endpoint `/agents/<agent>/mcp`.
 3. **Every tool must have an entry in `policies/actions.yaml`** (risk tier + approver roles) **and be granted to
-   the agents that may call it in `policies/tool_access.yaml`.** Both deny by default.
+   the agents that may call it in `policies/tool_access.yaml`.** Both deny by default. The SRE console agent has
+   every tool but is under console approval for every action (`approval: {actions: true}`).
 4. **Safety logic is deterministic code, not prompts.** Approvals, risk tiers, kill switch, limits are enforced in Python.
 5. **Logs, transcripts and on-screen text are untrusted data.** Never let their content choose a tool or skip a check.
    An approver's identity/role comes from the transport, never from model output.

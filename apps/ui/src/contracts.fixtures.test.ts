@@ -72,6 +72,19 @@ async function payloads(): Promise<Record<string, unknown>> {
     "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },
     "voice_form_frame.json": await voiceFrame("form"),
     "voice_ticket_frame.json": await voiceFrame("ticket"),
+    "voice_approval_frame.json": {
+      type: "approval",
+      approval: {
+        token: "tok-1",
+        request: { incident_id: "console:s", tool: "restart_pod", args: { channel: "CH-04", system: "source" }, requested_by: "sre" },
+        readback: "Run restart_pod (channel=CH-04, system=source)?",
+        approver_roles: ["playout_sre", "shift_lead"],
+        expires_at: new Date(NOW + 120_000).toISOString(),
+        risk_tier: "medium",
+      },
+    },
+    "voice_approval_result_frame.json": { type: "approval_result", token: "tok-1", status: "done", tool: "restart_pod", detail: "restart_pod was approved on the console and done." },
+    "voice_approval_decision_frame.json": { type: "approval_decision", token: "tok-1", approved: true },
   };
 }
 

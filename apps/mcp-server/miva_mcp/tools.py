@@ -262,4 +262,35 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
     async def create_bridge(incident_id: IncidentId, channel: ChannelArg, requested_by: SeatArg) -> dict:
         return await call(t.CREATE_BRIDGE, incident_id, {"channel": channel, "requested_by": requested_by})
 
+    # ------------------------------------------------------------------------------- estate + agents (SRE)
+    @tool(description="Status of the estate's pods (simulated): per channel, system and side. Read-only.")
+    async def check_pod_status(
+        incident_id: IncidentId,
+        channel: Annotated[str | None, Field(pattern=CHANNEL_PATTERN)] = None,
+        system: Annotated[str | None, Field(pattern="^(playout|source|probe|encoder)$")] = None,
+    ) -> dict:
+        return await call(t.CHECK_POD_STATUS, incident_id, {"channel": channel, "system": system})
+
+    @tool(
+        description="Restart a system's pods on a channel (simulated estate). Needs a person's approval on the "
+        "console before it runs."
+    )
+    async def restart_pod(
+        incident_id: IncidentId,
+        channel: ChannelArg,
+        system: Annotated[str, Field(pattern="^(playout|source|probe|encoder)$")],
+    ) -> dict:
+        return await call(t.RESTART_POD, incident_id, {"channel": channel, "system": system})
+
+    @tool(
+        description="Ask MIVA's troubleshooting agent for a plan for an issue (it uses logs, runbooks and what "
+        "worked in past incidents). Advice only: nothing in the plan runs."
+    )
+    async def troubleshoot(
+        incident_id: IncidentId,
+        text: Annotated[str, Field(min_length=3, max_length=1000)],
+        channel: Annotated[str | None, Field(pattern=CHANNEL_PATTERN)] = None,
+    ) -> dict:
+        return await call(t.TROUBLESHOOT, incident_id, {"text": text, "channel": channel})
+
     log.info("tools declared", extra={"agent": agent, "tools": sorted(allowed)})

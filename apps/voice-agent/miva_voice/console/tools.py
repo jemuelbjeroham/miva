@@ -9,6 +9,9 @@ Model-facing tools:
 - call_oncall_sre     (MCP) confirmed by the operator first, like the ticket. The backend picks who is paged.
 - check_logs_of_channel, create_bridge  (MCP) channel must be on this console.
 - anything else the agent's MCP endpoint lists (e.g. ticket_search on the SRE console) passes through as is.
+Any MCP result that comes back `pending_approval` goes to `ConsoleApprovals`: the console shows the approval card
+and MIVA asks the person to approve it there (SRE console: every action). With `voice_confirm=False` (SRE) the
+ticket and the page skip the spoken yes: the console approval is the person's confirmation.
 Every MCP call goes through the MCP server's dispatcher (agent operator / sre). The seat (`reported_by`,
 `requested_by`) is filled in here from the transport, never by the model.
 """
@@ -17,12 +20,15 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from miva_contracts import ActionResult, PendingAction
 from miva_contracts.operator import ReportOutcome
 from miva_contracts.tickets import CHANNEL_PATTERN
+from miva_contracts.voice import VoiceApprovalResultFrame
 from miva_observability import get_logger
 from pydantic import ValidationError
 
-from ..conversation.tools import ToolCall, ToolSpec
+from ..conversation.tools import ToolCall, ToolSpec, for_model
+from .approvals import ConsoleApprovals
 from .confirm import ConfirmGate
 from .intake import TicketIntake
 
@@ -105,6 +111,8 @@ class ConsoleHooks(Protocol):
     async def form_changed(self) -> None: ...
     async def announce(self, text: str) -> None: ...  # MIVA must say this now (code-built, ids and facts only)
     async def ticket_sent(self, outcome: ReportOutcome) -> None: ...
+    async def approval_pending(self, pending: PendingAction) -> None: ...  # show the approval card
+    async def approval_result(self, result: VoiceApprovalResultFrame) -> None: ...
 
 
 def outcome_text(o: ReportOutcome) -> str:
@@ -124,10 +132,19 @@ def outcome_text(o: ReportOutcome) -> str:
 
 class ConsoleToolbox:
     def __init__(
-        self, mcp: RawToolbox, intake: TicketIntake, gate: ConfirmGate, hooks: ConsoleHooks | None, *, seat: str
+        self,
+        mcp: RawToolbox,
+        intake: TicketIntake,
+        gate: ConfirmGate,
+        hooks: ConsoleHooks | None,
+        *,
+        seat: str,
+        approvals: ConsoleApprovals | None = None,
+        voice_confirm: bool = True,
     ) -> None:
         self.mcp, self.intake, self.gate, self.seat = mcp, intake, gate, seat
         self.hooks: ConsoleHooks | None = hooks  # the connected console session (None between connections)
+        self.approvals, self.voice_confirm = approvals, voice_confirm
         self._specs: list[ToolSpec] | None = None
 
     @property
@@ -179,16 +196,33 @@ class ConsoleToolbox:
             return {"ok": False, "error": err}
         if call.name == CALL_ONCALL:
             channel, reason = str(a["channel"]).upper(), " ".join(str(a.get("reason", "")).split())[:300]
+            if not self.voice_confirm:
+                return await self._page(channel, reason)
             readback = f"Page the on-call SRE about {channel}: {reason}?"
             self.gate.ask("page", readback, lambda: self._page(channel, reason))
             return {"ok": True, "status": "needs_confirmation", "readback": readback, "next": "Ask the operator."}
         if call.name == CHECK_LOGS:
             args = {"channel": str(a["channel"]).upper(), "minutes": a.get("minutes", 10)}
-            return await self.mcp.call(ToolCall(call.id, CHECK_LOGS, args))
+            return await self._remote(ToolCall(call.id, CHECK_LOGS, args))
         if call.name == CREATE_BRIDGE:
             args = {"channel": str(a["channel"]).upper(), "requested_by": self.seat}
-            return await self.mcp.call(ToolCall(call.id, CREATE_BRIDGE, args))
-        return await self.mcp.call(call)  # pass-through (SRE console extras)
+            return await self._remote(ToolCall(call.id, CREATE_BRIDGE, args))
+        return await self._remote(call)  # pass-through (SRE console: everything else the endpoint lists)
+
+    # ------------------------------------------------------------------ MCP + approvals
+    @staticmethod
+    def _pending(res: dict[str, Any]) -> PendingAction | None:
+        if res.get("status") == "pending_approval" and res.get("pending"):
+            return PendingAction.model_validate(res["pending"])
+        return None
+
+    async def _remote(self, call: ToolCall, on_done=None) -> dict[str, Any]:
+        """Call the MCP tool; a result waiting for approval becomes the console's approval card."""
+        res = await self.mcp.call_raw(call)
+        pending = self._pending(res)
+        if pending is not None and self.approvals is not None:
+            return await self.approvals.track(pending, on_done)
+        return for_model(call.name, res) if ("status" in res or "output" in res) else res
 
     # ------------------------------------------------------------------ ticket
     def arm_ticket(self) -> None:
@@ -204,6 +238,8 @@ class ConsoleToolbox:
             return {"ok": True, "status": st, "note": "already handled; do not send again"}
         if self.intake.missing():
             return {**self.intake.reply(), "ok": False, "error": "the form is not complete"}
+        if not self.voice_confirm:  # SRE console: the console approval is the confirmation
+            return await self._send_ticket()
         self.intake.status = "confirming"
         self.arm_ticket()
         await self._hooks.form_changed()
@@ -214,17 +250,31 @@ class ConsoleToolbox:
             "next": "Read this back and ask the operator to confirm. It is sent when they say yes or tap Send.",
         }
 
-    async def _send_ticket(self) -> None:
+    async def _send_ticket(self) -> dict[str, Any]:
         try:
             report = self.intake.to_report(self.seat)
         except ValueError as e:
             self.intake.status, self.intake.error = "failed", str(e)
             await self._hooks.form_changed()
             await self._hooks.announce(f"The ticket was not sent: {e}.")
-            return
+            return {"ok": False, "error": str(e)}
         self.intake.status, self.intake.error = "sending", None
         await self._hooks.form_changed()
         res = await self.mcp.call_raw(ToolCall("console", CREATE_TICKET, report.model_dump(mode="json")))
+        pending = self._pending(res)
+        if pending is not None and self.approvals is not None:
+            return await self.approvals.track(pending, self._ticket_approved)
+        await self._ticket_result(res)
+        return {"ok": bool(res.get("ok")), "status": self.intake.status}
+
+    async def _ticket_approved(self, res: ActionResult) -> None:
+        if res.status == "rejected":
+            self.intake.status, self.intake.error = "cancelled", None
+            await self._hooks.form_changed()
+            return
+        await self._ticket_result(res.model_dump(mode="json"), announce=False)
+
+    async def _ticket_result(self, res: dict[str, Any], *, announce: bool = True) -> None:
         try:
             outcome = ReportOutcome.model_validate(res.get("output")) if res.get("ok") else None
         except ValidationError:
@@ -234,7 +284,8 @@ class ConsoleToolbox:
             self.intake.status, self.intake.error = "failed", err
             log.warning("ticket not sent", extra={"status": res.get("status"), "error": err})
             await self._hooks.form_changed()
-            await self._hooks.announce(f"The ticket could not be sent ({err}). Nothing was raised. Offer to try again.")
+            if announce:
+                await self._hooks.announce(f"The ticket could not be sent ({err}). Nothing was raised. Offer to retry.")
             return
         self.intake.status = "sent"
         log.info(
@@ -243,12 +294,19 @@ class ConsoleToolbox:
         )
         await self._hooks.form_changed()
         await self._hooks.ticket_sent(outcome)
-        await self._hooks.announce(outcome_text(outcome) + " Tell the operator, in one or two sentences.")
+        await self._hooks.announce(outcome_text(outcome) + " Tell the person, in one or two sentences.")
 
     # ------------------------------------------------------------------ page
-    async def _page(self, channel: str, reason: str) -> None:
+    async def _page(self, channel: str, reason: str) -> dict[str, Any]:
         args = {"channel": channel, "reason": reason, "requested_by": self.seat}
         res = await self.mcp.call_raw(ToolCall("console", CALL_ONCALL, args))
+        pending = self._pending(res)
+        if pending is not None and self.approvals is not None:
+            return await self.approvals.track(pending)  # the approval card reports the outcome
+        await self._page_result(res, channel)
+        return {"ok": bool(res.get("ok")), "status": res.get("status", "done")}
+
+    async def _page_result(self, res: dict[str, Any], channel: str) -> None:
         out = res.get("output") or {}
         if not res.get("ok"):
             text = f"The page did not go out ({str(res.get('error'))[:200]})."
@@ -277,6 +335,12 @@ class _NoHooks:
         log.info("announcement dropped: no console connected")
 
     async def ticket_sent(self, outcome: ReportOutcome) -> None:
+        pass
+
+    async def approval_pending(self, pending: PendingAction) -> None:
+        pass
+
+    async def approval_result(self, result: VoiceApprovalResultFrame) -> None:
         pass
 
 

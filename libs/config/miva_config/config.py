@@ -192,6 +192,8 @@ class OperatorSettings(BaseModel):
     context_timeout_s: float = 1.5  # voice agent -> backend /operator/voice-context
     desk_timeout_s: float = 30.0  # MCP operator tools -> backend /operator/*
     session_ttl_s: float = 1800.0  # a console's ticket form survives mic off / on for this long
+    # The SRE console seat's role for approvals until console seats sign in (must be in policies/roles.yaml).
+    sre_console_role: str = "playout_sre"
 
 
 class LlmSettings(BaseModel):
@@ -251,7 +253,7 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- Safety (enforced in the MCP server)
     agent_actions_enabled: bool = True  # kill switch default
-    approval_token_ttl_seconds: int = 30
+    approval_token_ttl_seconds: int = 120  # a person approves on a console: give them time
     max_actions_per_incident: int = 10
     policy_dir: Path = REPO_ROOT / "policies"
 

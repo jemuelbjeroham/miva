@@ -90,6 +90,12 @@ Voice agent `WS /voice/{session}` (frames: `VoiceOutFrame` / `VoiceInFrame` in `
   - `{"type":"state",…}`, `{"type":"transcript","role":…,"text":…,"final":…}`
   - `{"type":"form","form":TicketFormView}`: the ticket form as MIVA fills it in
   - `{"type":"ticket","outcome":ReportOutcome}`: what the backend did (ticket raised or reused, severity, incident)
+  - `{"type":"approval","approval":PendingAction}`: an action MIVA asked for waits for approval (SRE console)
+  - `{"type":"approval_result","token","status","tool","detail"}`: approved and done / failed / rejected / expired
+- **Browser → agent (approvals):** `{"type":"approval_decision","token":…,"approved":true|false}` from the card
+
+On the SRE console, `sre/VoiceApprovals.tsx` shows an approval card as soon as MIVA asks (human in the loop):
+Approve / Reject are the only way to approve; saying "approve" does not.
 
 On the operator console the **Fault ticket** card (`operator/TicketCard.tsx`) appears in the rail when MIVA starts a
 ticket. In sample mode, pressing talk plays a scripted intake (`MockVoice`), so the whole flow can be demoed.

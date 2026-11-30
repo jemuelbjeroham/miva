@@ -77,6 +77,20 @@ operator: "CH-04 looks wrong, raise a ticket"
 routing fallback), once per channel per 10 min, after the operator confirms. `create_bridge` runs the meeting
 manager for the channel's open incident, never a second bridge. `check_logs_of_channel` reads the detector window.
 
+## SRE console voice: maximum access, human in the loop
+The SRE console's talk button connects as agent `sre`: every MIVA tool (look: `check_pod_status`,
+`check_logs_of_channel`, `ticket_search`, web; think: `troubleshoot` → the troubleshooting agent; act:
+`restart_pod`, tickets, paging, bridges, meetings). `policies/tool_access.yaml` puts this agent under approval for
+**every action**: any tool above read_only comes back `pending_approval` from the MCP dispatcher, whatever its tier.
+```
+SRE: "restart the source pods on CH-04"
+  Live ─▶ restart_pod ─▶ MCP (agent sre) ─▶ pending_approval (token, readback, roles, tier)
+  voice agent ─▶ approval card on the SRE console (`approval` frame); MIVA: "To proceed, please approve it on the console."
+  SRE clicks Approve ─▶ voice agent ─▶ backend POST /sre/approvals/{token} (approver = the console seat, role from
+    config until sign-in, HIGH trust) ─▶ MCP /internal/approvals ─▶ the action runs ─▶ card + MIVA report the result
+  Reject ─▶ MCP /internal/approvals/{token}/reject: nothing runs. Speech never approves: only the button does.
+```
+
 ## Orchestration (see `apps/backend/README.md`)
 `orchestrator/controller.py` (deterministic) runs `graph.py` (LangGraph) per incident: classify (Jev) → in
 parallel, as `policies/severity.yaml` says: `alert_notifier`, `meeting_manager`, `troubleshooting_agent` →
@@ -111,6 +125,9 @@ reads that state. Nodes are injected, so each agent also runs standalone.
 - **Tool access per agent** (`policies/tool_access.yaml`, `miva_mcp/guardrails/access.py`): the meeting agent, the
   operator agent, the SRE agent and the backend each have their own MCP endpoint and see only their tools; the
   dispatcher refuses any other (agent, tool) pair. Every listed tool must also have a risk tier in `actions.yaml`.
+- **SRE console actions need the console's Approve button** (`approval: {actions: true}` in tool_access.yaml):
+  the token is single use, expires after `approval_token_ttl_seconds` (120 s), is bound to approver roles, and the
+  approver is the console seat, never a model or a spoken "yes".
 - **Operator confirmation is code**: a ticket or an on-call page from the console goes out only after the
   operator's own transcribed "yes" or a tap on Send, never because the model says they agreed.
 - Approve / cancel / kill switch are **internal HTTP routes, not MCP tools**, so no model can call them.

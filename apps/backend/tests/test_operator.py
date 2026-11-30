@@ -242,3 +242,54 @@ async def test_cross_encoder_weights_load_once_at_startup_not_per_ticket(make, t
             await be.operator_desk.submit(report())
             await be.controller.drain()
     assert loads == ["m"], "never reloaded per ticket"
+
+
+# ------------------------------------------------------------------ HITL: console approvals
+class FakeGateway:
+    def __init__(self, refuse=None):
+        from miva_contracts import ActionResult
+
+        self.approved, self.rejected, self.refuse = [], [], refuse
+        self.result = ActionResult(ok=True, tool="restart_pod", output={"restarted": True})
+
+    async def approve(self, approval):
+        from miva_backend.clients.mcp_internal import ApprovalRefused
+
+        if self.refuse:
+            raise ApprovalRefused(self.refuse)
+        self.approved.append(approval)
+        return self.result
+
+    async def reject(self, token, by):
+        self.rejected.append((token, by))
+        return True
+
+
+def test_console_approval_is_relayed_with_the_seat_as_approver(make):
+    gw = FakeGateway()
+    holder = {}
+
+    def build():
+        holder["be"] = make(approvals=gw)
+        return holder["be"]
+
+    with TestClient(create_app(build, observability=False)) as client:
+        out = client.post("/sre/approvals/tok-1", json={"approved": True}).json()
+        assert out["ok"] and out["tool"] == "restart_pod"
+        a = gw.approved[0]
+        assert a.token == "tok-1" and a.speaker.role == "playout_sre" and a.speaker.trust == "high"
+        assert a.speaker.speaker_id == "console:sre", "the approver is the console seat, never a model"
+        out = client.post("/sre/approvals/tok-2", json={"approved": False}).json()
+        assert out["status"] == "rejected" and gw.rejected == [("tok-2", "console:sre")]
+
+
+def test_a_refused_approval_is_reported_not_run(make):
+    holder = {}
+
+    def build():
+        holder["be"] = make(approvals=FakeGateway(refuse="token expired"))
+        return holder["be"]
+
+    with TestClient(create_app(build, observability=False)) as client:
+        out = client.post("/sre/approvals/tok-1", json={"approved": True}).json()
+    assert not out["ok"] and out["status"] == "refused" and "expired" in out["error"]

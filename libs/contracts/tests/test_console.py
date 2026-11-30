@@ -26,6 +26,9 @@ CASES = {
     "voice_context_frame.json": voice.VoiceContextFrame,
     "voice_form_frame.json": voice.VoiceFormFrame,
     "voice_ticket_frame.json": voice.VoiceTicketFrame,
+    "voice_approval_frame.json": voice.VoiceApprovalFrame,
+    "voice_approval_result_frame.json": voice.VoiceApprovalResultFrame,
+    "voice_approval_decision_frame.json": voice.VoiceApprovalDecisionFrame,
 }
 
 

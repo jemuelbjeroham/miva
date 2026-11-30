@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from miva_contracts import APPROVAL_TRUST, ActionRequest, Approval, PendingAction
+from miva_contracts import APPROVAL_TRUST, ActionRequest, Approval, PendingAction, RiskTier
 
 
 class ApprovalError(Exception):
@@ -18,13 +18,16 @@ class ApprovalStore:
         self.clock = clock
         self._pending: dict[str, PendingAction] = {}
 
-    def create(self, req: ActionRequest, readback: str, roles: list[str]) -> PendingAction:
+    def create(
+        self, req: ActionRequest, readback: str, roles: list[str], tier: RiskTier | None = None
+    ) -> PendingAction:
         p = PendingAction(
             token=secrets.token_urlsafe(8),
             request=req,
             readback=readback,
             approver_roles=roles,
             expires_at=self.clock() + self.ttl,
+            risk_tier=tier,
         )
         self._pending[p.token] = p
         return p
@@ -42,6 +45,10 @@ class ApprovalStore:
         if approval.speaker.role not in p.approver_roles:
             raise ApprovalError(f"speaker role '{approval.speaker.role}' cannot approve {p.request.tool}")
         return p.request
+
+    def discard(self, token: str) -> PendingAction | None:
+        """Rejected: forget the token (single use either way)."""
+        return self._pending.pop(token, None)
 
     def cancel_incident(self, incident_id: str) -> int:
         doomed = [t for t, p in self._pending.items() if p.request.incident_id == incident_id]

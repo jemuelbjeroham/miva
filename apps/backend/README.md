@@ -139,5 +139,6 @@ curl localhost:8000/incidents
 | `POST /operator/oncall` | `OnCallPageRequest` → `OnCallPageResult` (paged / deduped, team, person) |
 | `POST /operator/bridge` | `BridgeRequest` → `BridgeResult` (`creating` / `exists` / `no_incident`) |
 | `GET /channels/{channel}/logs?minutes=&limit=` | `ChannelLogs` from the detector window (messages are untrusted) |
+| `POST /sre/approvals/{token}` | `ApprovalDecision` → `ActionResult`: the SRE console's Approve / Reject (HITL), relayed to MCP `/internal/approvals` with the console seat as approver (`approvals.py`, `clients/mcp_internal.py`) |
 
 The operator routes are for the MCP server and the voice agent: bearer `MEET_BOT_TOKEN` when it is set.

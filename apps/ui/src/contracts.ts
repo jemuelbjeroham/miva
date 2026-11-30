@@ -64,6 +64,7 @@ export interface PendingAction {
   readback: string;
   approver_roles: string[];
   expires_at: string;
+  risk_tier?: RiskTier | null; // from policies/actions.yaml
 }
 
 export interface Speaker {
@@ -453,11 +454,23 @@ export type VoiceOutFrame =
   | VoiceContextFrame
   | { type: "stop" }
   | { type: "confirm"; accept: boolean } // Send / Cancel on the form card
-  | { type: "form_edit"; field: FormField; value: string };
+  | { type: "form_edit"; field: FormField; value: string }
+  | { type: "approval_decision"; token: string; approved: boolean }; // Approve / Reject on the approval card
 
 /** voice agent -> browser frames besides audio. */
 export type VoiceInFrame =
   | { type: "state"; state: "listening" | "thinking" | "speaking" }
   | { type: "transcript"; role: "user" | "miva"; text: string; final: boolean }
   | { type: "form"; form: TicketFormView }
-  | { type: "ticket"; outcome: ReportOutcome };
+  | { type: "ticket"; outcome: ReportOutcome }
+  | { type: "approval"; approval: PendingAction } // an action MIVA asked for waits for approval on the console
+  | VoiceApprovalResult;
+
+/** What happened to an approval card. */
+export interface VoiceApprovalResult {
+  type: "approval_result";
+  token: string;
+  status: "done" | "failed" | "rejected" | "expired";
+  tool: string;
+  detail: string;
+}

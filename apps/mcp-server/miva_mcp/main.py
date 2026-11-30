@@ -21,8 +21,10 @@ from miva_observability import Observability, get_logger
 from .adapters.google_calendar import GoogleCalendarScheduler
 from .adapters.operator_desk import BackendOperatorDesk
 from .adapters.pager import SimulatedPager
+from .adapters.simulator import SimulatorEstate
 from .adapters.tavily import TavilyWebSearch
 from .adapters.ticketing import build_ticketing
+from .adapters.troubleshooter import BackendTroubleshooter
 from .adapters.voice_agent import VoiceAgentMeetingRoom
 from .audit import AuditLog
 from .bindings import MivaAdapters, bind_miva_tools
@@ -46,6 +48,8 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         tickets=build_ticketing(cfg),
         pager=SimulatedPager(),
         desk=BackendOperatorDesk(cfg),
+        pods=SimulatorEstate(cfg),
+        troubleshooter=BackendTroubleshooter(cfg),
     )
 
 

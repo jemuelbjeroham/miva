@@ -321,3 +321,7 @@ h1 { margin: 0; font-family: var(--display); font-size: clamp(26px, 3vw, 34px); 
 input.sum-input { height: 36px; font-weight: 600; }
 .sum-note { margin: 0; padding: 8px 12px; border-radius: 10px; background: rgba(245, 181, 68, 0.1); color: var(--warn); font-size: 13px; }
 @media (max-width: 760px) { .sum-grid { grid-template-columns: 1fr; } }
+
+/* approval cards for actions MIVA asked for over voice (SRE console, human in the loop) */
+.va-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.va-card { gap: 8px; }

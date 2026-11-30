@@ -27,9 +27,11 @@ from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
 from .agents.meeting_manager import MeetingManager
 from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
+from .approvals import ApprovalRelay, console_seat
 from .classifiers.jev_client import JevClient
 from .classifiers.severity import SeverityClassifier
 from .clients.mcp import McpToolClient, ToolCaller
+from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
 from .detector.engine import DetectorEngine
 from .detector.rule_editor import RuleEditor
@@ -75,6 +77,7 @@ class BackendApp:
         knowledge: KnowledgeBase | None = None,
         incidents: IncidentMemory | None = None,
         matcher: IssueMatcher | None = None,
+        approvals: ApprovalGateway | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -83,6 +86,7 @@ class BackendApp:
         self.knowledge_override, self.clock, self.background = knowledge, clock, background
         self.incidents_override = incidents
         self.matcher_override = matcher
+        self.approvals_override = approvals
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -235,6 +239,16 @@ class BackendApp:
             clock=self.clock,
         )
         self.operator_context = OperatorContext(self.store, self.window, max_lines=op.logs_max_lines)
+
+        # human in the loop: console Approve / Reject -> MCP /internal/approvals (approver = the console seat)
+        gateway = self.approvals_override
+        if gateway is None:
+            internal = MCPInternalClient(
+                cfg.mcp_url, cfg.mcp_internal_token.get_secret_value() if cfg.mcp_internal_token else None
+            )
+            self._closers.append(internal.aclose)
+            gateway = internal
+        self.approval_relay = ApprovalRelay(gateway, console_seat("console:sre", op.sre_console_role))
 
         if self.background:
             self._spawn(self._tick_loop(), "detector-tick")

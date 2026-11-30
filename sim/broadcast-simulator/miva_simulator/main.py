@@ -3,6 +3,8 @@
 - Emits a round of logs every SIM_EMIT_INTERVAL_S (default 2 s) to the backend's POST /ingest/batch.
 - GET /health: health samples (the backend polls it).
 - POST /faults/{fault}?channel=CH-04 injects a fault; DELETE /faults[?channel=] clears.
+- GET /pods[?channel=&system=]: simulated pods and their status; POST /pods/restart?channel=&system= restarts
+  that system's pods on the channel (clears its domain's faults).
 Env: BACKEND_URL (default http://localhost:8000), SIM_EMIT=0 to stop emitting.
 """
 
@@ -92,3 +94,20 @@ def clear_faults(channel: str | None = None) -> dict:
 @app.get("/faults")
 def active_faults() -> dict:
     return {ch: sorted(f) for ch, f in estate.faults.items() if f}
+
+
+@app.get("/pods")
+def pods(channel: str | None = None, system: str | None = None) -> list[dict]:
+    return estate.pods(channel, system)
+
+
+@app.post("/pods/restart")
+def restart_pods(channel: str, system: str) -> dict:
+    try:
+        out = estate.restart(channel, system)
+    except KeyError:
+        raise HTTPException(404, f"unknown channel {channel}") from None
+    except ValueError:
+        raise HTTPException(422, f"unknown system {system}") from None
+    log.info("pods restarted", extra={"channel": channel, "system": system, "cleared": len(out["cleared_faults"])})
+    return out

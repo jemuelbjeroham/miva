@@ -7,10 +7,12 @@ import type {
   ConsoleFrame,
   FormField,
   IncidentSummary,
+  PendingAction,
   ReportOutcome,
   Severity,
   TicketFormView,
   TimeRange,
+  VoiceApprovalResult,
   WidgetSpec,
 } from "../../contracts";
 import type { LinkStatus, MivaChat, SreDataSource, Unsubscribe, VoiceContext, VoiceLink, VoiceState } from "../ports";
@@ -253,6 +255,17 @@ export class MockVoice implements VoiceLink {
     this.ticketCbs.forEach((cb) => cb(outcome));
     this.say("miva", "Ticket T-1042 raised as SEV2 on INC-2051, linked to T-1037. Playout SRE is on it.");
   }
+
+  // The scripted voice asks for no approvals.
+  onApproval(_cb: (p: PendingAction) => void): Unsubscribe {
+    return () => undefined;
+  }
+
+  onApprovalResult(_cb: (r: VoiceApprovalResult) => void): Unsubscribe {
+    return () => undefined;
+  }
+
+  async decideApproval(_token: string, _approved: boolean): Promise<void> {}
 
   async editForm(field: FormField, value: string) {
     const f = this.form ?? emptyForm();

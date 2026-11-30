@@ -22,3 +22,16 @@ def test_faults_change_what_the_estate_reports():
     assert [h.status for h in est.health() if h.channel == "CH-04"] == ["down", "ok"]
     est.clear()
     assert all(e.level == "INFO" for e in est.readings())
+
+
+def test_pods_show_faults_and_a_restart_clears_that_domain_only():
+    est = Estate()
+    est.inject(FaultType.SOURCE_FEED_LOSS, "CH-04")
+    est.inject(FaultType.PROBE_OFFLINE, "CH-04")
+    pods = {p["pod"]: p for p in est.pods("CH-04")}
+    assert pods["source-ch-04-a"]["status"] == "degraded" and pods["probe-ch-04-a"]["status"] == "degraded"
+    assert pods["playout-ch-04-a"]["status"] == "running"
+    out = est.restart("CH-04", "source")
+    assert out["cleared_faults"] == ["source_feed_loss"]
+    assert est.faults["CH-04"] == {FaultType.PROBE_OFFLINE}
+    assert est.pods("CH-04", "source")[0]["restarts"] == 1

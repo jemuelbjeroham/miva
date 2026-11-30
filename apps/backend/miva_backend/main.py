@@ -21,6 +21,7 @@ Operator desk (MCP operator tools and the voice agent's console session; bearer 
 - POST /operator/oncall                 -> page the on-call person of the owning team (once per channel / window)
 - POST /operator/bridge                 -> bridge for the channel's open incident (never a second one)
 - GET  /channels/{channel}/logs         -> recent log lines from the detector window (UNTRUSTED messages)
+- POST /sre/approvals/{token}           <- Approve / Reject on the SRE console (HITL) -> MCP /internal/approvals
 
 Identity: there is no sign-in yet, so acknowledgements, reviews, closes and rule requests are recorded as
 "console:unverified". The voice agent's transcript post carries the shared bearer token (MEET_BOT_TOKEN) when set.
@@ -48,8 +49,8 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from miva_contracts import LogEvent
-from miva_contracts.console import CloseIncidentRequest, SummaryDecision, SummaryForReview
+from miva_contracts import ActionResult, LogEvent
+from miva_contracts.console import ApprovalDecision, CloseIncidentRequest, SummaryDecision, SummaryForReview
 from miva_contracts.incident import (
     AlertSection,
     IncidentState,
@@ -249,6 +250,11 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         limit: Annotated[int, Query(ge=1, le=200)] = 40,
     ) -> ChannelLogs:
         return be(request).operator_context.channel_logs(channel, minutes, limit)
+
+    @app.post("/sre/approvals/{token}", dependencies=[Depends(service_token)])
+    async def sre_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:
+        log.info("approval decision received", extra={"approved": body.approved})
+        return await be(request).approval_relay.decide(token, body.approved)
 
     @app.websocket("/events")
     async def events(ws: WebSocket) -> None:

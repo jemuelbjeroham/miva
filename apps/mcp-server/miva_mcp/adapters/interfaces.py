@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from miva_contracts import CreatedMeeting, CreateMeetingRequest, MeetActionResult, WebSearchResponse
+from miva_contracts.incident import TroubleshootAdvice
 from miva_contracts.operator import (
     BridgeRequest,
     BridgeResult,
@@ -70,6 +71,19 @@ class Ticketing(Protocol):
     async def create_ticket(self, draft: TicketDraft) -> Ticket: ...
     async def update_ticket(self, ticket_id: str, comment: str | None, status: TicketStatus | None) -> Ticket: ...
     async def search_tickets(self, query: TicketQuery) -> list[Ticket]: ...
+
+
+class PodControl(Protocol):
+    """Pods of the (simulated) estate: status and restart."""
+
+    async def pod_status(self, channel: str | None, system: str | None) -> dict: ...
+    async def restart_pod(self, channel: str, system: str) -> dict: ...
+
+
+class Troubleshooter(Protocol):
+    """The backend's troubleshooting agent (advice only)."""
+
+    async def troubleshoot(self, text: str, channel: str | None) -> TroubleshootAdvice: ...
 
 
 class OperatorDesk(Protocol):

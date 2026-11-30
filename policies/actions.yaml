@@ -44,3 +44,8 @@ tools:
   create_ticket:           { tier: low }
   call_oncall_sre:         { tier: low }
   create_bridge:           { tier: low }
+
+  # ---- SRE console voice (2026-11-30). restart_pod changes the (simulated) estate: a person approves it first.
+  check_pod_status:        { tier: read_only }
+  troubleshoot:            { tier: read_only }
+  restart_pod:             { tier: medium, approver_roles: [playout_sre, shift_lead] }

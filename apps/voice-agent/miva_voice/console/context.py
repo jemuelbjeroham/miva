@@ -15,6 +15,7 @@ from typing import Protocol
 
 import httpx
 from miva_config import Settings
+from miva_contracts import ActionResult
 from miva_contracts.operator import OperatorVoiceContext
 from miva_contracts.untrusted import fence_untrusted
 from miva_contracts.voice import VoiceContextFrame
@@ -27,6 +28,7 @@ log = get_logger(__name__)
 
 class ConsoleBackend(Protocol):
     async def voice_context(self, channels: list[str]) -> OperatorVoiceContext | None: ...
+    async def decide_approval(self, token: str, approved: bool) -> ActionResult: ...
     async def aclose(self) -> None: ...
 
 
@@ -51,6 +53,12 @@ class HttpConsoleBackend:
             extra={"channels": len(ctx.channels), "ms": round((time.perf_counter() - t0) * 1000)},
         )
         return ctx
+
+    async def decide_approval(self, token: str, approved: bool) -> ActionResult:
+        """The console's Approve / Reject -> backend (it builds the approver from the console seat)."""
+        r = await self._client.post(f"/sre/approvals/{token}", json={"approved": approved}, timeout=60.0)
+        r.raise_for_status()
+        return ActionResult.model_validate(r.json())
 
     async def aclose(self) -> None:
         await self._client.aclose()

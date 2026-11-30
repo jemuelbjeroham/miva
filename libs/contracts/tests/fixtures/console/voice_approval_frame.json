@@ -1,0 +1,22 @@
+{
+  "type": "approval",
+  "approval": {
+    "token": "tok-1",
+    "request": {
+      "incident_id": "console:s",
+      "tool": "restart_pod",
+      "args": {
+        "channel": "CH-04",
+        "system": "source"
+      },
+      "requested_by": "sre"
+    },
+    "readback": "Run restart_pod (channel=CH-04, system=source)?",
+    "approver_roles": [
+      "playout_sre",
+      "shift_lead"
+    ],
+    "expires_at": "2026-11-29T22:06:00.000Z",
+    "risk_tier": "medium"
+  }
+}

@@ -209,6 +209,7 @@ class PendingAction(BaseModel):
     readback: str  # what MIVA says aloud before asking for approval
     approver_roles: list[str]
     expires_at: datetime
+    risk_tier: RiskTier | None = None  # from policies/actions.yaml (for the console's approval card)
 
 
 class Approval(BaseModel):

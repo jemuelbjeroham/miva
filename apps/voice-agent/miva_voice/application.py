@@ -121,7 +121,9 @@ class VoiceAgentApplication:
         self.directory = PeopleDirectory.from_file(self.cfg.policy_dir / "people.yaml")
         self.selectors = PROFILES[self.cfg.meet.selector_profile]
         self.console_backend: ConsoleBackend = self.ports.console_backend or HttpConsoleBackend(self.cfg)
-        self.consoles = ConsoleSessions(self._console_toolbox, ttl_s=self.cfg.operator.session_ttl_s)
+        self.consoles = ConsoleSessions(
+            self._console_toolbox, self.console_backend, ttl_s=self.cfg.operator.session_ttl_s
+        )
         log.info("voice agent ready", extra={"selectors": self.selectors.name, "audio": self.cfg.meet.audio_backend})
         return self
 

@@ -58,15 +58,35 @@ class Dispatcher:
                 return self._deny(req, "kill switch: actions disabled")
             if self._counts[req.incident_id] >= self.max_actions:
                 return self._deny(req, "action limit reached for incident")
-        if decision.needs_approval:
-            pending = self.approvals.create(req, readback or f"Run {req.tool}?", decision.approver_roles)
+        roles = decision.approver_roles if decision.needs_approval else []
+        agent_roles = self.access.action_approvers(req.requested_by) if self.access is not None else None
+        if not roles and agent_roles and decision.tier != RiskTier.READ_ONLY:
+            roles = agent_roles  # this agent is under human approval for every action
+        if roles:
+            pending = self.approvals.create(req, readback or _readback(req), roles, decision.tier)
+            log.info(
+                "approval requested",
+                extra={"tool": req.tool, "agent": req.requested_by, "tier": decision.tier, "roles": roles},
+            )
             return ActionResult(ok=False, tool=req.tool, status="pending_approval", pending=pending)
         return await self._run(req)
 
     async def approve(self, approval: Approval) -> ActionResult:
         req = self.approvals.consume(approval)  # raises ApprovalError if invalid
         self.audit.record("approved", {"token": approval.token, "speaker": approval.speaker.model_dump()})
-        return await self._run(req)
+        log.info(
+            "action approved",
+            extra={"tool": req.tool, "agent": req.requested_by, "approver_role": approval.speaker.role},
+        )
+        with bind_context(incident_id=req.incident_id):
+            return await self._run(req)
+
+    def reject(self, token: str, by: str) -> bool:
+        """A person rejected the action: the token is dropped and nothing runs. False if it was unknown."""
+        p = self.approvals.discard(token)
+        self.audit.record("rejected", {"token": token, "by": by, "tool": p.request.tool if p else None})
+        log.info("action rejected", extra={"tool": p.request.tool if p else None, "known": p is not None})
+        return p is not None
 
     def cancel_all(self, incident_id: str, reason: str = "cancelled by speaker") -> int:
         n = self.approvals.cancel_incident(incident_id)
@@ -97,6 +117,11 @@ class Dispatcher:
         self.audit.record("denied", {"tool": req.tool, "reason": reason})
         log.warning("tool denied", extra={"tool": req.tool, "agent": req.requested_by, "reason": reason})
         return ActionResult(ok=False, tool=req.tool, error=reason, status="denied")
+
+
+def _readback(req: ActionRequest) -> str:
+    args = ", ".join(f"{k}={v}" for k, v in req.args.items() if k not in ("requested_by", "reported_by"))
+    return f"Run {req.tool}" + (f" ({args[:200]})" if args else "") + "?"
 
 
 def _ms(t0: float) -> int:

@@ -9,7 +9,16 @@ from miva_contracts import CreateMeetingRequest
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
 from miva_contracts.tickets import TicketDraft, TicketList, TicketQuery
 
-from .adapters.interfaces import MeetingRoom, MeetingScheduler, OperatorDesk, Pager, Ticketing, WebSearch
+from .adapters.interfaces import (
+    MeetingRoom,
+    MeetingScheduler,
+    OperatorDesk,
+    Pager,
+    PodControl,
+    Ticketing,
+    Troubleshooter,
+    WebSearch,
+)
 from .registry import ToolRegistry
 
 # Tool names, shared with tools.py (MCP declarations) and policies/actions.yaml.
@@ -29,6 +38,9 @@ CHECK_LOGS_OF_CHANNEL = "check_logs_of_channel"
 CREATE_TICKET = "create_ticket"
 CALL_ONCALL_SRE = "call_oncall_sre"
 CREATE_BRIDGE = "create_bridge"
+CHECK_POD_STATUS = "check_pod_status"
+RESTART_POD = "restart_pod"
+TROUBLESHOOT = "troubleshoot"
 
 
 @dataclass
@@ -39,6 +51,8 @@ class MivaAdapters:
     tickets: Ticketing | None = None
     pager: Pager | None = None
     desk: OperatorDesk | None = None  # the backend's operator desk (operator / SRE console tools)
+    pods: PodControl | None = None  # the simulated estate's pods
+    troubleshooter: Troubleshooter | None = None  # the backend's troubleshooting agent
 
 
 def _need(adapter, what: str):
@@ -105,6 +119,16 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         req = BridgeRequest.model_validate(kw)
         return (await _need(a.desk, "the operator desk").open_bridge(req)).model_dump(mode="json")
 
+    async def check_pod_status(channel: str | None = None, system: str | None = None) -> dict:
+        return await _need(a.pods, "the estate (simulator)").pod_status(channel, system)
+
+    async def restart_pod(channel: str, system: str) -> dict:
+        return await _need(a.pods, "the estate (simulator)").restart_pod(channel, system)
+
+    async def troubleshoot(text: str, channel: str | None = None) -> dict:
+        advice = await _need(a.troubleshooter, "the troubleshooting agent").troubleshoot(text, channel)
+        return advice.model_dump(mode="json")
+
     for name, fn in {
         WEB_SEARCH: web_search,
         WEB_SEARCH_WITH_CONTENT: web_search_with_content,
@@ -122,5 +146,8 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         CREATE_TICKET: create_ticket,
         CALL_ONCALL_SRE: call_oncall_sre,
         CREATE_BRIDGE: create_bridge,
+        CHECK_POD_STATUS: check_pod_status,
+        RESTART_POD: restart_pod,
+        TROUBLESHOOT: troubleshoot,
     }.items():
         registry.register(name, fn)

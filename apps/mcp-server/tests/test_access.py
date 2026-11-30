@@ -99,7 +99,10 @@ def test_unknown_agent_and_unlisted_tool_are_denied():
 
 async def test_each_agent_sees_only_its_own_tools(app):
     assert await _tools(app, "operator") == OPERATOR_TOOLS
-    assert t.MEET_END not in await _tools(app, "sre")
+    sre = await _tools(app, "sre")
+    assert OPERATOR_TOOLS | {t.RESTART_POD, t.TROUBLESHOOT, t.CHECK_POD_STATUS, t.MEET_END} <= sre, (
+        "SRE: maximum access"
+    )
     backend = await _tools(app, "backend")
     assert {t.TICKET_CREATE, t.PAGE_TEAM, t.MEETING_CREATE} <= backend and not backend & OPERATOR_TOOLS
 

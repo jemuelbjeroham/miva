@@ -237,6 +237,12 @@ class FakeConsoleBackend:
         self.asked.append(list(channels))
         return self.facts
 
+    async def decide_approval(self, token, approved):
+        from miva_contracts import ActionResult
+
+        self.decisions = getattr(self, "decisions", []) + [(token, approved)]
+        return getattr(self, "approval_result", None) or ActionResult(ok=approved, tool="restart_pod")
+
     async def aclose(self) -> None:
         pass
 
