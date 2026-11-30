@@ -29,6 +29,7 @@ COMPONENTS = [
     "rule_editor",
     "summarizer",
     "ticket_matcher",
+    "compaction_agent",
 ]
 
 

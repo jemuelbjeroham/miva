@@ -10,7 +10,12 @@ interface Props {
   busy: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
+  /** Close the conversation (the compaction agent describes it for the conversations widget). */
   onClear: () => void;
+  /** The stored conversation on screen, if any (title from the compaction agent or a person). */
+  conversationTitle?: string | null;
+  /** Closing in progress: the description is being written. */
+  closing?: boolean;
   voiceState: VoiceState;
   voiceDetail?: string;
   voiceActive: boolean;
@@ -34,7 +39,7 @@ const VOICE_LABEL: Record<VoiceState, string> = {
   error: "Voice unavailable",
 };
 
-/** Always-visible bar at the bottom: text chat + push-to-talk with MIVA. */
+/** Always-visible bar at the bottom: text chat + push-to-talk with MIVA (the same agent, tools and approvals). */
 export function MivaDock(p: Props) {
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState(true);
@@ -60,7 +65,10 @@ export function MivaDock(p: Props) {
         {open && p.messages.length > 0 && (
           <div className="tray" ref={tray} aria-live="polite">
             <div className="tray-head">
-              <span className="muted small">Conversation with MIVA</span>
+              <span className="tray-title">
+                <span className="muted small">Conversation with MIVA</span>
+                {p.conversationTitle && p.conversationTitle !== "New conversation" && <strong>{p.conversationTitle}</strong>}
+              </span>
               <button className="icon-btn" type="button" aria-label="Hide conversation" onClick={() => setOpen(false)}>
                 <Close />
               </button>
@@ -84,9 +92,12 @@ export function MivaDock(p: Props) {
                 )}
               </div>
             ))}
-            <button className="link-btn" type="button" onClick={p.onClear}>
-              Clear conversation
-            </button>
+            <div className="tray-foot">
+              <button className="link-btn" type="button" onClick={p.onClear} disabled={p.closing || p.busy}>
+                {p.closing ? "Closing and summarising…" : "Close conversation"}
+              </button>
+              <span className="faint small">Closed chats are summarised in Conversations.</span>
+            </div>
           </div>
         )}
         <div className="chips">

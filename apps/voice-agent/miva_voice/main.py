@@ -6,6 +6,8 @@
                POST /meet/chat, GET /meet/chat, POST /meet/chat/screen, POST /meet/participants, POST /meet/end
 - WS   /voice/{session}  push-to-talk from the operator / SRE console (frames: miva_contracts.voice). The console
                           seat is "console:unverified" until seats sign in; the identity never comes from a frame.
+- WS   /chat/{id|new}    console chat (frames: miva_contracts.chat): the same agent, tools, ticket form and approval
+                          cards as voice, in text; turns stored on the backend's conversation (compacted there).
 - GET  /status
 - GET  /healthz
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -30,6 +33,8 @@ from miva_contracts import (
     MeetingStatus,
     ScreenShareRequest,
 )
+from miva_contracts.chat import NEW_CONVERSATION
+from miva_contracts.conversations import CONVERSATION_ID_PATTERN
 from miva_contracts.voice import INBOUND, VoiceContextFrame
 
 from .application import VoiceAgentApplication
@@ -134,6 +139,21 @@ def create_app(factory: Callable[[], VoiceAgentApplication] = VoiceAgentApplicat
         transport.push_back(first)
         log.info("console socket opened", extra={"console": console})
         await ws.app.state.va.console(session_id[:64], console, CONSOLE_SEAT, transport)
+
+    # ---- console chat (browser -> here): the console's MIVA in text, same tools, form and approvals as voice.
+    @app.websocket("/chat/{conversation_id}")
+    async def console_chat(ws: WebSocket, conversation_id: str) -> None:
+        await ws.accept()
+        transport = WsConsoleTransport(ws)
+        first = await transport.receive()
+        console = console_of(first)
+        transport.push_back(first)
+        cid = None if conversation_id == NEW_CONVERSATION else conversation_id
+        if cid is not None and not re.fullmatch(CONVERSATION_ID_PATTERN, cid):
+            log.warning("chat socket with a malformed conversation id: starting a new one")
+            cid = None
+        log.info("chat socket opened", extra={"console": console, "resume": cid is not None})
+        await ws.app.state.va.chat(cid, console, CONSOLE_SEAT, transport)
 
     return app
 

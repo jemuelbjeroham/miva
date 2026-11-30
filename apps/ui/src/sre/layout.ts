@@ -12,6 +12,7 @@ export const DEFAULT_LAYOUT: StoredLayout = {
     { id: "activity", type: "activity", span: 5 },
     { id: "incidents", type: "incidents", span: 7 },
     { id: "channels", type: "channels", span: 5 },
+    { id: "conversations", type: "conversations", span: 12 },
     { id: "trend", type: "trend", span: 5 },
     { id: "approvals", type: "approvals", span: 4 },
     { id: "add", type: "add", span: 3 },

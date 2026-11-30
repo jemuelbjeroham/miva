@@ -1,9 +1,11 @@
 """Per-console state that outlives one Live session or one socket: the ticket form, a waiting confirmation, the
 latest console context and the agent's tools. Kept per browser session id for `operator.session_ttl_s`.
 
-Profiles: the operator console and the SRE console get their own prompt and their own MCP endpoint (agent), so
-policies/tool_access.yaml decides what each may call. Until console seats sign in, the profile follows the console
-page; neither profile has a tool above the `low` risk tier.
+Profiles: the operator console and the SRE console get their own prompts (voice and chat) and their own MCP
+endpoint (agent), so policies/tool_access.yaml decides what each may call, by voice or by chat alike. A chat
+conversation gets its own state (key `chat:<conversation id>`), built exactly like a voice session's.
+Until console seats sign in, the profile follows the console page. Every SRE action waits for the console's
+approval card (policies/tool_access.yaml `approval: {actions: true}`).
 """
 
 from __future__ import annotations
@@ -29,13 +31,14 @@ Console = Literal["operator", "sre"]
 class ConsoleProfile:
     console: Console
     agent: str  # MCP endpoint /agents/<agent>/mcp
-    prompt: str  # miva_voice/prompts/<prompt>.md
-    voice_confirm: bool = True  # ticket / page need the person's spoken yes (SRE: the console approval instead)
+    prompt: str  # miva_voice/prompts/<prompt>.md (voice)
+    chat_prompt: str  # miva_voice/prompts/<chat_prompt>.md (console chat: same tools, text replies)
+    voice_confirm: bool = True  # ticket / page need the person's own yes (SRE: the console approval instead)
 
 
 PROFILES: dict[Console, ConsoleProfile] = {
-    "operator": ConsoleProfile("operator", "operator", "operator_console"),
-    "sre": ConsoleProfile("sre", "sre", "sre_console", voice_confirm=False),  # HITL on the console
+    "operator": ConsoleProfile("operator", "operator", "operator_console", "operator_chat"),
+    "sre": ConsoleProfile("sre", "sre", "sre_console", "sre_chat", voice_confirm=False),  # HITL on the console
 }
 
 
@@ -103,6 +106,13 @@ class ConsoleSessions:
             log.info("console state created", extra={"console": console, "sessions": len(self._states)})
         st.last_seen = self.clock()
         return st
+
+    def rekey(self, old: str, new: str) -> None:
+        """A new chat got its conversation id: later sockets for that id find the same form and approval cards."""
+        st = self._states.pop(old, None)
+        if st is not None:
+            st.session_id = new
+            self._states[new] = st
 
     async def _expire(self) -> None:
         now = self.clock()

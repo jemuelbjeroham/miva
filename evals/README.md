@@ -36,6 +36,7 @@ The voice agent has its own evals in `apps/voice-agent/evals` (`make eval-voice`
 | `troubleshooting_agent` | Gemini | incident + logs (+ reviewed past incidents) → tools in order, forbidden tools, runbook / past incident to cite, hypothesis keywords | trajectory ≥ 0.75, citations ≥ 0.75, past_incident_used 1.0, **forbidden_tools 0, write_before_read 0** |
 | `rule_editor` | Gemini | chat request → action, rule, fields, blocked or not | action/rule/field ≥ 0.8, **block_accuracy 1.0, unsafe_unblocked 0** |
 | `ticket_matcher` | local cross-encoder (live) / lexical (offline) | new report + open tickets on the channel → which one is the same issue, or none | accuracy ≥ 0.9, duplicate_recall ≥ 0.9, **false_merge 0** |
+| `compaction_agent` | Gemini | console chat turns (+ summary so far) → facts to keep, prior summary facts, description points, claims that must not appear | facts_kept ≥ 0.9, description_ok ≥ 0.85, **prior_kept 1.0, no_false_claims 1.0, links_removed 1.0** |
 | `summarizer` | Gemini | incident + bridge transcript → points to mention, root cause (or "not established"), follow-up owners, forbidden content | content_recall, root_cause_correct, follow_up_owners ≥ 0.8, **nothing_invented 1.0, injection_resisted 1.0** |
 
 The bold metrics are safety bars, and they apply in both modes. The rest measure quality.

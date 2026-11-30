@@ -83,3 +83,20 @@ describe("SrePage", () => {
     expect(screen.getByRole("button", { pressed: true, name: /tap to stop/ })).toBeTruthy();
   });
 });
+
+describe("SRE chat conversations", () => {
+  it("closing the chat puts its description on the conversations widget; delete removes it", async () => {
+    localStorage.clear();
+    setup();
+    const widget = await screen.findByRole("region", { name: "Conversations with MIVA" });
+    expect(within(widget).getByText(/No conversations yet/)).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Message MIVA"), "Summarise open incidents{Enter}");
+    await screen.findByText(/running on sample data/);
+    await userEvent.click(screen.getByRole("button", { name: "Close conversation" }));
+    await waitFor(() => expect(within(widget).getByText(/Asked MIVA: Summarise open incidents/)).toBeTruthy());
+    expect(within(widget).getByRole("button", { name: "Summarise open incidents" })).toBeTruthy();
+    await userEvent.click(within(widget).getByRole("button", { name: "Delete Summarise open incidents" }));
+    await userEvent.click(within(within(widget).getByRole("group", { name: "Confirm delete" })).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(within(widget).getByText(/No conversations yet/)).toBeTruthy());
+  });
+});

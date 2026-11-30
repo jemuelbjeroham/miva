@@ -7,11 +7,13 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph,
   agents (meeting_manager, troubleshooting_agent, summarizer), alerts, RAG, learning loop (`learning/`: closed +
   reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
-  bridge) and ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check).
+  bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
+  conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).
   Composition root: `miva_backend/application.py`.
   Live incident state in Redis (one writer per section), history in Firestore. Fakes: `miva_backend/testing/`.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word;
-  console push-to-talk (`console/`: WS /voice, ticket intake + operator confirmation in code).
+  console push-to-talk and chat (`console/`: WS /voice and WS /chat, same tools, ticket intake + operator
+  confirmation in code, approval cards).
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
 - `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher (per-agent access, policy, limits, audit), one MCP
   endpoint per agent. Ticketing adapters (simulated / Jira / ServiceNow). Internal routes for approvals/cancel/kill switch.

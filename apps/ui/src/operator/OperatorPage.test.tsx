@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatContext } from "../contracts";
 import type { MivaChat } from "../adapters/ports";
+import { MockChatLink } from "../adapters/mock/mockChat";
 import { AdaptersProvider } from "../state/adapters";
 import { testAdapters } from "../testing/mockAdapters";
 import { OperatorPage } from "./OperatorPage";
@@ -62,7 +63,8 @@ describe("OperatorPage", () => {
         yield { type: "done" };
       },
     };
-    const adapters = renderWith(<OperatorPage />, testAdapters({ operatorChat: chat }));
+    const link = new MockChatLink({ operator: chat, sre: chat });
+    const adapters = renderWith(<OperatorPage />, testAdapters({ chat: link, conversations: link.store }));
     const setContext = vi.spyOn(adapters.voice, "setContext");
     const w = await wall();
     await userEvent.click(await within(w).findByRole("button", { name: /^CH-11 Kids A/ }));

@@ -31,9 +31,10 @@
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
 | backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
-| UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, SSE `/sre/chat` | `SreSnapshot`; approval decision (approver = signed-in seat); chat + drafted `WidgetSpec` (data, never code) |
-| UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`, SSE `/operator/chat`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
+| UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, `/conversations` | `SreSnapshot`; approval decision (approver = signed-in seat); conversations list / rename / delete / close |
+| UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
 | multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
+| UI → voice agent | WS `/chat/{conversation_id \| new}` | `miva_contracts.chat` frames: message, close, plus the voice frames (context, transcript, ticket form, approval cards); `conversation` header with the stored turns |
 | UI → voice agent | WS `/voice/{session}` | PCM audio both ways + `miva_contracts.voice` frames: console context (selected source, wall channels, on-screen alarms), transcript, ticket form, Send / Cancel taps, ticket result. Seat from the transport |
 | voice agent → backend | HTTP `GET /operator/voice-context` + `MEET_BOT_TOKEN` | `OperatorVoiceContext`: open incidents, tickets, bridges, health for the channels on screen |
 | MCP server → backend | HTTP `/operator/reports`, `/operator/oncall`, `/operator/bridge`, `/channels/{ch}/logs` + `MEET_BOT_TOKEN` | operator tools hand their work to the backend's operator desk (`OperatorReport` → `ReportOutcome`, `OnCallPageResult`, `BridgeResult`, `ChannelLogs`) |
@@ -90,6 +91,25 @@ SRE: "restart the source pods on CH-04"
     config until sign-in, HIGH trust) ─▶ MCP /internal/approvals ─▶ the action runs ─▶ card + MIVA report the result
   Reject ─▶ MCP /internal/approvals/{token}/reject: nothing runs. Speech never approves: only the button does.
 ```
+
+## Console chat: the same agent in text, stored conversations
+Both consoles also chat with MIVA (`WS /chat/{conversation_id | new}` on the voice agent, `miva_voice/console/chat.py`).
+The chat is the console's voice agent in text: the same profile and MCP endpoint (agent `operator` or `sre`), the
+same `ConsoleToolbox`, ticket form, ConfirmGate and approval cards (`console/controls.py` handles the taps for both
+channels). A typed "yes" counts like a spoken one for the operator's ticket or page; on the SRE console every action
+still waits for the Approve button, and typed text never approves. The model is Gemini (`gemini_chat_model`,
+google-genai with the same tool declarations as Live).
+```
+browser ─ message ─▶ voice agent chat session ─▶ backend POST /conversations/{id}/turns (stored)
+                     context = backend facts + GET /conversations/{id}/context (summary + recent turns) ─▶ Gemini
+                     tool calls ─▶ ConsoleToolbox ─▶ MCP dispatcher (same checks and approvals as voice)
+backend: compaction_agent every 20 min folds older turns into the summary (keeps the last 8 word for word)
+close ─▶ voice agent finishes what is in flight ─▶ POST /conversations/{id}/close ─▶ compaction_agent writes the
+         summary, a title (unless renamed) and a short description ─▶ ConsoleEvent "conversation" ─▶ widget
+```
+Conversations live next to the incident state (Redis, or memory), one writer per field (`conversations/service.py`).
+The consoles list, open, rename and delete them on the conversations widget (backend `/conversations`, CORS for the
+UI origins in `ui_origins`). Turns, summaries and descriptions are untrusted: fenced before a model reads them.
 
 ## Orchestration (see `apps/backend/README.md`)
 `orchestrator/controller.py` (deterministic) runs `graph.py` (LangGraph) per incident: classify (Jev) → in

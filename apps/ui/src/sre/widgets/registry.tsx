@@ -1,5 +1,6 @@
 /** Built-in widget types. A placement's `type` is a key here, or `custom:<spec id>` for a MIVA-drafted widget. */
 import type { ReactNode } from "react";
+import { ConversationsPanel } from "../../chat/ConversationsPanel";
 import {
   Activity,
   Approvals,
@@ -84,6 +85,14 @@ export const WIDGETS: Record<string, WidgetDef> = {
     description: "Actions MIVA proposed that need a person to approve",
     defaultSpan: 4,
     render: (c) => <Approvals {...c} />,
+  },
+  conversations: {
+    name: "Conversations with MIVA",
+    title: () => "Conversations with MIVA",
+    subtitle: (c) => (c.chats?.items ? `${c.chats.items.length} on this console` : null),
+    description: "Your chats with MIVA: what each was about (summarised when closed), open, rename or delete",
+    defaultSpan: 12,
+    render: (c) => (c.chats ? <ConversationsPanel {...c.chats} heading={false} /> : <p className="empty small">Chat is not available here.</p>),
   },
 };
 

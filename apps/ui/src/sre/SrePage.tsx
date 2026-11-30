@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SreSnapshot, TimeRange, WidgetSpec } from "../contracts";
 import { useAdapters, useLog } from "../state/adapters";
 import { AlertLayer, SoundToggle, useAlerts } from "./alerts";
-import { useApprovalDecider, useChat, useLayout, useNow, useSnapshot, useVoice, useVoiceApprovals } from "../state/hooks";
+import {
+  useApprovalDecider,
+  useConversation,
+  useConversationList,
+  useLayout,
+  useNow,
+  useSnapshot,
+  useVoice,
+  useVoiceApprovals,
+} from "../state/hooks";
 import { countWord, hhmm, plural } from "../lib/format";
 import { Logo, Plus, Power, Widgets } from "../ui/icons";
 import { CustomizePanel } from "./CustomizePanel";
@@ -50,9 +59,20 @@ export function SrePage() {
   const { data, error, link } = useSnapshot(range);
   const now = useNow(1000);
   const [layout, update] = useLayout(KNOWN_TYPES);
-  const chat = useChat(adapters.chat, SRE_CONTEXT);
+  const chat = useConversation("sre", SRE_CONTEXT);
+  const chats = useConversationList("sre", chat.info);
+  const [closingId, setClosingId] = useState<string | null>(null);
   const voice = useVoice((t) => chat.addTurn(t));
   useEffect(() => adapters.voice.setContext(SRE_CONTEXT), [adapters.voice]);
+  const closeChat = useCallback(async () => {
+    setClosingId(chat.info?.conversation_id ?? null);
+    try {
+      await chat.close();
+    } finally {
+      setClosingId(null);
+      void chats.refresh();
+    }
+  }, [chat, chats]);
   const voiceApprovals = useVoiceApprovals();
 
   const decide = useApprovalDecider(adapters.sre);
@@ -104,7 +124,20 @@ export function SrePage() {
     [layout],
   );
 
-  const ctx: WidgetCtx | null = data ? { snap: data, now, decide } : null;
+  const chatsProps = {
+    items: chats.items,
+    error: chats.error,
+    currentId: chat.info?.conversation_id ?? null,
+    closingId,
+    now,
+    onOpen: (id: string) => void chat.open(id),
+    onRename: chats.rename,
+    onDelete: async (id: string) => {
+      await chats.remove(id);
+      chat.forget(id);
+    },
+  };
+  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps } : null;
   const head = data ? headline(data) : null;
   const sev1 = data?.incidents.find((i) => i.severity === "SEV1" && i.status !== "closed");
   const suggestions = [
@@ -244,7 +277,9 @@ export function SrePage() {
         busy={chat.busy}
         onSend={(t) => void chat.send(t)}
         onStop={chat.stop}
-        onClear={chat.clear}
+        onClear={() => void closeChat()}
+        conversationTitle={chat.info?.title ?? null}
+        closing={!!closingId}
         voiceState={voice.state}
         voiceDetail={voice.detail}
         voiceActive={voice.active}

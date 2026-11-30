@@ -1,0 +1,18 @@
+[
+  {
+    "conversation_id": "CONV-0123456789ab",
+    "console": "operator",
+    "seat": "console:sample",
+    "title": "CH-04 A is black on air",
+    "title_by_user": false,
+    "status": "closed",
+    "description": "Asked MIVA: CH-04 A is black on air. 2 messages.",
+    "turns": 2,
+    "compacted_through": 2,
+    "compactions": 1,
+    "created_at": "2026-11-29T22:04:00.000Z",
+    "updated_at": "2026-11-29T22:04:00.000Z",
+    "compacted_at": "2026-11-29T22:04:00.000Z",
+    "closed_at": "2026-11-29T22:04:00.000Z"
+  }
+]

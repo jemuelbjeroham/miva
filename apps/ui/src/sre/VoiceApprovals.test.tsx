@@ -86,3 +86,33 @@ describe("VoiceApprovals (human in the loop)", () => {
     expect(within(cards[1]).getByRole("button", { name: "Approve" })).toHaveProperty("disabled", true);
   });
 });
+
+describe("approval cards from the chat", () => {
+  it("a card MIVA raised in the chat is decided through the chat, never through voice", async () => {
+    const { MockChatLink } = await import("../adapters/mock/mockChat");
+    const { MockChat } = await import("../adapters/mock/mockAdapters");
+    class ApprovalChat extends MockChatLink {
+      cbs = new Set<(p: PendingAction) => void>();
+      decisions: [string, boolean][] = [];
+      onApproval(cb: (p: PendingAction) => void) {
+        this.cbs.add(cb);
+        return () => this.cbs.delete(cb);
+      }
+      async decideApproval(token: string, approved: boolean) {
+        this.decisions.push([token, approved]);
+      }
+    }
+    const chat = new ApprovalChat({ sre: new MockChat(0), operator: new MockChat(0) });
+    const voice = new ApprovalVoice(0);
+    render(
+      <AdaptersProvider adapters={testAdapters({ voice, chat, conversations: chat.store })}>
+        <Harness />
+      </AdaptersProvider>,
+    );
+    act(() => chat.cbs.forEach((cb) => cb(pending)));
+    const card = await screen.findByRole("region", { name: "Approve restart_pod" });
+    await userEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    expect(chat.decisions).toEqual([["tok-1", true]]);
+    expect(voice.decisions).toEqual([]);
+  });
+});

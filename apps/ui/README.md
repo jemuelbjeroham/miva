@@ -28,7 +28,8 @@ picked once, in [src/adapters/index.ts](src/adapters/index.ts). Components never
 | `LayoutStore` | SRE dashboard layout | `LocalLayoutStore` (this browser) | same, until a per-user store exists |
 | `SourceFeed` | **Every multiviewer source**: alarms, meters, tally, thumbnails, streamed | `MockSourceFeed`: 28 simulated sources, moving meters | `HttpSourceFeed`: `GET /operator/sources` + `WS /operator/sources/stream` |
 | `OperatorDataSource` | Seat, wall layout, approvals, bridges, per-source detail | `MockOperatorData` | `HttpOperatorData` |
-| `MivaChat` (×2) | Chat with MIVA, with what you're looking at as context | `MockChat`, `MockOperatorChat` | `HttpChat` on `/sre/chat` / `/operator/chat` (SSE) |
+| `ChatLink` | Chat with the console's MIVA (same tools and cards as voice), in stored conversations | `MockChatLink` (replies from `MockChat` / `MockOperatorChat`) | `WsChat` on the voice agent's `WS /chat/{id}` |
+| `ConversationStore` | The conversations widget: list, rename, delete | `MockConversations` | `HttpConversations` on the backend's `/conversations` |
 | `VoiceLink` | Push-to-talk, with context; the ticket form (`onForm`, `onTicket`, `confirmTicket`, `editForm`) | `MockVoice` (scripted intake) | `WsVoice`: mic → PCM16 over `WS /voice/{session}` |
 | `Logger` | Structured logs (`UiLogRecord`) | browser console | browser console + `HttpLogSink` → `POST /ui/logs` |
 
@@ -66,13 +67,12 @@ mirrored field for field in [src/contracts.ts](src/contracts.ts). The fixture ch
 | `POST /sre/approvals/{token}` | `ApprovalDecision` → 204 |
 | `GET /sre/summaries` | → `SummaryForReview[]` (drafted after a bridge call) |
 | `POST /sre/summaries/{incident_id}` | `SummaryDecision` (the summary as approved, edited or not) → 200 |
-| `POST /sre/chat` | `ChatRequest` → `text/event-stream` of `ChatEvent` |
 | `GET /operator/overview?layout=<id>` | → `OperatorSnapshot` (seat, multiviewer, layout, approvals, bridges) |
 | `GET /operator/sources` | → `SourceState[]` |
 | `WS /operator/sources/stream` | `SourceStreamFrame` (changed sources only) |
 | `GET /operator/sources/{id}` | → `SourceDetail` (pair, metric history, timeline) |
 | `POST /operator/approvals/{token}` | `ApprovalDecision` → 204 |
-| `POST /operator/chat` | `ChatRequest` (with `context.source_id`) → `ChatEvent` stream |
+| `GET /conversations?console=` · `PATCH` / `DELETE /conversations/{id}` | the conversations widget (`HttpConversations`) |
 | `WS /events` | `ConsoleEvent`: both consoles refetch on each frame |
 | `POST /ui/logs` | `UiLogBatch` → 202 (the consoles' log lines; fire and forget) |
 
@@ -99,6 +99,13 @@ Approve / Reject are the only way to approve; saying "approve" does not.
 
 On the operator console the **Fault ticket** card (`operator/TicketCard.tsx`) appears in the rail when MIVA starts a
 ticket. In sample mode, pressing talk plays a scripted intake (`MockVoice`), so the whole flow can be demoed.
+
+Chat (`ChatLink`: `WsChat` live, `MockChatLink` in sample mode) runs on the voice agent's `WS /chat/{id | new}`
+(`ChatOutFrame` / `ChatInFrame`, `miva_contracts.chat`): the same agent, ticket card and approval cards as voice.
+It follows the voice source: live unless `VITE_VOICE_SOURCE=mock`. `useConversation` reopens this console's last
+conversation (id in localStorage), "Close conversation" in the dock has the backend's compaction agent describe it,
+and the **Conversations with MIVA** widget (SRE dashboard, operator rail; `chat/ConversationsPanel.tsx`) lists the
+chats with their descriptions, to open, rename or delete. Voice turns still show in the dock but are not stored.
 
 Every request sends cookies (`credentials: "include"`), so the backend needs CORS with credentials for the UI's origin.
 

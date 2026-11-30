@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { readConfig, toWs } from "../config";
 import type { ChatEvent, ConsoleFrame } from "../contracts";
 import { createAdapters } from ".";
-import { HttpChat, HttpError, HttpSreData, parseSse } from "./live/httpAdapters";
+import { HttpConversations, HttpError, HttpSreData, parseSse } from "./live/httpAdapters";
+import { WsChat } from "./live/wsChat";
+import { MockChatLink } from "./mock/mockChat";
 import { LocalLayoutStore } from "./localLayout";
 import { MockChat, MockSreData } from "./mock/mockAdapters";
 import { DEFAULT_LAYOUT } from "../sre/layout";
@@ -22,7 +24,11 @@ describe("config + composition root", () => {
     const live = createAdapters(readConfig({ VITE_DATA_SOURCE: "live" }));
     expect(live.mode).toBe("live");
     expect(live.sre).toBeInstanceOf(HttpSreData);
-    expect(live.chat).toBeInstanceOf(HttpChat);
+    expect(live.chat).toBeInstanceOf(WsChat);
+    expect(live.conversations).toBeInstanceOf(HttpConversations);
+    // chat reaches the real MIVA with voice, also on sample data; sample chat only when voice is sample too
+    expect(createAdapters(readConfig({})).chat).toBeInstanceOf(WsChat);
+    expect(createAdapters(readConfig({ VITE_VOICE_SOURCE: "mock" })).chat).toBeInstanceOf(MockChatLink);
   });
 });
 

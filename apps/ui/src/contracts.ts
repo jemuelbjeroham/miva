@@ -179,7 +179,7 @@ export interface SreSnapshot {
 
 /** Pushed on the backend WS /events. The console refetches the snapshot on any of these. */
 export interface ConsoleEvent {
-  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch" | "summary";
+  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch" | "summary" | "conversation";
   incident_id: string | null;
   ts: string;
 }
@@ -474,3 +474,45 @@ export interface VoiceApprovalResult {
   tool: string;
   detail: string;
 }
+
+// ------------------------------------------------------------------ console chat conversations
+// Backend /conversations (libs/contracts miva_contracts/conversations.py) and the voice agent's chat socket
+// WS /chat/{conversation_id | "new"} (miva_contracts/chat.py). Turn text, descriptions and titles are UNTRUSTED.
+export type ConsoleKind = "operator" | "sre";
+
+export interface ConversationTurn {
+  role: "user" | "miva" | "tool" | "note"; // tool: which tool ran (text = status); note: MIVA's own status note
+  text: string;
+  at: string;
+  tool: string | null;
+}
+
+/** One conversation as the console's conversations widget lists it. */
+export interface ConversationInfo {
+  conversation_id: string; // "CONV-<12 hex>"
+  console: ConsoleKind;
+  seat: string;
+  title: string;
+  title_by_user: boolean;
+  status: "open" | "closed";
+  description: string | null; // written by the compaction agent when the chat closes
+  turns: number;
+  compacted_through: number;
+  compactions: number;
+  created_at: string;
+  updated_at: string;
+  compacted_at: string | null;
+  closed_at: string | null;
+}
+
+/** browser -> voice agent on WS /chat. */
+export type ChatOutFrame =
+  | VoiceContextFrame
+  | { type: "message"; text: string } // at most 4000 characters
+  | { type: "close" } // the person closed the conversation: compact it and describe it
+  | { type: "confirm"; accept: boolean }
+  | { type: "form_edit"; field: FormField; value: string }
+  | { type: "approval_decision"; token: string; approved: boolean };
+
+/** voice agent -> browser on WS /chat: the voice frames (MIVA's replies are `transcript` frames) plus the header. */
+export type ChatInFrame = VoiceInFrame | { type: "conversation"; info: ConversationInfo; turns: ConversationTurn[] };

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ChatEvent, SourceState } from "../contracts";
-import { HttpChat, HttpOperatorData, HttpSourceFeed } from "./live/httpAdapters";
+import type { SourceState } from "../contracts";
+import { HttpConversations, HttpOperatorData, HttpSourceFeed } from "./live/httpAdapters";
 import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "./mock/mockOperator";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
@@ -134,23 +134,23 @@ describe("HTTP operator adapters", () => {
     expect(sockets[0].closed).toBe(true);
   });
 
-  it("chat posts history, text and context to its console's route", async () => {
-    const enc = new TextEncoder();
-    const fetcher = vi.fn().mockResolvedValue(
-      new Response(new ReadableStream({ start: (c) => (c.enqueue(enc.encode('data: {"type":"done"}\n\n')), c.close()) }), { status: 200 }),
-    );
-    const chat = new HttpChat("http://api", fetcher, "/operator/chat");
-    const out: ChatEvent[] = [];
-    for await (const e of chat.send([{ role: "user", text: "hi" }], "What's wrong?", undefined, { console: "operator", source_id: "CH-04-A" })) out.push(e);
-    expect(out).toEqual([{ type: "done" }]);
-    const [url, init] = fetcher.mock.calls[0];
-    expect(url).toBe("http://api/operator/chat");
-    expect(JSON.parse(init.body)).toEqual({
-      history: [{ role: "user", text: "hi" }],
-      text: "What's wrong?",
-      context: { console: "operator", source_id: "CH-04-A" },
-    });
-    expect(init.headers).toMatchObject({ Accept: "text/event-stream", "Content-Type": "application/json" });
+  it("conversations list, rename and delete on the backend", async () => {
+    const info = { conversation_id: "CONV-0123456789ab", title: "x" };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify([info]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...info, title: "CH-04" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const store = new HttpConversations("http://api", fetcher);
+    expect(await store.list("operator")).toEqual([info]);
+    expect((await store.rename("CONV-0123456789ab", "CH-04")).title).toBe("CH-04");
+    await store.remove("CONV-0123456789ab");
+    const calls = fetcher.mock.calls.map(([url, init]) => [init.method ?? "GET", url, init.body ?? null]);
+    expect(calls).toEqual([
+      ["GET", "http://api/conversations?console=operator&limit=50", null],
+      ["PATCH", "http://api/conversations/CONV-0123456789ab", JSON.stringify({ title: "CH-04" })],
+      ["DELETE", "http://api/conversations/CONV-0123456789ab", null],
+    ]);
   });
 });
 

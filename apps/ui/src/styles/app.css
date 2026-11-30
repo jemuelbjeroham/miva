@@ -325,3 +325,29 @@ input.sum-input { height: 36px; font-weight: 600; }
 /* approval cards for actions MIVA asked for over voice (SRE console, human in the loop) */
 .va-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 18px; }
 .va-card { gap: 8px; }
+
+/* ---------------------------------------------------------------- conversations with MIVA (chat history) */
+.tone-info { color: var(--info); }
+.btn-danger { background: rgba(255, 122, 133, 0.14); border-color: rgba(255, 122, 133, 0.45); color: var(--bad); }
+.btn-danger:hover:not(:disabled) { background: rgba(255, 122, 133, 0.24); color: #fff; }
+.link-danger { color: var(--bad); }
+.link-danger:hover { color: #ffc2c7; }
+.conv-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.conv-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.op-rail .conv-list { grid-template-columns: 1fr; }
+.conv { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.conv-current { border-color: rgba(124, 140, 255, 0.55); }
+.conv-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.conv-title { flex: 1; min-width: 0; border: 0; background: none; padding: 0; color: var(--ink-strong); font: 600 14px/1.35 var(--font); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.conv-title:hover { color: var(--accent-ink); text-decoration: underline; }
+.conv-desc { margin: 0; color: var(--soft); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.conv-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 28px; }
+.conv-actions { margin-left: auto; display: inline-flex; gap: 14px; }
+.conv-confirm { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.conv-confirm .btn { height: 28px; padding: 0 10px; }
+.conv-rename { display: flex; gap: 6px; min-width: 0; }
+.conv-rename .field { flex: 1; min-width: 0; height: 32px; }
+.conv-rename .btn { height: 32px; padding: 0 10px; }
+.tray-title { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
+.tray-title strong { font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tray-foot { display: flex; align-items: center; gap: 14px; }

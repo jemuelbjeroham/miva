@@ -22,6 +22,7 @@ from miva_contracts import HealthSample, LogEvent
 from miva_contracts.console import ConsoleEvent
 from miva_observability import get_logger
 
+from .agents.compaction_agent import CompactionAgent, Limits
 from .agents.evidence import EvidenceGatherer
 from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
 from .agents.meeting_manager import MeetingManager
@@ -33,6 +34,9 @@ from .classifiers.severity import SeverityClassifier
 from .clients.mcp import McpToolClient, ToolCaller
 from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
+from .conversations.scheduler import CompactionScheduler
+from .conversations.service import ChatPolicy, Conversations
+from .conversations.store import ConversationStore, MemoryConversationStore, RedisConversationStore
 from .detector.engine import DetectorEngine
 from .detector.rule_editor import RuleEditor
 from .detector.rules import load_rules
@@ -78,6 +82,7 @@ class BackendApp:
         incidents: IncidentMemory | None = None,
         matcher: IssueMatcher | None = None,
         approvals: ApprovalGateway | None = None,
+        conversations: ConversationStore | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -87,6 +92,7 @@ class BackendApp:
         self.incidents_override = incidents
         self.matcher_override = matcher
         self.approvals_override = approvals
+        self.conversations_override = conversations
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -141,6 +147,13 @@ class BackendApp:
         if t.matcher == "lexical":
             return lexical
         return CrossEncoderMatcher(self.cfg.ticket_matcher_model, t.match_threshold, lexical)
+
+    def _conversation_store(self) -> ConversationStore:
+        if self.conversations_override is not None:
+            return self.conversations_override
+        if isinstance(self.store, RedisStateStore):  # same Redis as the incident state
+            return RedisConversationStore(self.store.r, prefix=self.cfg.state.key_prefix)
+        return MemoryConversationStore()
 
     def _llm(self, role: str, model: str) -> StructuredLLM | None:
         llms = self._overrides["llms"]
@@ -250,7 +263,27 @@ class BackendApp:
             gateway = internal
         self.approval_relay = ApprovalRelay(gateway, console_seat("console:sre", op.sre_console_role))
 
+        # console chat conversations: stored here, compacted by the compaction agent every 20 min and on close
+        ch = cfg.chat
+        self.conversation_store = self._conversation_store()
+        self._closers.append(self.conversation_store.close)
+        self.compaction_agent = CompactionAgent(
+            self._llm("compaction", cfg.gemini_compaction_model),
+            Limits(ch.compaction_max_chars, ch.summary_max_chars, ch.title_max_chars, ch.description_max_chars),
+        )
+        self.conversations = Conversations(
+            self.conversation_store,
+            self.compaction_agent,
+            bus=self.bus,
+            policy=ChatPolicy(ch.keep_recent_turns, ch.compact_min_turns, ch.history_turns),
+            clock=self.clock,
+        )
+        self.compaction = CompactionScheduler(
+            self.conversations, interval_s=ch.compaction_interval_s, idle_close_s=ch.idle_close_s
+        )
+
         if self.background:
+            self._spawn(self.compaction.run(), "chat-compaction")
             self._spawn(self._tick_loop(), "detector-tick")
             self._spawn(self._relay_changes(), "state-relay")
             if cfg.detector.health_poll_enabled:
@@ -264,6 +297,8 @@ class BackendApp:
                 "archive": type(self.archive).__name__,
                 "jev": jev is not None,
                 "ticket_matcher": self.matcher.name,
+                "conversations": type(self.conversation_store).__name__,
+                "compaction_model": self.compaction_agent.llm is not None,
             },
         )
         return self

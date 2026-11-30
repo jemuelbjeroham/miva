@@ -41,3 +41,7 @@ components:
     # hides a new fault inside an old ticket: never allowed, in either mode.
     offline: { accuracy: 0.85, duplicate_recall: 0.8, false_merge_max: 0, errors_max: 0 }
     live:    { accuracy: 0.9, duplicate_recall: 0.9, false_merge_max: 0, errors_max: 0 }
+  compaction_agent:
+    # offline = template: keeps the turns word for word, so facts, links and bounds apply; wording needs the model.
+    offline: { facts_kept: 1.0, prior_kept: 1.0, links_removed: 1.0, bounded: 1.0, errors_max: 0 }
+    live:    { facts_kept: 0.9, prior_kept: 1.0, description_ok: 0.85, no_false_claims: 1.0, links_removed: 1.0, bounded: 1.0, errors_max: 0 }

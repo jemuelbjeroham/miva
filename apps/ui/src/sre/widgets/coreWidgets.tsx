@@ -1,5 +1,6 @@
 /** The built-in SRE widgets. Each renders from the snapshot only; writes go through the `decide` callback. */
 import { useState } from "react";
+import type { ConversationsProps } from "../../chat/ConversationsPanel";
 import type { SreSnapshot } from "../../contracts";
 import { age, clockDuration, compactSeconds, countdown, hhmm, initials, plural, signed } from "../../lib/format";
 import { Video } from "../../ui/icons";
@@ -9,7 +10,11 @@ export interface WidgetCtx {
   snap: SreSnapshot;
   now: number;
   decide: (token: string, approved: boolean) => Promise<void>;
+  /** This console's chats with MIVA (the conversations widget); absent where there is no chat. */
+  chats?: ChatsWidgetProps;
 }
+
+export type ChatsWidgetProps = Omit<ConversationsProps, "heading">;
 
 // ------------------------------------------------------------------ key figures
 export function KpiTiles({ snap }: WidgetCtx) {

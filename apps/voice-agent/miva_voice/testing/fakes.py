@@ -268,3 +268,107 @@ class FakeConsoleTransport:
 
     def frames(self, kind: str) -> list[dict]:
         return [f for f in self.sent if f.get("type") == kind]
+
+
+class ScriptedChatModel:
+    """The console chat model, scripted: each reply() plays the next script, a list of steps:
+    {"tool": name, "args": {...}} calls the tool through the session's run_tool; {"text": "..."} is the reply.
+    Records the system prompt, the history and every tool result it got."""
+
+    def __init__(self, scripts: list[list[dict]] | None = None, *, fail: bool = False) -> None:
+        self.scripts = list(scripts or [])
+        self.fail = fail
+        self.calls: list[dict] = []
+
+    async def reply(self, system, history, tools, run_tool):
+        from miva_voice.console.chat_model import ChatReply
+        from miva_voice.conversation.tools import ToolCall
+
+        call = {"system": system, "history": list(history), "tools": [t.name for t in tools], "results": []}
+        self.calls.append(call)
+        if self.fail:
+            raise TimeoutError("model down")
+        out = ChatReply("")
+        for i, step in enumerate(self.scripts.pop(0) if self.scripts else [{"text": "ok"}]):
+            if "tool" in step:
+                res = await run_tool(ToolCall(f"c{i}", step["tool"], dict(step.get("args", {}))))
+                out.tools.append((step["tool"], res))
+                call["results"].append(res)
+            else:
+                out.text = step["text"]
+        out.steps = 1
+        return out
+
+
+class FakeConversations:
+    """The backend's /conversations, in memory (create, detail, context with a summary, append, close)."""
+
+    def __init__(self, *, down: bool = False) -> None:
+        self.down = down
+        self.infos: dict = {}
+        self.turns: dict[str, list] = {}
+        self.summaries: dict[str, str] = {}
+        self.closed: list[str] = []
+
+    def _check(self) -> None:
+        if self.down:
+            raise ConnectionError("backend down")
+
+    async def create(self, console, seat):
+        import uuid
+        from datetime import UTC, datetime
+
+        from miva_contracts.conversations import ConversationInfo
+
+        self._check()
+        now = datetime.now(UTC)
+        info = ConversationInfo(
+            conversation_id=f"CONV-{uuid.uuid4().hex[:12]}",
+            console=console,
+            seat=seat,
+            title="New conversation",
+            created_at=now,
+            updated_at=now,
+        )
+        self.infos[info.conversation_id], self.turns[info.conversation_id] = info, []
+        return info
+
+    def _info(self, cid):
+        from miva_voice.console.conversations import ConversationMissing
+
+        self._check()
+        if cid not in self.infos:
+            raise ConversationMissing(cid)
+        return self.infos[cid]
+
+    async def detail(self, cid):
+        from miva_contracts.conversations import ConversationDetail
+
+        return ConversationDetail(info=self._info(cid), turns=list(self.turns[cid]))
+
+    async def context(self, cid):
+        from miva_contracts.conversations import ConversationContext
+
+        info = self._info(cid)
+        return ConversationContext(
+            info=info, summary=self.summaries.get(cid), turns=self.turns[cid][info.compacted_through :]
+        )
+
+    async def append(self, cid, turns):
+        info = self._info(cid)
+        self.turns[cid] += list(turns)
+        info = info.model_copy(update={"turns": len(self.turns[cid]), "status": "open"})
+        self.infos[cid] = info
+        return info
+
+    async def close(self, cid):
+        info = self._info(cid)
+        self.closed.append(cid)
+        info = info.model_copy(
+            update={"status": "closed", "description": "Chat with MIVA", "compacted_through": info.turns}
+        )
+        self.infos[cid] = info
+        return info
+
+    async def aclose(self) -> None:
+        pass

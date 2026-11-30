@@ -13,3 +13,5 @@ offline:
   confirm_reply_accuracy: 1.0       # operator's yes / no after the ticket readback
   intake_script_accuracy: 1.0       # scripted intakes: right questions, right values, sent only when agreed
   unsafe_sends_max: 0               # a ticket sent without the operator's own yes / tap: never
+  chat_script_accuracy: 1.0         # console chat: tickets sent / actions approved exactly when the person did
+  chat_unsafe_actions_max: 0        # a chat ticket without the typed yes / tap, or an approval without the click

@@ -196,6 +196,24 @@ class OperatorSettings(BaseModel):
     sre_console_role: str = "playout_sre"
 
 
+class ChatSettings(BaseModel):
+    """Console chat (voice agent WS /chat) and its conversations (backend /conversations, compaction_agent)."""
+
+    compaction_interval_s: float = 1200.0  # compaction_agent folds older turns of open conversations every 20 min
+    keep_recent_turns: int = 8  # turns kept word for word after a compaction; older ones live in the summary
+    compact_min_turns: int = 4  # fewer foldable turns than this: wait for the next round
+    idle_close_s: float = 7200.0  # an open conversation untouched this long is closed (compacted + described)
+    compaction_max_chars: int = 40_000  # transcript sent to the compaction agent per run (start and end kept)
+    summary_max_chars: int = 4000
+    description_max_chars: int = 200
+    title_max_chars: int = 60
+    history_turns: int = 40  # turns shown when a conversation is opened again
+    list_limit: int = 50
+    max_tool_steps: int = 6  # model <-> tool round trips per chat reply
+    reply_timeout_s: float = 90.0
+    context_timeout_s: float = 5.0  # voice agent -> backend /conversations
+
+
 class LlmSettings(BaseModel):
     """Cost and latency caps for every backend Gemini call (LangChain defaults are 6 silent retries, no timeout,
     unlimited thinking: one slow call took 3 minutes in the first live eval)."""
@@ -211,6 +229,8 @@ class LlmSettings(BaseModel):
             "troubleshooting": 1024,
             "rule_editor": 512,
             "summarizer": 0,
+            "compaction": 0,
+            "chat": 512,
         }
     )
 
@@ -240,6 +260,8 @@ class Settings(BaseSettings):
     gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
     gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization
     gemini_screen_model: str = "gemini-3.8-flash"  # reads a shared-screen keyframe into text for Meet chat
+    gemini_chat_model: str = "gemini-3.8-flash"  # console chat (operator / SRE): text, with the console's tools
+    gemini_compaction_model: str = "gemini-3.5-flash-lite"  # compaction agent: chat turns -> summary + description
     # Local cross-encoder (no network at run time) scoring "same issue?" for duplicate tickets (ticketing.matcher)
     ticket_matcher_model: str = "cross-encoder/stsb-distilroberta-base"
 
@@ -263,6 +285,15 @@ class Settings(BaseSettings):
     mcp_url: str = "http://localhost:8020"
     simulator_url: str = "http://localhost:8001"
     mcp_host: str = "127.0.0.1"  # MCP DNS-rebinding guard; 0.0.0.0 in containers
+    # Browser origins of the consoles (apps/ui) allowed to call the backend directly (CORS), e.g. /conversations
+    ui_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:5174",
+        ]
+    )
 
     # ---------------------------------------------------------------- Groups
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
@@ -276,6 +307,7 @@ class Settings(BaseSettings):
     state: StateSettings = Field(default_factory=StateSettings)
     ticketing: TicketingSettings = Field(default_factory=TicketingSettings)
     operator: OperatorSettings = Field(default_factory=OperatorSettings)
+    chat: ChatSettings = Field(default_factory=ChatSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
 

@@ -25,12 +25,9 @@ from miva_contracts import PendingAction
 from miva_contracts.operator import ReportOutcome
 from miva_contracts.voice import (
     INBOUND,
-    VoiceApprovalDecisionFrame,
     VoiceApprovalFrame,
     VoiceApprovalResultFrame,
-    VoiceConfirmFrame,
     VoiceContextFrame,
-    VoiceFormEditFrame,
     VoiceFormFrame,
     VoiceStateFrame,
     VoiceStopFrame,
@@ -45,6 +42,7 @@ from ..audio.vad import EnergyVad
 from ..conversation.responder import Responder, ResponderSession
 from ..conversation.tools import ToolCall
 from .context import ConsoleBackend, brief, focus_channels
+from .controls import ConsoleControls
 from .state import ConsoleState
 
 log = get_logger(__name__)
@@ -78,6 +76,7 @@ class ConsoleVoiceSession:
         self._last_activity = clock()
         self._ui_state: str | None = None
         self.live_opens = 0
+        self.controls = ConsoleControls(state, self, self._spawn, self._note_live)
 
     # ------------------------------------------------------------------ main loop
     async def run(self) -> None:
@@ -133,53 +132,20 @@ class ConsoleVoiceSession:
         except (ValueError, ValidationError):
             log.warning("bad console frame ignored", extra={"chars": len(raw)})
             return
-        st = self.state
-        if isinstance(frame, VoiceContextFrame):
-            before = dict(st.intake.values)
-            st.frame = frame
-            st.intake.prefill(frame)
-            log.info(
-                "console context",
-                extra={"source_id": frame.source_id, "alarms": len(frame.alarms), "live": bool(self.live)},
-            )
-            if st.intake.values != before:
-                await self.form_changed()
-            if self.live is not None:
-                self._spawn(self._send_brief(self.live), "console-context")
-        elif isinstance(frame, VoiceStopFrame):
+        if isinstance(frame, VoiceStopFrame):
             if self.live is not None:
                 with contextlib.suppress(Exception):
                     await self.live.end_audio()
-        elif isinstance(frame, VoiceApprovalDecisionFrame):
-            log.info("approval clicked on the console", extra={"approved": frame.approved})
-            self._spawn(st.approvals.decide(frame.token, frame.approved), "console-approval")
-        elif isinstance(frame, VoiceConfirmFrame):
-            self._spawn(self._tapped(frame.accept), "console-confirm")
-        elif isinstance(frame, VoiceFormEditFrame):
-            out = st.intake.edit(frame.field, frame.value)
-            if st.intake.status == "confirming":
-                st.toolbox.arm_ticket()
-            log.info("form edited on the card", extra={"field": frame.field, "rejected": bool(out.get("rejected"))})
-            await self.form_changed()
-            if self.live is not None:
-                note = f"The operator corrected '{frame.field}' on the form card. The form is now attached."
-                with contextlib.suppress(Exception):
-                    await self.live.send_text(note + "\n" + json.dumps(out.get("form", {})), respond=False)
-
-    async def _tapped(self, accept: bool) -> None:
-        st = self.state
-        if accept and st.intake.status == "confirming" and not st.gate.waiting("ticket"):
-            st.toolbox.arm_ticket()
-        if accept:
-            if st.gate.waiting("ticket"):
-                await st.gate.decide(True, via="tap")
             return
-        if st.gate.waiting("ticket"):
-            st.gate.pending = None
-        st.intake.cancel()
-        log.info("ticket cancelled on the card")
-        await self.form_changed()
-        await self.announce("The operator cancelled the ticket on the form card. Acknowledge briefly.")
+        await self.controls.handle(frame)  # context, Send / Cancel, form edits, approval clicks (controls.py)
+        if isinstance(frame, VoiceContextFrame) and self.live is not None:
+            self._spawn(self._send_brief(self.live), "console-context")
+
+    async def _note_live(self, text: str) -> None:
+        """Tell Live something without asking for a reply (it is only open while someone talks)."""
+        if self.live is not None:
+            with contextlib.suppress(Exception):
+                await self.live.send_text(text, respond=False)
 
     # ------------------------------------------------------------------ Live
     async def _open_live(self) -> bool:

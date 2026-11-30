@@ -37,7 +37,7 @@ function Card({ card, now, onDecide }: { card: VoiceApprovalCard; now: number; o
       </div>
       <span className="approval-title big">{p.readback}</span>
       <span className="muted small">
-        Asked by voice · {p.request.tool} · approvers: {p.approver_roles.map(role).join(" or ")}
+        Asked of MIVA (voice or chat) · {p.request.tool} · approvers: {p.approver_roles.map(role).join(" or ")}
       </span>
       {risk && <span className={`pill ${risk.cls}`} style={{ alignSelf: "flex-start" }}>{risk.label}</span>}
       {result ? (

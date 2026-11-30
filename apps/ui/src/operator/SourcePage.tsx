@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ChatContext, SourceState } from "../contracts";
 import { useAdapters } from "../state/adapters";
-import { useApprovalDecider, useChat, useNow, useOperatorSnapshot, useSourceDetail, useSources, useVoice } from "../state/hooks";
+import { useApprovalDecider, useConversation, useNow, useOperatorSnapshot, useSourceDetail, useSources, useVoice } from "../state/hooks";
 import { hhmm } from "../lib/format";
 import { ArrowLeft, Mic, Send, Square } from "../ui/icons";
 import { OffsetChart } from "./OffsetChart";
@@ -64,7 +64,7 @@ export function SourcePage({ sourceId }: { sourceId: string }) {
     () => ({ console: "operator", source_id: sourceId, ...(detail.data?.incident_id ? { incident_id: detail.data.incident_id } : {}) }),
     [sourceId, detail.data?.incident_id],
   );
-  const chat = useChat(adapters.operatorChat, context);
+  const chat = useConversation("operator", context); // the operator console's conversation, scoped to this source
   const voice = useVoice((t) => chat.addTurn(t));
   useEffect(() => {
     adapters.voice.setContext(context);

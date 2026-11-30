@@ -1,12 +1,12 @@
 /**
- * Live adapters for the backend (REST + WebSockets + SSE chat). Route list: apps/ui/README.md.
+ * Live adapters for the backend (REST + WebSockets). Route list: apps/ui/README.md.
  * All requests send cookies (`credentials: "include"`): identity comes from the session, never from the body.
  */
 import type {
-  ChatContext,
   ChatEvent,
-  ChatTurn,
   ConsoleFrame,
+  ConsoleKind,
+  ConversationInfo,
   OperatorSnapshot,
   SourceDetail,
   SourceState,
@@ -20,8 +20,8 @@ import type {
 import { toWs } from "../../config";
 import { errorMessage, newTraceId, nullLogger, traceparent, type Logger } from "../../lib/log";
 import type {
+  ConversationStore,
   LinkStatus,
-  MivaChat,
   OperatorDataSource,
   SourceFeed,
   SreDataSource,
@@ -69,6 +69,16 @@ export class Http {
   async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const r = await this.send("GET", path, { credentials: "include", signal });
     return (await r.json()) as T;
+  }
+
+  /** PATCH / DELETE (and anything else) with an optional JSON body. */
+  async request(method: string, path: string, body?: unknown): Promise<Response> {
+    return this.send(method, path, {
+      method,
+      credentials: "include",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   }
 
   async post(path: string, body: unknown, init: RequestInit = {}): Promise<Response> {
@@ -282,24 +292,24 @@ export async function* parseSse(body: ReadableStream<Uint8Array>): AsyncIterable
 }
 
 /** POST {path} {history, text, context} -> text/event-stream. `/sre/chat` or `/operator/chat`. */
-export class HttpChat implements MivaChat {
+/** The console's conversations (backend /conversations): list, rename, delete. Chat itself runs on WS /chat. */
+export class HttpConversations implements ConversationStore {
   private readonly http: Http;
 
-  constructor(
-    baseUrl: string,
-    fetcher: Fetch = defaultFetch,
-    private readonly path = "/sre/chat",
-    log: Logger = nullLogger,
-  ) {
+  constructor(baseUrl: string, fetcher: Fetch = defaultFetch, log: Logger = nullLogger) {
     this.http = new Http(baseUrl, fetcher, log);
   }
 
-  async *send(history: ChatTurn[], text: string, signal?: AbortSignal, context?: ChatContext): AsyncIterable<ChatEvent> {
-    const r = await this.http.post(this.path, { history, text, context: context ?? null }, {
-      signal,
-      headers: { Accept: "text/event-stream" },
-    });
-    if (!r.body) throw new HttpError(r.status, "empty reply");
-    yield* parseSse(r.body);
+  list(console: ConsoleKind, signal?: AbortSignal): Promise<ConversationInfo[]> {
+    return this.http.get<ConversationInfo[]>(`/conversations?console=${console}&limit=50`, signal);
+  }
+
+  async rename(conversationId: string, title: string): Promise<ConversationInfo> {
+    const r = await this.http.request("PATCH", `/conversations/${encodeURIComponent(conversationId)}`, { title });
+    return (await r.json()) as ConversationInfo;
+  }
+
+  async remove(conversationId: string): Promise<void> {
+    await this.http.request("DELETE", `/conversations/${encodeURIComponent(conversationId)}`);
   }
 }

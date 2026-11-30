@@ -55,6 +55,10 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `operator/desk.py` | Report → incident → severity → ticket; bridge on request | none |
 | `operator/oncall.py` | On-call rota (`policies/oncall.yaml`) + paging with a per-channel dedupe window | none |
 | `operator/context.py` | Voice context for the channels on screen; recent logs per channel | none |
+| `conversations/store.py` | Console chat conversations: header + summary, append-only turns (memory or Redis, next to the incident state) | none |
+| `conversations/service.py` | Create, append, context (summary + recent turns), rename, delete, compact, close; one writer per field, a lock per conversation | none |
+| `conversations/scheduler.py` | Every `chat.compaction_interval_s` (20 min): compact open chats, close chats idle for `chat.idle_close_s` | none |
+| `agents/compaction_agent.py` | Chat turns + summary so far → rolling summary; on close also a title and a short description (scrubbed, cut to size; template fallback) | Gemini |
 
 ## Rules the code enforces
 - **Each incident state section has exactly one writer** (`SECTION_OWNERS`). Writing another agent's section raises.
@@ -141,4 +145,15 @@ curl localhost:8000/incidents
 | `GET /channels/{channel}/logs?minutes=&limit=` | `ChannelLogs` from the detector window (messages are untrusted) |
 | `POST /sre/approvals/{token}` | `ApprovalDecision` → `ActionResult`: the SRE console's Approve / Reject (HITL), relayed to MCP `/internal/approvals` with the console seat as approver (`approvals.py`, `clients/mcp_internal.py`) |
 
-The operator routes are for the MCP server and the voice agent: bearer `MEET_BOT_TOKEN` when it is set.
+| `POST /conversations` | `NewConversation` → `ConversationInfo` (voice agent, when a chat starts) |
+| `POST /conversations/{id}/turns` | `ConversationTurns` → `ConversationInfo` (a closed chat reopens) |
+| `GET /conversations/{id}/context` | → `ConversationContext`: compacted summary + the turns after it, for the chat model |
+| `GET /conversations/{id}` | → `ConversationDetail` (header + latest turns) |
+| `GET /conversations?console=sre\|operator` | → `ConversationInfo[]`, newest first (the conversations widget) |
+| `PATCH /conversations/{id}` | `RenameConversation` → `ConversationInfo` (the compaction agent never retitles it again) |
+| `DELETE /conversations/{id}` | → 204 (turns and summary gone) |
+| `POST /conversations/{id}/close` | → `ConversationInfo` closed, with the compaction agent's description |
+
+The operator routes and the conversation writes (`POST /conversations`, `/turns`, `GET /context`) are for the MCP
+server and the voice agent: bearer `MEET_BOT_TOKEN` when it is set. The consoles call the conversation list, detail,
+rename, delete and close routes from the browser (CORS for `ui_origins`).

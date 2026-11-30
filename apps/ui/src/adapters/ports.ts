@@ -7,6 +7,9 @@ import type {
   ChatEvent,
   ChatTurn,
   ConsoleFrame,
+  ConsoleKind,
+  ConversationInfo,
+  ConversationTurn,
   FormField,
   OperatorSnapshot,
   PendingAction,
@@ -41,7 +44,7 @@ export interface ApprovalDecider {
   decide(token: string, approved: boolean): Promise<void>;
 }
 
-/** Text chat with MIVA. Streams the reply; a reply may carry a drafted widget. */
+/** Sample-mode text replies (mock adapters only). Streams the reply; a reply may carry a drafted widget. */
 export interface MivaChat {
   send(history: ChatTurn[], text: string, signal?: AbortSignal, context?: ChatContext): AsyncIterable<ChatEvent>;
 }
@@ -51,14 +54,11 @@ export type VoiceState = "idle" | "connecting" | "listening" | "thinking" | "spe
 /** What the speaker is looking at: the console, the selected source / incident, and the alarms on screen. */
 export type VoiceContext = Omit<VoiceContextFrame, "type">;
 
-/** Push-to-talk voice session with MIVA (console seat), plus the ticket form MIVA fills in by asking. */
-export interface VoiceLink {
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  /** Sent when the session opens and whenever it changes (MIVA refreshes its context). */
-  setContext(context: VoiceContext): void;
-  onState(cb: (state: VoiceState, detail?: string) => void): Unsubscribe;
-  onTranscript(cb: (turn: ChatTurn, final: boolean) => void): Unsubscribe;
+/**
+ * The cards MIVA's console agent drives, by voice or by chat alike: the ticket form it fills in by asking, and the
+ * approval cards for actions waiting for a person (human in the loop).
+ */
+export interface ConsoleCards {
   /** The ticket form as MIVA fills it in (checked by the voice agent's code). */
   onForm(cb: (form: TicketFormView) => void): Unsubscribe;
   /** The ticket was sent: what the backend did with it. */
@@ -71,8 +71,53 @@ export interface VoiceLink {
   onApproval(cb: (pending: PendingAction) => void): Unsubscribe;
   /** What happened after Approve / Reject (or expiry). */
   onApprovalResult(cb: (result: VoiceApprovalResult) => void): Unsubscribe;
-  /** Approve / Reject clicked on the card. The only way to approve: speech never does. */
+  /** Approve / Reject clicked on the card. The only way to approve: speech or chat text never does. */
   decideApproval(token: string, approved: boolean): Promise<void>;
+}
+
+/** Push-to-talk voice session with MIVA (console seat), plus the ticket form and approval cards. */
+export interface VoiceLink extends ConsoleCards {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  /** Sent when the session opens and whenever it changes (MIVA refreshes its context). */
+  setContext(context: VoiceContext): void;
+  onState(cb: (state: VoiceState, detail?: string) => void): Unsubscribe;
+  onTranscript(cb: (turn: ChatTurn, final: boolean) => void): Unsubscribe;
+}
+
+export type ChatState = "idle" | "connecting" | "ready" | "thinking" | "closing" | "offline";
+
+/** A reply from MIVA in the chat. Sample mode may attach a drafted widget. */
+export interface ChatReply extends ChatTurn {
+  widget?: WidgetSpec;
+}
+
+/**
+ * Text chat with the console's MIVA agent (WS /chat on the voice agent): the same tools, ticket form and approval
+ * cards as voice. The conversation is stored on the backend under its id and compacted there.
+ */
+export interface ChatLink extends ConsoleCards {
+  /** Connect to a stored conversation (its turns arrive in `onConversation`), or `null`: a new one starts with
+   * the first message. */
+  open(console: ConsoleKind, conversationId: string | null): Promise<void>;
+  /** Send what the person typed (connects first if needed). */
+  send(text: string): Promise<void>;
+  setContext(context: VoiceContext): void;
+  /** Close the conversation: MIVA finishes, the compaction agent writes its description. Resolves with it. */
+  close(): Promise<ConversationInfo | null>;
+  /** Leave without closing (page change): the conversation stays open on the backend. */
+  disconnect(): void;
+  /** The conversation's header; `turns` is set when it was (re)opened, null on later header changes. */
+  onConversation(cb: (info: ConversationInfo, turns: ConversationTurn[] | null) => void): Unsubscribe;
+  onReply(cb: (reply: ChatReply) => void): Unsubscribe;
+  onState(cb: (state: ChatState, detail?: string) => void): Unsubscribe;
+}
+
+/** The console's conversations (backend /conversations): the conversations widget. */
+export interface ConversationStore {
+  list(console: ConsoleKind, signal?: AbortSignal): Promise<ConversationInfo[]>;
+  rename(conversationId: string, title: string): Promise<ConversationInfo>;
+  remove(conversationId: string): Promise<void>;
 }
 
 // ------------------------------------------------------------------ SRE console
@@ -126,12 +171,13 @@ export interface OperatorDataSource extends ConsoleEvents, ApprovalDecider {
 export interface Adapters {
   mode: "mock" | "live";
   sre: SreDataSource;
-  chat: MivaChat; // SRE console chat
   layout: LayoutStore;
   operator: OperatorDataSource;
   sources: SourceFeed;
-  operatorChat: MivaChat;
   voice: VoiceLink;
+  /** Text chat with the console's MIVA (operator or SRE, chosen when a conversation opens). */
+  chat: ChatLink;
+  conversations: ConversationStore;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
 }

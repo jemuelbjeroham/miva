@@ -135,3 +135,18 @@ goes back on the card (`approval_result`) and to Live as a system note. A spoken
 console the ticket form skips the spoken yes too: the console approval is the confirmation. Waiting cards are
 shown again after the mic is switched off and on. Logs: `approval card shown`, `approval clicked on the console`,
 `approval decided` (tool, status, ms).
+
+## Console chat (`miva_voice/console/chat.py`, `WS /chat/{conversation_id | new}`)
+The console's MIVA in text: same profile, MCP endpoint, `ConsoleToolbox`, ticket form, ConfirmGate and approval
+cards as voice (`console/controls.py` handles Send / Cancel, form edits and approval clicks for both channels).
+Prompts: `operator_chat.md`, `sre_chat.md`. Model: `GeminiChatModel` (`console/chat_model.py`, google-genai, manual
+tool loop, the same tool declarations as Live, at most `chat.max_tool_steps` round trips).
+- The conversation is the backend's (`console/conversations.py` → `/conversations`): every turn is stored (person,
+  MIVA, tool status without its output, MIVA's system notes); before each reply the model gets the backend facts,
+  the compacted summary (fenced) and the turns after it. The backend's compaction_agent keeps it short.
+- A typed clear "yes" goes to the ConfirmGate like a spoken one (operator ticket / page). On the SRE console every
+  action waits for the approval card; typing "approve" does nothing.
+- `close` frame: replies in flight finish, then the backend closes the conversation (summary + description).
+- Backend down: the chat still answers, unsaved ("Unsaved conversation"). A new chat's state is re-keyed to its id,
+  so a reconnect keeps the form and cards. Logs: `chat message`, `chat tool call`, `chat reply` (tools, steps, ms),
+  `conversation resumed`, never what was typed.

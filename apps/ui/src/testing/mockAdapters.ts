@@ -3,6 +3,7 @@ import type { Adapters, LayoutStore, StoredLayout } from "../adapters/ports";
 import { MockChat, MockSreData, MockVoice } from "../adapters/mock/mockAdapters";
 import { Logger, MemorySink } from "../lib/log";
 import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "../adapters/mock/mockOperator";
+import { MockChatLink } from "../adapters/mock/mockChat";
 
 export class MemoryLayout implements LayoutStore {
   saved: StoredLayout | null = null;
@@ -17,15 +18,16 @@ export class MemoryLayout implements LayoutStore {
 export function testAdapters(overrides: Partial<Adapters> = {}): Adapters & { feed: MockSourceFeed; logs: MemorySink } {
   const feed = new MockSourceFeed(Date.now, 0);
   const logs = new MemorySink();
+  const chat = new MockChatLink({ sre: new MockChat(0), operator: new MockOperatorChat(feed, 0) });
   return {
     mode: "mock",
     sre: new MockSreData(Date.now, 0, 0),
-    chat: new MockChat(0),
     layout: new MemoryLayout(),
     operator: new MockOperatorData(feed, Date.now, 0),
     sources: feed,
-    operatorChat: new MockOperatorChat(feed, 0),
     voice: new MockVoice(0),
+    chat,
+    conversations: chat.store,
     log: new Logger([logs], "test-session", "debug"),
     feed,
     logs,

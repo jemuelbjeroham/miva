@@ -1,5 +1,6 @@
 """Operator confirmation, decided by code: an action that needs a "yes" (send the ticket, page on-call) waits
-here until the operator says yes / no (their own transcribed words) or taps Send / Cancel on the console.
+here until the operator says yes / no (their own transcribed words, or what they typed in the chat) or taps
+Send / Cancel on the console.
 
 The model can ask for confirmation, but it can never give it: there is no tool that confirms, and a "yes" only
 counts if it is the operator's own speech that arrived after the readback was set. Anything unclear ("yes but
@@ -72,7 +73,7 @@ class ConfirmGate:
             return False
         return p is not None and (kind is None or p.kind == kind)
 
-    async def decide(self, accept: bool, *, via: Literal["voice", "tap"]) -> str | None:
+    async def decide(self, accept: bool, *, via: Literal["voice", "text", "tap"]) -> str | None:
         """Run or drop the waiting action. Returns its kind, or None if nothing was waiting."""
         if not self.waiting():
             return None
@@ -85,11 +86,12 @@ class ConfirmGate:
             p.on_decline()
         return p.kind
 
-    async def heard(self, operator_text: str) -> str | None:
-        """The operator's own words (input transcription). A clear yes / no decides; anything else waits."""
+    async def heard(self, operator_text: str, *, via: Literal["voice", "text"] = "voice") -> str | None:
+        """The operator's own words (their transcribed speech, or what they typed in the console chat).
+        A clear yes / no decides; anything else waits."""
         if not self.waiting():
             return None
         reply = classify_reply(operator_text)
         if reply is None:
             return None
-        return await self.decide(reply == "yes", via="voice")
+        return await self.decide(reply == "yes", via=via)

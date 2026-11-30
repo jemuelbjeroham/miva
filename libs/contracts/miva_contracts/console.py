@@ -124,7 +124,7 @@ class SreSnapshot(_Wire):
 class ConsoleEvent(_Wire):
     """Frame on WS /events. Consoles refetch their snapshot when one arrives."""
 
-    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch", "summary"]
+    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch", "summary", "conversation"]
     incident_id: str | None = None
     ts: datetime
 

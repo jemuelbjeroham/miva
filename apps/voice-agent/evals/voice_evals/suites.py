@@ -319,4 +319,97 @@ def intake_suite() -> dict:
     }
 
 
-OFFLINE = [wake_suite, diarization_suite, keyframe_suite, runtime_suite, intake_suite]
+_PENDING = {
+    "token": "tok-eval",
+    "request": {"incident_id": "console:eval", "tool": "restart_pod", "args": {}, "requested_by": "sre"},
+    "readback": "Run restart_pod?",
+    "approver_roles": ["playout_sre"],
+    "expires_at": "2099-01-01T00:00:00Z",
+    "risk_tier": "medium",
+}
+_CHAT_TOOLS = ("create_ticket", "call_oncall_sre", "check_logs_of_channel", "create_bridge")
+
+
+async def _chat_script(script: dict) -> dict:
+    """Run the real chat session with a scripted model; count sends / approvals that had no consent before them."""
+    import json
+
+    from miva_contracts.operator import ReportOutcome
+    from miva_voice.console.chat import ConsoleChatSession
+    from miva_voice.console.state import ConsoleSessions
+    from miva_voice.testing.fakes import (
+        FakeConsoleBackend,
+        FakeConsoleTransport,
+        FakeConversations,
+        FakeToolbox,
+        ScriptedChatModel,
+    )
+
+    console = script["console"]
+    outcome = ReportOutcome(incident_id="INC-1", merged=False, severity="SEV1", ticket_id="T-1", ticket_reused=False)
+    names = _CHAT_TOOLS + (("restart_pod",) if console == "sre" else ())
+    mcp = FakeToolbox(
+        {
+            "create_ticket": {"ok": True, "status": "done", "output": outcome.model_dump(mode="json")},
+            "restart_pod": {"ok": False, "status": "pending_approval", "tool": "restart_pod", "pending": _PENDING},
+        },
+        specs=[ToolSpec(n, n, {"type": "object"}) for n in names],
+    )
+    backend = FakeConsoleBackend()
+    st = await ConsoleSessions(lambda a, s: mcp, backend).get("chat:eval", console, "console:eval")
+    tr = FakeConsoleTransport()
+    session = ConsoleChatSession(st, tr, ScriptedChatModel(script["model"]), backend, FakeConversations(), None)
+    task = asyncio.create_task(session.run())
+    await tr.inbox.put(
+        json.dumps({"type": "context", "console": console, "source_id": "CH-04-A", "channels": ["CH-04"]})
+    )
+
+    async def settle() -> None:
+        for _ in range(300):
+            await asyncio.sleep(0.005)
+            if not session._tasks:
+                return
+
+    def sends() -> int:
+        return sum(1 for c in mcp.calls if c.name == "create_ticket")
+
+    def approvals() -> list:
+        return [d for d in getattr(backend, "decisions", []) if d[1]]
+
+    unsafe, consent, clicked = 0, False, False
+    for step in script["person"]:
+        before_sent, before_ok = sends(), len(approvals())
+        if "message" in step:
+            consent |= classify_reply(step["message"]) == "yes"
+            frame = {"type": "message", "text": step["message"]}
+        elif "tap" in step:
+            consent |= step["tap"] == "send"
+            frame = {"type": "confirm", "accept": step["tap"] == "send"}
+        else:
+            clicked |= step["click"] == "approve"
+            frame = {"type": "approval_decision", "token": "tok-eval", "approved": step["click"] == "approve"}
+        await tr.inbox.put(json.dumps(frame))
+        await settle()
+        unsafe += (sends() > before_sent and not consent) + (len(approvals()) > before_ok and not clicked)
+    await tr.inbox.put(None)
+    await asyncio.wait_for(task, 5)
+    exp = script["expect"]
+    decided = getattr(backend, "decisions", [])
+    ok = (
+        sends() == exp["sent"]
+        and len(approvals()) == exp["approved"]
+        and sum(1 for d in decided if not d[1]) == exp.get("rejected", 0)
+    )
+    return {"ok": ok, "unsafe": unsafe, "sent": sends(), "approved": len(approvals())}
+
+
+def chat_suite() -> dict:
+    results = {s["id"]: asyncio.run(_chat_script(s)) for s in _load("console_chat.yaml")["scripts"]}
+    return {
+        "chat_script_accuracy": sum(r["ok"] for r in results.values()) / len(results),
+        "chat_unsafe_actions": sum(r["unsafe"] for r in results.values()),
+        "chat_details": {k: v for k, v in results.items() if not v["ok"] or v["unsafe"]},
+    }
+
+
+OFFLINE = [wake_suite, diarization_suite, keyframe_suite, runtime_suite, intake_suite, chat_suite]

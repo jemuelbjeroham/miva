@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ChatContext, ConsoleAlarm, SourceState } from "../contracts";
+import type { ConsoleAlarm, SourceState } from "../contracts";
 import type { VoiceContext } from "../adapters/ports";
 import { useAdapters, useLog } from "../state/adapters";
-import { useApprovalDecider, useChat, useNow, useOperatorSnapshot, useSources, useTicketForm, useVoice } from "../state/hooks";
+import {
+  useApprovalDecider,
+  useConversation,
+  useConversationList,
+  useNow,
+  useOperatorSnapshot,
+  useSources,
+  useTicketForm,
+  useVoice,
+} from "../state/hooks";
+import { ConversationsPanel } from "../chat/ConversationsPanel";
 import { MivaDock } from "../sre/MivaDock";
 import { AlarmsPanel, ApprovalCard, BridgeCard, OperatorTopBar, SourceList } from "./panels";
 import { SourceTile } from "./SourceTile";
@@ -57,19 +67,28 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
   const snap = useOperatorSnapshot(layoutId);
   const { sources, byId, link: sourcesLink, error: sourcesError } = useSources();
 
-  const context: ChatContext = useMemo(() => ({ console: "operator", ...(selected ? { source_id: selected } : {}) }), [selected]);
-  const chat = useChat(adapters.operatorChat, context);
-  const voice = useVoice((t) => chat.addTurn(t));
-  const ticket = useTicketForm();
-
   const layout = snap.data?.layout ?? null;
   const onWall = useMemo(() => new Set(layout?.cells.map((c) => c.source_id) ?? []), [layout]);
   const voiceCtx = useMemo(() => voiceContext(selected, sources, onWall), [selected, sources, onWall]);
   const voiceKey = JSON.stringify([voiceCtx.source_id, voiceCtx.channels, voiceCtx.alarms?.map((a) => [a.source_id, a.kind, a.severity])]);
-  useEffect(() => {
-    adapters.voice.setContext(voiceCtx);
-    // keyed on what is on screen (selection, channels, alarms), not on every meter tick
-  }, [adapters.voice, voiceKey]);
+  // what is on screen (selection, channels, alarms), not every meter tick: the same context for voice and chat
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const screen = useMemo(() => voiceCtx, [voiceKey]);
+  useEffect(() => adapters.voice.setContext(screen), [adapters.voice, screen]);
+  const chat = useConversation("operator", screen);
+  const chats = useConversationList("operator", chat.info);
+  const [closingId, setClosingId] = useState<string | null>(null);
+  const closeChat = async () => {
+    setClosingId(chat.info?.conversation_id ?? null);
+    try {
+      await chat.close();
+    } finally {
+      setClosingId(null);
+      void chats.refresh();
+    }
+  };
+  const voice = useVoice((t) => chat.addTurn(t));
+  const ticket = useTicketForm();
   const { columns, tiles } = arrangeTiles(view, layout, byId, sources);
   const head = sources.length ? wallHeadline(sources, onWall) : null;
   const sel = selected ? byId.get(selected) : undefined;
@@ -165,6 +184,22 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
           <AlarmsPanel sources={sources} now={now} onSelect={setSelected} />
           {snap.data?.approvals.map((a) => <ApprovalCard key={a.token} approval={a} seat={snap.data!.seat} now={now} onDecide={decide} />)}
           {snap.data?.bridges.map((b) => <BridgeCard key={b.incident_id} bridge={b} now={now} />)}
+          <div className="panel">
+            <ConversationsPanel
+              items={chats.items}
+              error={chats.error}
+              currentId={chat.info?.conversation_id ?? null}
+              closingId={closingId}
+              now={now}
+              limit={6}
+              onOpen={(id) => void chat.open(id)}
+              onRename={chats.rename}
+              onDelete={async (id) => {
+                await chats.remove(id);
+                chat.forget(id);
+              }}
+            />
+          </div>
         </aside>
       </div>
 
@@ -173,7 +208,9 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
         busy={chat.busy}
         onSend={(t) => void chat.send(t)}
         onStop={chat.stop}
-        onClear={chat.clear}
+        onClear={() => void closeChat()}
+        conversationTitle={chat.info?.title ?? null}
+        closing={!!closingId}
         voiceState={voice.state}
         voiceDetail={voice.detail}
         voiceActive={voice.active}

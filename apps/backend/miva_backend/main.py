@@ -23,6 +23,16 @@ Operator desk (MCP operator tools and the voice agent's console session; bearer 
 - GET  /channels/{channel}/logs         -> recent log lines from the detector window (UNTRUSTED messages)
 - POST /sre/approvals/{token}           <- Approve / Reject on the SRE console (HITL) -> MCP /internal/approvals
 
+Console chat conversations (the voice agent's chat session writes; the consoles list, rename, delete and close):
+- POST   /conversations                      <- chat started (service token): new conversation id
+- POST   /conversations/{id}/turns           <- turns of the chat (service token)
+- GET    /conversations/{id}/context         -> compacted summary + recent turns for the chat model (service token)
+- GET    /conversations/{id}                 -> header + latest turns (opened again)
+- GET    /conversations?console=sre|operator -> the console's conversations widget (newest first)
+- PATCH  /conversations/{id}                 <- rename
+- DELETE /conversations/{id}                 <- delete (turns and summary)
+- POST   /conversations/{id}/close           <- closed: compaction_agent folds it and writes the description
+
 Identity: there is no sign-in yet, so acknowledgements, reviews, closes and rule requests are recorded as
 "console:unverified". The voice agent's transcript post carries the shared bearer token (MEET_BOT_TOKEN) when set.
 When auth lands, the identity comes from the session here, never from the request body.
@@ -49,8 +59,20 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.middleware.cors import CORSMiddleware
+from miva_config import settings
 from miva_contracts import ActionResult, LogEvent
 from miva_contracts.console import ApprovalDecision, CloseIncidentRequest, SummaryDecision, SummaryForReview
+from miva_contracts.conversations import (
+    CONVERSATION_ID_PATTERN,
+    ConsoleKind,
+    ConversationContext,
+    ConversationDetail,
+    ConversationInfo,
+    ConversationTurns,
+    NewConversation,
+    RenameConversation,
+)
 from miva_contracts.incident import (
     AlertSection,
     IncidentState,
@@ -77,12 +99,14 @@ from pydantic import BaseModel, Field
 
 from .agents.summarizer import SummaryNotPending
 from .application import BackendApp
+from .conversations.service import UnknownConversation
 from .detector.rule_editor import RuleEditorUnavailable
 from .orchestrator.controller import CloseRefused
 from .state.store import UnknownIncident
 
 log = get_logger(__name__)
 UNVERIFIED = "console:unverified"
+ConvId = Annotated[str, Path(pattern=CONVERSATION_ID_PATTERN)]
 
 
 class IngestResult(BaseModel):
@@ -107,6 +131,15 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
                 yield
 
     app = FastAPI(title="MIVA backend", lifespan=lifespan)
+    # The consoles call some routes from the browser (conversations widget). Explicit origins only; the session
+    # cookie will carry the seat once seats sign in (identity never comes from a body).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings().ui_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "Accept", "traceparent"],
+    )
 
     def be(request: Request) -> BackendApp:
         return request.app.state.backend
@@ -255,6 +288,63 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     async def sre_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:
         log.info("approval decision received", extra={"approved": body.approved})
         return await be(request).approval_relay.decide(token, body.approved)
+
+    # ------------------------------------------------------------------ console chat conversations
+    def _missing() -> HTTPException:
+        return HTTPException(404, "conversation not found")
+
+    @app.post("/conversations", status_code=201, dependencies=[Depends(service_token)])
+    async def new_conversation(body: NewConversation, request: Request) -> ConversationInfo:
+        return await be(request).conversations.create(body.console, body.seat, body.title)
+
+    @app.post("/conversations/{conversation_id}/turns", dependencies=[Depends(service_token)])
+    async def add_turns(conversation_id: ConvId, body: ConversationTurns, request: Request) -> ConversationInfo:
+        try:
+            return await be(request).conversations.append(conversation_id, body.turns)
+        except UnknownConversation:
+            raise _missing() from None
+
+    @app.get("/conversations/{conversation_id}/context", dependencies=[Depends(service_token)])
+    async def conversation_context(conversation_id: ConvId, request: Request) -> ConversationContext:
+        try:
+            return await be(request).conversations.context(conversation_id)
+        except UnknownConversation:
+            raise _missing() from None
+
+    @app.get("/conversations")
+    async def list_conversations(
+        request: Request, console: ConsoleKind, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    ) -> list[ConversationInfo]:
+        return await be(request).conversations.list(console, limit)
+
+    @app.get("/conversations/{conversation_id}")
+    async def conversation_detail(conversation_id: ConvId, request: Request) -> ConversationDetail:
+        try:
+            return await be(request).conversations.detail(conversation_id)
+        except UnknownConversation:
+            raise _missing() from None
+
+    @app.patch("/conversations/{conversation_id}")
+    async def rename_conversation(
+        conversation_id: ConvId, body: RenameConversation, request: Request
+    ) -> ConversationInfo:
+        try:
+            return await be(request).conversations.rename(conversation_id, body.title)
+        except UnknownConversation:
+            raise _missing() from None
+
+    @app.delete("/conversations/{conversation_id}", status_code=204)
+    async def delete_conversation(conversation_id: ConvId, request: Request) -> Response:
+        if not await be(request).conversations.delete(conversation_id):
+            raise _missing()
+        return Response(status_code=204)
+
+    @app.post("/conversations/{conversation_id}/close")
+    async def close_conversation(conversation_id: ConvId, request: Request) -> ConversationInfo:
+        try:
+            return await be(request).conversations.close(conversation_id)
+        except UnknownConversation:
+            raise _missing() from None
 
     @app.websocket("/events")
     async def events(ws: WebSocket) -> None:

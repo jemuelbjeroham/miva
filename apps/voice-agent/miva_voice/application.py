@@ -14,6 +14,7 @@ Live response pump, timers) under a Supervisor; CPU-bound work (pHash, JPEG) run
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -27,7 +28,10 @@ from playwright.async_api import Page
 
 from .audio.ring_buffer import RollingAudioBuffer
 from .audio.vad import EnergyVad, VadSegmenter
+from .console.chat import ChatTransport, ConsoleChatSession
+from .console.chat_model import ChatModel, GeminiChatModel
 from .console.context import ConsoleBackend, HttpConsoleBackend
+from .console.conversations import ConversationBackend, HttpConversations
 from .console.session import ConsoleTransport, ConsoleVoiceSession
 from .console.state import Console, ConsoleSessions
 from .console.tools import RawToolbox
@@ -86,6 +90,8 @@ class Ports:
     reporter: MeetingReporter | None = None  # None: POST the transcript to the backend (learning loop)
     console_backend: ConsoleBackend | None = None  # None: GET {backend_url}/operator/voice-context
     console_toolbox: Callable[[Settings, str, str], RawToolbox] | None = None  # (cfg, agent, scope); None: MCP
+    chat_model: ChatModel | None = None  # console chat; None: Gemini (gemini_chat_model)
+    conversations: ConversationBackend | None = None  # None: the backend's /conversations
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
@@ -124,6 +130,8 @@ class VoiceAgentApplication:
         self.consoles = ConsoleSessions(
             self._console_toolbox, self.console_backend, ttl_s=self.cfg.operator.session_ttl_s
         )
+        self.conversations: ConversationBackend = self.ports.conversations or HttpConversations(self.cfg)
+        self.chat_model: ChatModel = self.ports.chat_model or GeminiChatModel(self.cfg)
         log.info("voice agent ready", extra={"selectors": self.selectors.name, "audio": self.cfg.meet.audio_backend})
         return self
 
@@ -148,12 +156,34 @@ class VoiceAgentApplication:
                 idle_close_s=self.cfg.conversation.transcriber_idle_close_s,
             ).run()
 
+    async def chat(self, conversation_id: str | None, console: Console, seat: str, transport: ChatTransport) -> None:
+        """One console chat connection (WS /chat/{conversation_id}); None starts a new conversation."""
+        key = f"chat:{conversation_id or 'new-' + uuid.uuid4().hex[:12]}"
+        state = await self.consoles.get(key, console, seat)
+
+        def opened(cid: str) -> None:
+            if key != f"chat:{cid}":
+                self.consoles.rekey(key, f"chat:{cid}")
+
+        with bind_context(session_id=key[:24], console=console):
+            await ConsoleChatSession(
+                state,
+                transport,
+                self.chat_model,
+                self.console_backend,
+                self.conversations,
+                conversation_id,
+                reply_timeout_s=self.cfg.chat.reply_timeout_s,
+                on_open=opened,
+            ).run()
+
     async def __aexit__(
         self, et: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None
     ) -> None:
         await self.leave()
         await self.consoles.aclose()
         await self.console_backend.aclose()
+        await self.conversations.aclose()
         aclose = getattr(self.reporter, "aclose", None)
         if aclose is not None:
             await aclose()

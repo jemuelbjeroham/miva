@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  ChatContext,
   ChatTurn,
+  ConsoleKind,
+  ConversationInfo,
   FormField,
   OperatorSnapshot,
   PendingAction,
@@ -15,7 +16,16 @@ import type {
   VoiceApprovalResult,
   WidgetSpec,
 } from "../contracts";
-import type { ApprovalDecider, ConsoleEvents, LinkStatus, MivaChat, StoredLayout, VoiceState } from "../adapters/ports";
+import type {
+  ApprovalDecider,
+  ChatState,
+  ConsoleCards,
+  ConsoleEvents,
+  LinkStatus,
+  StoredLayout,
+  VoiceContext,
+  VoiceState,
+} from "../adapters/ports";
 import { errorMessage, type Logger } from "../lib/log";
 import { isWidgetSpec } from "../sre/widgets/customQuery";
 import { DEFAULT_LAYOUT, sanitize } from "../sre/layout";
@@ -230,86 +240,230 @@ export interface ChatMessageView extends ChatTurn {
   streaming?: boolean;
 }
 
-/** Chat with MIVA: keeps the transcript, streams replies, picks up drafted widgets. */
-export function useChat(chat: MivaChat, context?: ChatContext) {
-  const ctx = useRef(context);
-  ctx.current = context;
+const CHAT_KEY = (console: ConsoleKind) => `miva.chat.${console}`;
+
+/** The conversation this browser was in on this console (to reopen it after a reload). A convenience only. */
+function storedConversation(console: ConsoleKind): string | null {
+  try {
+    return localStorage.getItem(CHAT_KEY(console));
+  } catch {
+    return null;
+  }
+}
+
+function rememberConversation(console: ConsoleKind, id: string | null): void {
+  try {
+    if (id) localStorage.setItem(CHAT_KEY(console), id);
+    else localStorage.removeItem(CHAT_KEY(console));
+  } catch {
+    /* storage unavailable: the conversation is still on the backend */
+  }
+}
+
+/**
+ * Chat with the console's MIVA (same tools, ticket form and approval cards as voice), in a stored conversation.
+ * Reopens this console's last conversation on load; `close()` has the compaction agent describe it; `open(id)`
+ * resumes one from the conversations widget. Logs sizes and ids, never what was said.
+ */
+export function useConversation(console: ConsoleKind, context?: VoiceContext) {
+  const { chat } = useAdapters();
+  const log = useLog();
   const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [busy, setBusy] = useState(false);
+  const [info, setInfo] = useState<ConversationInfo | null>(null);
+  const [state, setState] = useState<ChatState>("idle");
+  const [detail, setDetail] = useState<string | undefined>();
   const seq = useRef(0);
-  const abort = useRef<AbortController | null>(null);
-  const history = useRef<ChatTurn[]>([]);
-  const log = useLog();
+  const waiting = useRef<{ id: number; started: number } | null>(null);
+  const ctx = useRef(context);
+  ctx.current = context;
 
   const append = useCallback((m: Omit<ChatMessageView, "id">) => {
     const id = ++seq.current;
     setMessages((ms) => [...ms, { ...m, id }]);
     return id;
   }, []);
-
   const patch = useCallback((id: number, fn: (m: ChatMessageView) => ChatMessageView) => {
     setMessages((ms) => ms.map((m) => (m.id === id ? fn(m) : m)));
   }, []);
+  const where = () => ({ source_id: ctx.current?.source_id ?? undefined, incident_id: ctx.current?.incident_id ?? undefined });
+
+  const ctxKey = JSON.stringify(context ?? null);
+  useEffect(() => {
+    if (context) chat.setContext(context);
+    // keyed on what is on screen, not on every render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat, ctxKey]);
+
+  useEffect(() => {
+    const a = chat.onConversation((i, turns) => {
+      if (i.console !== console) return;
+      setInfo(i);
+      rememberConversation(console, i.conversation_id);
+      if (turns) log.info("chat.opened", { conversation_id: i.conversation_id, turns: turns.length, status: i.status });
+      if (turns?.length) {
+        // a reopened conversation: show what was said (a new one has nothing yet; keep the message just typed)
+        setMessages(
+          turns
+            .filter((t) => t.role === "user" || t.role === "miva")
+            .map((t) => ({ id: ++seq.current, role: t.role as "user" | "miva", text: t.text })),
+        );
+      }
+    });
+    const b = chat.onReply((r) => {
+      const w = waiting.current;
+      waiting.current = null;
+      // A drafted widget is model output: only a spec the console can evaluate safely is kept.
+      const widget = r.widget && isWidgetSpec(r.widget) ? r.widget : undefined;
+      if (r.widget && !widget) log.warn("chat.widget_rejected", where());
+      if (w) {
+        patch(w.id, (m) => ({ ...m, text: r.text, streaming: false, ...(widget ? { widget } : {}) }));
+        log.info("chat.replied", { ...where(), chars: r.text.length, widget: widget?.id ?? null, ms: Math.round(performance.now() - w.started) });
+      } else {
+        append({ role: "miva", text: r.text, ...(widget ? { widget } : {}) }); // MIVA's own news
+        log.info("chat.announced", { chars: r.text.length });
+      }
+      setBusy(false);
+    });
+    const c = chat.onState((s, d) => {
+      setState(s);
+      setDetail(d);
+      if (s === "offline" && waiting.current) {
+        const w = waiting.current;
+        waiting.current = null;
+        patch(w.id, (m) => ({ ...m, text: "I lost the connection to MIVA. Try again in a moment.", streaming: false, error: true }));
+        setBusy(false);
+        log.warn("chat.disconnected", { detail: d ?? null });
+      }
+    });
+    void chat.open(console, storedConversation(console)).catch((e) => log.warn("chat.open_failed", { error: errorMessage(e) }));
+    return () => {
+      a();
+      b();
+      c();
+      chat.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat, console, log, append, patch]);
 
   const send = useCallback(
     async (text: string) => {
       const t = text.trim();
       if (!t || busy) return;
-      setBusy(true);
-      const prior = history.current;
       append({ role: "user", text: t });
       const id = append({ role: "miva", text: "", streaming: true });
-      const ac = new AbortController();
-      abort.current = ac;
-      let reply = "";
-      // Never log what was said: lengths and ids only (chat is untrusted and may be personal).
-      const where = { source_id: ctx.current?.source_id, incident_id: ctx.current?.incident_id };
-      const started = performance.now();
-      let widget: string | null = null;
-      let failed = false;
-      log.info("chat.sent", { ...where, chars: t.length, history_turns: prior.length });
+      waiting.current = { id, started: performance.now() };
+      setBusy(true);
+      log.info("chat.sent", { ...where(), chars: t.length, history_turns: messages.length });
       try {
-        for await (const ev of chat.send(prior, t, ac.signal, ctx.current)) {
-          if (ev.type === "text") {
-            reply += ev.delta;
-            patch(id, (m) => ({ ...m, text: reply }));
-          } else if (ev.type === "widget") {
-            if (isWidgetSpec(ev.spec)) {
-              widget = ev.spec.id;
-              patch(id, (m) => ({ ...m, widget: ev.spec }));
-            } else log.warn("chat.widget_rejected", where);
-          } else if (ev.type === "error") {
-            failed = true;
-            log.warn("chat.error", { ...where, error: ev.message });
-            patch(id, (m) => ({ ...m, text: reply || ev.message, error: true }));
-          }
-        }
-        if (!failed) log.info("chat.replied", { ...where, chars: reply.length, widget, ms: Math.round(performance.now() - started) });
+        await chat.send(t);
       } catch (e) {
-        if ((e as Error)?.name === "AbortError") log.info("chat.stopped", { ...where, chars: reply.length });
-        else {
-          log.error("chat.failed", { ...where, error: errorMessage(e) });
-          patch(id, (m) => ({ ...m, text: "I couldn't reach the backend. Try again in a moment.", error: true }));
-        }
-      } finally {
-        patch(id, (m) => ({ ...m, streaming: false }));
-        const turns: ChatTurn[] = [{ role: "user", text: t }, { role: "miva", text: reply }];
-        history.current = [...prior, ...turns].slice(-20);
-        abort.current = null;
+        waiting.current = null;
+        log.error("chat.failed", { ...where(), error: errorMessage(e) });
+        patch(id, (m) => ({ ...m, text: "I couldn't reach MIVA's chat. Try again in a moment.", streaming: false, error: true }));
         setBusy(false);
       }
     },
-    [chat, busy, append, patch, log],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chat, busy, append, patch, log, messages.length],
   );
 
-  const stop = useCallback(() => abort.current?.abort(), []);
-  const addTurn = useCallback((turn: ChatTurn) => append(turn), [append]);
-  const clear = useCallback(() => {
-    setMessages([]);
-    history.current = [];
-  }, []);
+  /** Stop waiting for the reply on screen (MIVA may still finish it; it then shows as a new message). */
+  const stop = useCallback(() => {
+    const w = waiting.current;
+    waiting.current = null;
+    if (w) patch(w.id, (m) => ({ ...m, text: m.text || "Stopped waiting for this reply.", streaming: false }));
+    setBusy(false);
+    log.info("chat.stopped");
+  }, [patch, log]);
 
-  return { messages, busy, send, stop, clear, addTurn };
+  /** Close the conversation: MIVA finishes, the compaction agent describes it for the conversations widget. */
+  const close = useCallback(async () => {
+    const cid = info?.conversation_id ?? null;
+    log.info("chat.close", { conversation_id: cid });
+    const closed = cid ? await chat.close() : null;
+    rememberConversation(console, null);
+    setInfo(null);
+    setMessages([]);
+    setBusy(false);
+    waiting.current = null;
+    await chat.open(console, null);
+    return closed;
+  }, [chat, console, info, log]);
+
+  /** Continue a conversation from the widget (a closed one reopens when you write in it). */
+  const open = useCallback(
+    async (conversationId: string) => {
+      log.info("chat.resume", { conversation_id: conversationId });
+      setMessages([]);
+      setBusy(false);
+      waiting.current = null;
+      rememberConversation(console, conversationId);
+      await chat.open(console, conversationId);
+    },
+    [chat, console, log],
+  );
+
+  /** The conversation was deleted on the widget: if it is the one on screen, start fresh. */
+  const forget = useCallback(
+    (conversationId: string) => {
+      if (info?.conversation_id !== conversationId) return;
+      rememberConversation(console, null);
+      setInfo(null);
+      setMessages([]);
+      void chat.open(console, null);
+    },
+    [chat, console, info],
+  );
+
+  const addTurn = useCallback((turn: ChatTurn) => append(turn), [append]);
+  return { messages, busy, info, state, detail, send, stop, close, open, forget, addTurn };
+}
+
+/** The console's conversations for the conversations widget: refreshed on a timer and whenever the chat changes. */
+export function useConversationList(console: ConsoleKind, current: ConversationInfo | null, pollMs = 15_000) {
+  const { conversations } = useAdapters();
+  const log = useLog();
+  const [items, setItems] = useState<ConversationInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setItems(await conversations.list(console));
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+      log.warn("conversations.failed", { error: errorMessage(e) });
+    }
+  }, [conversations, console, log]);
+
+  useEffect(() => {
+    void refresh();
+    const t = setInterval(() => void refresh(), pollMs);
+    return () => clearInterval(t);
+  }, [refresh, pollMs]);
+  const key = current ? `${current.conversation_id}:${current.status}:${current.turns}:${current.title}` : "";
+  useEffect(() => {
+    void refresh();
+  }, [key, refresh]);
+
+  const rename = useCallback(
+    async (id: string, title: string) => {
+      log.info("conversation.rename", { conversation_id: id, chars: title.length });
+      await conversations.rename(id, title);
+      await refresh();
+    },
+    [conversations, refresh, log],
+  );
+  const remove = useCallback(
+    async (id: string) => {
+      log.info("conversation.delete", { conversation_id: id });
+      await conversations.remove(id);
+      await refresh();
+    },
+    [conversations, refresh, log],
+  );
+  return { items, error, refresh, rename, remove };
 }
 
 export function useVoice(onFinalTurn: (t: ChatTurn) => void) {
@@ -370,42 +524,46 @@ export function useApprovalDecider(decider: ApprovalDecider) {
   );
 }
 
-/** The ticket form MIVA fills in over voice, and what happened when it was sent. Logs field names, never values. */
+/**
+ * The ticket form MIVA fills in (by voice or by chat), and what happened when it was sent. Send / Cancel / edits go
+ * back to the channel that showed the form. Logs field names, never values.
+ */
 export function useTicketForm() {
-  const { voice } = useAdapters();
+  const { voice, chat } = useAdapters();
   const log = useLog();
   const [form, setForm] = useState<TicketFormView | null>(null);
   const [outcome, setOutcome] = useState<ReportOutcome | null>(null);
+  const from = useRef<ConsoleCards>(voice);
 
   useEffect(() => {
-    const a = voice.onForm((f) => {
-      setForm(f);
-      if (f.status !== "sent") setOutcome(null);
-      log.info("ticket.form", { status: f.status, missing: f.missing.length });
-    });
-    const b = voice.onTicket((o) => {
-      setOutcome(o);
-      log.info("ticket.result", { ticket_id: o.ticket_id, incident_id: o.incident_id, reused: o.ticket_reused });
-    });
-    return () => {
-      a();
-      b();
-    };
-  }, [voice, log]);
+    const offs = ([voice, chat] as ConsoleCards[]).flatMap((src) => [
+      src.onForm((f) => {
+        from.current = src;
+        setForm(f);
+        if (f.status !== "sent") setOutcome(null);
+        log.info("ticket.form", { status: f.status, missing: f.missing.length, via: src === voice ? "voice" : "chat" });
+      }),
+      src.onTicket((o) => {
+        setOutcome(o);
+        log.info("ticket.result", { ticket_id: o.ticket_id, incident_id: o.incident_id, reused: o.ticket_reused });
+      }),
+    ]);
+    return () => offs.forEach((off) => off());
+  }, [voice, chat, log]);
 
   const confirm = useCallback(
     async (accept: boolean) => {
       log.info(accept ? "ticket.send" : "ticket.cancel");
-      await voice.confirmTicket(accept);
+      await from.current.confirmTicket(accept);
     },
-    [voice, log],
+    [log],
   );
   const edit = useCallback(
     async (field: FormField, value: string) => {
       log.info("ticket.edit", { field });
-      await voice.editForm(field, value);
+      await from.current.editForm(field, value);
     },
-    [voice, log],
+    [log],
   );
   const dismiss = useCallback(() => {
     setForm(null);
@@ -419,34 +577,39 @@ export interface VoiceApprovalCard {
   result: VoiceApprovalResult | null;
 }
 
-/** Actions MIVA asked for over voice that wait for a person's approval on this console (human in the loop).
- * Logs tool names and decisions, never the readback text. */
+/** Actions MIVA asked for (by voice or by chat) that wait for a person's approval on this console (human in the
+ * loop). The decision goes back to the channel that showed the card. Logs tool names and decisions, never the
+ * readback text. */
 export function useVoiceApprovals(keepResultMs = 8000) {
-  const { voice } = useAdapters();
+  const { voice, chat } = useAdapters();
   const log = useLog();
   const [cards, setCards] = useState<VoiceApprovalCard[]>([]);
+  const owner = useRef(new Map<string, ConsoleCards>());
 
   useEffect(() => {
-    const a = voice.onApproval((pending) => {
-      log.info("approval.shown", { tool: pending.request.tool, tier: pending.risk_tier ?? null });
-      setCards((cs) => [...cs.filter((c) => c.pending.token !== pending.token), { pending, result: null }]);
-    });
-    const b = voice.onApprovalResult((result) => {
-      log.info("approval.result", { tool: result.tool, status: result.status });
-      setCards((cs) => cs.map((c) => (c.pending.token === result.token ? { ...c, result } : c)));
-      setTimeout(() => setCards((cs) => cs.filter((c) => c.pending.token !== result.token)), keepResultMs);
-    });
-    return () => {
-      a();
-      b();
-    };
-  }, [voice, log, keepResultMs]);
+    const offs = ([voice, chat] as ConsoleCards[]).flatMap((src) => [
+      src.onApproval((pending) => {
+        owner.current.set(pending.token, src);
+        log.info("approval.shown", { tool: pending.request.tool, tier: pending.risk_tier ?? null, via: src === voice ? "voice" : "chat" });
+        setCards((cs) => [...cs.filter((c) => c.pending.token !== pending.token), { pending, result: null }]);
+      }),
+      src.onApprovalResult((result) => {
+        log.info("approval.result", { tool: result.tool, status: result.status });
+        setCards((cs) => cs.map((c) => (c.pending.token === result.token ? { ...c, result } : c)));
+        setTimeout(() => {
+          setCards((cs) => cs.filter((c) => c.pending.token !== result.token));
+          owner.current.delete(result.token);
+        }, keepResultMs);
+      }),
+    ]);
+    return () => offs.forEach((off) => off());
+  }, [voice, chat, log, keepResultMs]);
 
   const decide = useCallback(
     async (token: string, approved: boolean) => {
       const tool = cards.find((c) => c.pending.token === token)?.pending.request.tool ?? null;
       log.info(approved ? "approval.approve" : "approval.reject", { tool });
-      await voice.decideApproval(token, approved);
+      await (owner.current.get(token) ?? voice).decideApproval(token, approved);
     },
     [voice, log, cards],
   );

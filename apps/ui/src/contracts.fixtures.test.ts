@@ -9,11 +9,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { AlertEvent, ChatEvent, ChatTurn, ConsoleEvent } from "./contracts";
+import type { AlertEvent, ChatEvent, ChatOutFrame, ChatTurn, ConsoleEvent, ConversationInfo } from "./contracts";
 import { MockSreData, MockVoice, draftSpec } from "./adapters/mock/mockAdapters";
 import { voiceContext } from "./operator/OperatorPage";
 import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
+import { MockConversations } from "./adapters/mock/mockChat";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../libs/contracts/tests/fixtures/console");
@@ -32,6 +33,16 @@ async function voiceFrame(kind: "form" | "ticket"): Promise<unknown> {
   if (kind === "form") return form;
   await voice.confirmTicket(true);
   return ticket;
+}
+
+/** A sample-mode conversation, closed (described), with a fixed id so the fixture is stable. */
+function conversation(): { info: ConversationInfo; turns: unknown[] } {
+  const store = new MockConversations(() => NOW);
+  const { conversation_id } = store.create("operator");
+  store.append(conversation_id, { role: "user", text: "CH-04 A is black on air" });
+  store.append(conversation_id, { role: "miva", text: "Ticket T-1001 raised, SEV1." });
+  const info = { ...store.close(conversation_id), conversation_id: "CONV-0123456789ab" };
+  return { info, turns: store.get(conversation_id)!.turns };
 }
 
 async function payloads(): Promise<Record<string, unknown>> {
@@ -85,6 +96,11 @@ async function payloads(): Promise<Record<string, unknown>> {
     },
     "voice_approval_result_frame.json": { type: "approval_result", token: "tok-1", status: "done", tool: "restart_pod", detail: "restart_pod was approved on the console and done." },
     "voice_approval_decision_frame.json": { type: "approval_decision", token: "tok-1", approved: true },
+    "conversations.json": [conversation().info],
+    "conversation_rename.json": { title: "Night shift CH-04" },
+    "chat_conversation_frame.json": { type: "conversation", ...conversation() },
+    "chat_message_frame.json": { type: "message", text: "What's wrong with CH-04?" } satisfies ChatOutFrame,
+    "chat_close_frame.json": { type: "close" } satisfies ChatOutFrame,
   };
 }
 
