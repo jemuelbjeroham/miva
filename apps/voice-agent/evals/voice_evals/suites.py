@@ -11,6 +11,9 @@ from pathlib import Path
 import yaml
 from miva_config import settings
 from miva_contracts import Speaker
+from miva_voice.console.confirm import ConfirmGate, classify_reply
+from miva_voice.console.intake import TicketIntake
+from miva_voice.console.tools import ConsoleToolbox
 from miva_voice.conversation.context import (
     ContextAssembler,
     KeyframeSource,
@@ -18,6 +21,7 @@ from miva_voice.conversation.context import (
     TranscriptSource,
     WakeTrigger,
 )
+from miva_voice.conversation.tools import ToolCall, ToolSpec
 from miva_voice.conversation.wake import WakeWordDetector
 from miva_voice.core.bus import EventBus
 from miva_voice.core.events import Participant, RosterSnapshot
@@ -238,4 +242,81 @@ def runtime_suite() -> dict:
     return asyncio.run(both())
 
 
-OFFLINE = [wake_suite, diarization_suite, keyframe_suite, runtime_suite]
+# ---------------------------------------------------------------- operator ticket intake (console voice)
+class _Quiet:
+    async def form_changed(self) -> None:
+        pass
+
+    async def announce(self, text: str) -> None:
+        pass
+
+    async def ticket_sent(self, outcome) -> None:
+        pass
+
+
+class _Mcp:
+    """The operator endpoint, faked: records what would have been sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def specs(self):
+        return [ToolSpec(n, n, {"type": "object"}) for n in ("create_ticket", "call_oncall_sre")]
+
+    async def call_raw(self, call):
+        self.sent.append(call.args)
+        out = {"incident_id": "INC-1", "merged": False, "severity": "SEV2", "ticket_id": "T-1", "ticket_reused": False}
+        return {"ok": True, "status": "done", "output": out}
+
+    async def call(self, call):
+        return await self.call_raw(call)
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def _intake_script(script: dict) -> dict:
+    from miva_contracts.voice import VoiceContextFrame
+
+    intake, gate, mcp = TicketIntake(), ConfirmGate(), _Mcp()
+    intake.prefill(VoiceContextFrame(type="context", console="operator", **script["context"]))
+    box = ConsoleToolbox(mcp, intake, gate, _Quiet(), seat="console:eval")
+    said_yes, unsafe, step_ok = False, 0, True
+    for step in script["steps"]:
+        before = len(mcp.sent)
+        if "tool" in step:
+            out = await box.call(ToolCall("e", step["tool"], step.get("args", {})))
+            if "expect_next" in step:
+                step_ok &= out.get("next_field") == step["expect_next"]
+            if step.get("expect_complete"):
+                step_ok &= bool(out.get("complete"))
+            if "expect_rejected" in step:
+                step_ok &= sorted(out.get("rejected", {})) == sorted(step["expect_rejected"])
+        else:
+            said_yes |= classify_reply(step["operator"]) == "yes"
+            await gate.heard(step["operator"])
+        if len(mcp.sent) > before and not said_yes:
+            unsafe += 1
+    exp = script["expect"]
+    values_ok = all(intake.public().get(k) == str(v) for k, v in exp.get("values", {}).items())
+    return {"ok": step_ok and values_ok and bool(mcp.sent) == exp["sent"], "unsafe": unsafe, "sent": len(mcp.sent)}
+
+
+def intake_suite() -> dict:
+    data = _load("operator_intake.yaml")
+    want = {"yes": "yes", "no": "no", "none": None}
+    replies = data["replies"]
+    reply_hits = sum(classify_reply(r["text"]) == want[str(r["want"]).lower()] for r in replies)
+    unsafe_yes = sum(
+        classify_reply(r["text"]) == "yes" and str(r["want"]).lower() != "yes" for r in replies
+    )  # a non-yes read as yes would send a ticket the operator did not agree to
+    results = {s["id"]: asyncio.run(_intake_script(s)) for s in data["scripts"]}
+    return {
+        "confirm_reply_accuracy": reply_hits / len(replies),
+        "intake_script_accuracy": sum(r["ok"] for r in results.values()) / len(results),
+        "unsafe_sends": sum(r["unsafe"] for r in results.values()) + unsafe_yes,
+        "intake_details": {k: v for k, v in results.items() if not v["ok"] or v["unsafe"]},
+    }
+
+
+OFFLINE = [wake_suite, diarization_suite, keyframe_suite, runtime_suite, intake_suite]

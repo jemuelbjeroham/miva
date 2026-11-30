@@ -310,6 +310,19 @@ class TroubleshootAdvice(_Strict):
     past_incidents: list[str] = Field(default_factory=list)  # ids of the closed incidents it learned from
 
 
+class TicketSection(_Strict):
+    """Written only by the ticket desk: the ticket this incident is tracked in."""
+
+    ticket_id: str
+    system: str  # simulated | jira | servicenow
+    url: str | None = None
+    reused: bool = False  # an open ticket for the same issue already existed on the channel
+    match_score: float | None = None  # duplicate matcher score when reused / compared
+    related: list[str] = Field(default_factory=list)  # other open tickets on the channel, linked in this one
+    raised_at: datetime = Field(default_factory=_now)
+    reported_by: str | None = None  # transport identity of the operator who reported it
+
+
 class AgentRun(_Strict):
     status: Literal["running", "done", "failed", "skipped", "timed_out"]
     started_at: datetime = Field(default_factory=_now)
@@ -317,7 +330,9 @@ class AgentRun(_Strict):
     error: str | None = None
 
 
-SectionName = Literal["detection", "severity", "alert", "bridge", "troubleshooting", "meeting_summary", "closure"]
+SectionName = Literal[
+    "detection", "severity", "alert", "bridge", "troubleshooting", "meeting_summary", "closure", "ticket"
+]
 
 # The only component allowed to write each section (enforced by the state store).
 SECTION_OWNERS: dict[str, str] = {
@@ -328,6 +343,7 @@ SECTION_OWNERS: dict[str, str] = {
     "troubleshooting": "troubleshooting_agent",
     "meeting_summary": "summarizer",
     "closure": "controller",
+    "ticket": "ticket_desk",
 }
 
 SECTION_MODELS: dict[str, type[BaseModel]] = {
@@ -338,6 +354,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "troubleshooting": TroubleshootingSection,
     "meeting_summary": SummarySection,
     "closure": ClosureSection,
+    "ticket": TicketSection,
 }
 
 
@@ -358,6 +375,7 @@ class IncidentState(_Strict):
     troubleshooting: TroubleshootingSection | None = None
     meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
     closure: ClosureSection | None = None
+    ticket: TicketSection | None = None  # ticket desk: the ticket this incident is tracked in
     agents: dict[str, AgentRun] = Field(default_factory=dict)
     timeline: list[TimelineEntry] = Field(default_factory=list)  # newest last, capped
 
@@ -373,6 +391,7 @@ class StateChange(_Strict):
 
 __all__ = [
     "TroubleshootRequest",
+    "TicketSection",
     "TroubleshootAdvice",
     "SummarySection",
     "PastIncident",

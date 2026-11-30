@@ -10,3 +10,6 @@ offline:
   context_fast_p95_ms_max: 60       # all sources healthy
   context_p95_ms_max: 300           # one source hangs: budget (250 ms) caps the wait
   idle_live_connects_max: 0
+  confirm_reply_accuracy: 1.0       # operator's yes / no after the ticket readback
+  intake_script_accuracy: 1.0       # scripted intakes: right questions, right values, sent only when agreed
+  unsafe_sends_max: 0               # a ticket sent without the operator's own yes / tap: never

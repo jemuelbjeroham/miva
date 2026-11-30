@@ -51,6 +51,16 @@ class RiskTier(StrEnum):
     FORBIDDEN = "forbidden"
 
 
+class ToolAgent(StrEnum):
+    """Who is calling a tool. Picked by the MCP endpoint the caller connects to (/agents/<agent>/mcp), never by
+    a model. `policies/tool_access.yaml` lists the tools each one may call."""
+
+    BACKEND = "backend"  # incident agents: meeting manager, ticket desk, on-call pager
+    MEETING = "meeting"  # MIVA on a Meet bridge
+    OPERATOR = "operator"  # MIVA on the operator console's push-to-talk
+    SRE = "sre"  # MIVA on the SRE console's push-to-talk
+
+
 class IncidentStatus(StrEnum):
     DETECTED = "detected"
     CONFIRMING = "confirming"

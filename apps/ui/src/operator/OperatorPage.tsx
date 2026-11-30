@@ -1,11 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ChatContext } from "../contracts";
+import type { ChatContext, ConsoleAlarm, SourceState } from "../contracts";
+import type { VoiceContext } from "../adapters/ports";
 import { useAdapters, useLog } from "../state/adapters";
-import { useApprovalDecider, useChat, useNow, useOperatorSnapshot, useSources, useVoice } from "../state/hooks";
+import { useApprovalDecider, useChat, useNow, useOperatorSnapshot, useSources, useTicketForm, useVoice } from "../state/hooks";
 import { MivaDock } from "../sre/MivaDock";
 import { AlarmsPanel, ApprovalCard, BridgeCard, OperatorTopBar, SourceList } from "./panels";
 import { SourceTile } from "./SourceTile";
+import { TicketCard } from "./TicketCard";
 import { arrangeTiles, sourceLabel, wallHeadline, type WallView } from "./wall";
+
+const MAX_VOICE_ALARMS = 20;
+
+/** What MIVA is told when the operator talks: the wall's channels and the alarms on screen (selected first). */
+export function voiceContext(selected: string | null, sources: SourceState[], onWall: Set<string>): VoiceContext {
+  const shown = onWall.size ? sources.filter((s) => onWall.has(s.id)) : sources;
+  const channels = [...new Set(shown.map((s) => s.channel).filter((c): c is string => !!c))];
+  const rank = (s: SourceState) => (s.id === selected ? 0 : s.status === "critical" ? 1 : 2);
+  const alarms: ConsoleAlarm[] = [...shown]
+    .sort((a, b) => rank(a) - rank(b))
+    .flatMap((s) =>
+      s.alarms.map((a) => ({ source_id: s.id, channel: s.channel, side: s.side, kind: a.kind, severity: a.severity, since: a.since, value: a.value })),
+    )
+    .slice(0, MAX_VOICE_ALARMS);
+  return { console: "operator", ...(selected ? { source_id: selected } : {}), channels, alarms };
+}
 
 const VIEWS: [WallView, string][] = [
   ["wall", "Wall"],
@@ -42,12 +60,16 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
   const context: ChatContext = useMemo(() => ({ console: "operator", ...(selected ? { source_id: selected } : {}) }), [selected]);
   const chat = useChat(adapters.operatorChat, context);
   const voice = useVoice((t) => chat.addTurn(t));
-  useEffect(() => {
-    adapters.voice.setContext(context);
-  }, [adapters.voice, context]);
+  const ticket = useTicketForm();
 
   const layout = snap.data?.layout ?? null;
   const onWall = useMemo(() => new Set(layout?.cells.map((c) => c.source_id) ?? []), [layout]);
+  const voiceCtx = useMemo(() => voiceContext(selected, sources, onWall), [selected, sources, onWall]);
+  const voiceKey = JSON.stringify([voiceCtx.source_id, voiceCtx.channels, voiceCtx.alarms?.map((a) => [a.source_id, a.kind, a.severity])]);
+  useEffect(() => {
+    adapters.voice.setContext(voiceCtx);
+    // keyed on what is on screen (selection, channels, alarms), not on every meter tick
+  }, [adapters.voice, voiceKey]);
   const { columns, tiles } = arrangeTiles(view, layout, byId, sources);
   const head = sources.length ? wallHeadline(sources, onWall) : null;
   const sel = selected ? byId.get(selected) : undefined;
@@ -137,6 +159,9 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
         </main>
 
         <aside className="op-rail">
+          {ticket.form && (
+            <TicketCard form={ticket.form} outcome={ticket.outcome} onConfirm={ticket.confirm} onEdit={ticket.edit} onDismiss={ticket.dismiss} />
+          )}
           <AlarmsPanel sources={sources} now={now} onSelect={setSelected} />
           {snap.data?.approvals.map((a) => <ApprovalCard key={a.token} approval={a} seat={snap.data!.seat} now={now} onDecide={decide} />)}
           {snap.data?.bridges.map((b) => <BridgeCard key={b.incident_id} bridge={b} now={now} />)}

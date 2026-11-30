@@ -1,0 +1,102 @@
+"""Per-console state that outlives one Live session or one socket: the ticket form, a waiting confirmation, the
+latest console context and the agent's tools. Kept per browser session id for `operator.session_ttl_s`.
+
+Profiles: the operator console and the SRE console get their own prompt and their own MCP endpoint (agent), so
+policies/tool_access.yaml decides what each may call. Until console seats sign in, the profile follows the console
+page; neither profile has a tool above the `low` risk tier.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Literal
+
+from miva_contracts.voice import VoiceContextFrame
+from miva_observability import get_logger
+
+from .confirm import ConfirmGate
+from .intake import TicketIntake
+from .tools import ConsoleToolbox, RawToolbox
+
+log = get_logger(__name__)
+Console = Literal["operator", "sre"]
+
+
+@dataclass(frozen=True)
+class ConsoleProfile:
+    console: Console
+    agent: str  # MCP endpoint /agents/<agent>/mcp
+    prompt: str  # miva_voice/prompts/<prompt>.md
+
+
+PROFILES: dict[Console, ConsoleProfile] = {
+    "operator": ConsoleProfile("operator", "operator", "operator_console"),
+    "sre": ConsoleProfile("sre", "sre", "sre_console"),
+}
+
+
+@dataclass
+class ConsoleState:
+    session_id: str
+    profile: ConsoleProfile
+    seat: str  # transport identity of the console seat
+    intake: TicketIntake
+    gate: ConfirmGate
+    toolbox: ConsoleToolbox
+    frame: VoiceContextFrame | None = None
+    last_seen: float = field(default_factory=time.monotonic)
+
+    @property
+    def console(self) -> Console:
+        return self.profile.console
+
+    @property
+    def prompt(self) -> str:
+        return self.profile.prompt
+
+
+class ConsoleSessions:
+    """session id -> ConsoleState. `toolbox_for(agent, scope)` builds the MCP client (composition root decides)."""
+
+    def __init__(
+        self,
+        toolbox_for: Callable[[str, str], RawToolbox],
+        *,
+        ttl_s: float = 1800.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.toolbox_for, self.ttl_s, self.clock = toolbox_for, ttl_s, clock
+        self._states: dict[str, ConsoleState] = {}
+
+    async def get(self, session_id: str, console: Console, seat: str) -> ConsoleState:
+        await self._expire()
+        st = self._states.get(session_id)
+        if st is not None and st.console != console:
+            log.info("console changed for session: new state", extra={"console": console})
+            await st.toolbox.aclose()
+            st = None
+        if st is None:
+            profile = PROFILES[console]
+            intake, gate = TicketIntake(), ConfirmGate()
+            scope = f"console:{session_id[:24]}"  # what MCP files the calls under (audit + limits)
+            toolbox = ConsoleToolbox(self.toolbox_for(profile.agent, scope), intake, gate, None, seat=seat)
+            st = ConsoleState(session_id, profile, seat, intake, gate, toolbox)
+            self._states[session_id] = st
+            log.info("console state created", extra={"console": console, "sessions": len(self._states)})
+        st.last_seen = self.clock()
+        return st
+
+    async def _expire(self) -> None:
+        now = self.clock()
+        for sid, st in list(self._states.items()):
+            if now - st.last_seen > self.ttl_s:
+                del self._states[sid]
+                await st.toolbox.aclose()
+                log.info("console state expired", extra={"form": st.intake.status})
+
+    async def aclose(self) -> None:
+        for st in self._states.values():
+            await st.toolbox.aclose()
+        self._states.clear()

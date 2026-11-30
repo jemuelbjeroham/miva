@@ -67,7 +67,9 @@ describe("OperatorPage", () => {
     const w = await wall();
     await userEvent.click(await within(w).findByRole("button", { name: /^CH-11 Kids A/ }));
     expect(screen.getByText(/Asking about CH-11 Kids A/)).toBeTruthy();
-    expect(setContext).toHaveBeenLastCalledWith({ console: "operator", source_id: "CH-11-A" });
+    expect(setContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ console: "operator", source_id: "CH-11-A", channels: expect.arrayContaining(["CH-11"]) }),
+    );
     await userEvent.type(screen.getByLabelText("Message MIVA"), "What's wrong?{Enter}");
     await screen.findByText("ok");
     expect(seen).toEqual([{ console: "operator", source_id: "CH-11-A" }]);

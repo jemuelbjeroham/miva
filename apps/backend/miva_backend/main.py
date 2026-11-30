@@ -15,6 +15,13 @@ Endpoints
 - POST /incidents/{id}/close            <- close: learn (issue + approved summary + metadata) and archive
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
+Operator desk (MCP operator tools and the voice agent's console session; bearer MEET_BOT_TOKEN when set):
+- GET  /operator/voice-context?channel=  -> OperatorVoiceContext: open incidents, tickets, health per channel
+- POST /operator/reports                -> the operator's ticket form -> severity -> incident -> ticket (deduped)
+- POST /operator/oncall                 -> page the on-call person of the owning team (once per channel / window)
+- POST /operator/bridge                 -> bridge for the channel's open incident (never a second one)
+- GET  /channels/{channel}/logs         -> recent log lines from the detector window (UNTRUSTED messages)
+
 Identity: there is no sign-in yet, so acknowledgements, reviews, closes and rule requests are recorded as
 "console:unverified". The voice agent's transcript post carries the shared bearer token (MEET_BOT_TOKEN) when set.
 When auth lands, the identity comes from the session here, never from the request body.
@@ -27,8 +34,20 @@ from __future__ import annotations
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from miva_contracts import LogEvent
 from miva_contracts.console import CloseIncidentRequest, SummaryDecision, SummaryForReview
 from miva_contracts.incident import (
@@ -41,6 +60,17 @@ from miva_contracts.incident import (
     TroubleshootAdvice,
     TroubleshootRequest,
 )
+from miva_contracts.operator import (
+    BridgeRequest,
+    BridgeResult,
+    ChannelLogs,
+    OnCallPageRequest,
+    OnCallPageResult,
+    OperatorReport,
+    OperatorVoiceContext,
+    ReportOutcome,
+)
+from miva_contracts.tickets import CHANNEL_PATTERN
 from miva_observability import Observability, get_logger
 from pydantic import BaseModel, Field
 
@@ -185,6 +215,40 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             raise HTTPException(404, "incident not found") from None
         except CloseRefused as e:
             raise HTTPException(409, str(e)) from None
+
+    # ------------------------------------------------------------------ operator desk
+    @app.get("/operator/voice-context", dependencies=[Depends(service_token)])
+    async def voice_context(
+        request: Request,
+        channel: Annotated[list[str], Query(max_length=16)] = [],  # noqa: B006 - FastAPI copies it
+    ) -> OperatorVoiceContext:
+        return await be(request).operator_context.voice_context([c for c in channel if c][:16])
+
+    @app.post("/operator/reports", dependencies=[Depends(service_token)])
+    async def operator_report(body: OperatorReport, request: Request) -> ReportOutcome:
+        log.info("operator report received", extra={"channel": body.channel, "alarms": len(body.alarms)})
+        try:
+            return await be(request).operator_desk.submit(body)
+        except Exception:  # noqa: BLE001 - the operator must hear that no ticket exists, not a stack trace
+            log.exception("operator report failed")
+            raise HTTPException(502, "the report could not be turned into a ticket; nothing was raised") from None
+
+    @app.post("/operator/oncall", dependencies=[Depends(service_token)])
+    async def oncall(body: OnCallPageRequest, request: Request) -> OnCallPageResult:
+        return await be(request).oncall.page(body)
+
+    @app.post("/operator/bridge", dependencies=[Depends(service_token)])
+    async def operator_bridge(body: BridgeRequest, request: Request) -> BridgeResult:
+        return await be(request).operator_desk.open_bridge(body)
+
+    @app.get("/channels/{channel}/logs", dependencies=[Depends(service_token)])
+    async def channel_logs(
+        request: Request,
+        channel: Annotated[str, Path(pattern=CHANNEL_PATTERN)],
+        minutes: Annotated[float, Query(gt=0, le=60)] = 10,
+        limit: Annotated[int, Query(ge=1, le=200)] = 40,
+    ) -> ChannelLogs:
+        return be(request).operator_context.channel_logs(channel, minutes, limit)
 
     @app.websocket("/events")
     async def events(ws: WebSocket) -> None:

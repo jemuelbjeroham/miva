@@ -136,6 +136,30 @@ class IncidentController:
         self._start(st.incident_id, signal)
         return SignalOutcome(st.incident_id, merged=False)
 
+    def reassess(self, incident_id: str, signal: Signal) -> None:
+        """New information joined an open incident (e.g. an operator report): classify again with it. Severity never
+        drops, and only agents that have not run yet start (never a second bridge or plan)."""
+        log.info("incident re-assessed", extra={"incident_id": incident_id, "detector": signal.detector})
+        self._start(incident_id, signal)
+
+    def start_bridge(self, incident_id: str, *, requested_by: str) -> bool:
+        """Someone asked for a bridge (console): run the meeting manager now, in the background, recorded like
+        any agent run. False when there is no meeting manager."""
+        if self.meeting is None:
+            return False
+        meeting = self.meeting
+        budget = self.budgets.meeting_s
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                await self._guard(incident_id, "meeting_manager", budget, lambda: meeting.run(incident_id))
+
+        task = asyncio.create_task(work(), name=f"bridge-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        log.info("bridge started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
+        return True
+
     def _start(self, incident_id: str, signal: Signal) -> None:
         task = asyncio.create_task(self.run(incident_id, signal), name=f"incident-{incident_id}")
         self._tasks.add(task)

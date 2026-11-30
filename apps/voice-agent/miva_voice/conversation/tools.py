@@ -51,6 +51,9 @@ class NoTools:
     async def call(self, call: ToolCall) -> dict[str, Any]:
         return {"ok": False, "error": "no tools are available"}
 
+    async def call_raw(self, call: ToolCall) -> dict[str, Any]:
+        return await self.call(call)
+
     async def aclose(self) -> None:
         pass
 
@@ -115,6 +118,12 @@ class McpToolbox:
         return self._specs
 
     async def call(self, call: ToolCall) -> dict[str, Any]:
+        """The result shaped for the model: the output fenced as untrusted data."""
+        res = await self.call_raw(call)
+        return for_model(call.name, res) if "status" in res or "output" in res else res
+
+    async def call_raw(self, call: ToolCall) -> dict[str, Any]:
+        """The ActionResult as the MCP server returned it (for code that reads typed outputs, e.g. a ticket)."""
         known = {s.name for s in await self.specs()}
         if call.name not in known:
             return {"ok": False, "error": f"unknown tool '{call.name}'"}
@@ -132,9 +141,9 @@ class McpToolbox:
         if res.is_error:
             return {"ok": False, "error": text[:500] or "tool error"}
         try:
-            return for_model(call.name, json.loads(text))
+            return json.loads(text)
         except (ValueError, TypeError):
-            return for_model(call.name, {"ok": True, "output": {"text": text}})
+            return {"ok": True, "output": {"text": text}}
 
     async def _drop(self) -> None:
         client, self._client = self._client, None

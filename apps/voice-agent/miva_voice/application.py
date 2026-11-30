@@ -27,6 +27,10 @@ from playwright.async_api import Page
 
 from .audio.ring_buffer import RollingAudioBuffer
 from .audio.vad import EnergyVad, VadSegmenter
+from .console.context import ConsoleBackend, HttpConsoleBackend
+from .console.session import ConsoleTransport, ConsoleVoiceSession
+from .console.state import Console, ConsoleSessions
+from .console.tools import RawToolbox
 from .conversation.context import ContextAssembler, KeyframeSource, RosterSource, TranscriptSource
 from .conversation.controller import ConversationController
 from .conversation.responder import GeminiLiveResponder, Responder
@@ -80,6 +84,8 @@ class Ports:
     screen_reader: ScreenReader | None = None  # None: Gemini (only called when someone shares the screen to chat)
     toolbox: Callable[[Settings, str], Toolbox] | None = None  # None: the MCP server at cfg.mcp_url
     reporter: MeetingReporter | None = None  # None: POST the transcript to the backend (learning loop)
+    console_backend: ConsoleBackend | None = None  # None: GET {backend_url}/operator/voice-context
+    console_toolbox: Callable[[Settings, str, str], RawToolbox] | None = None  # (cfg, agent, scope); None: MCP
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
@@ -114,13 +120,38 @@ class VoiceAgentApplication:
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miva-cpu")
         self.directory = PeopleDirectory.from_file(self.cfg.policy_dir / "people.yaml")
         self.selectors = PROFILES[self.cfg.meet.selector_profile]
+        self.console_backend: ConsoleBackend = self.ports.console_backend or HttpConsoleBackend(self.cfg)
+        self.consoles = ConsoleSessions(self._console_toolbox, ttl_s=self.cfg.operator.session_ttl_s)
         log.info("voice agent ready", extra={"selectors": self.selectors.name, "audio": self.cfg.meet.audio_backend})
         return self
+
+    def _console_toolbox(self, agent: str, scope: str) -> RawToolbox:
+        cfg = self.cfg
+        if not cfg.conversation.tools_enabled:
+            return NoTools()
+        if self.ports.console_toolbox is not None:
+            return self.ports.console_toolbox(cfg, agent, scope)
+        return McpToolbox(cfg.mcp_agent_url(agent), scope, timeout_s=cfg.tools.live_tool_timeout_s)
+
+    async def console(self, session_id: str, console: Console, seat: str, transport: ConsoleTransport) -> None:
+        """One push-to-talk connection from the operator or SRE console (WS /voice/{session})."""
+        state = await self.consoles.get(session_id, console, seat)
+        with bind_context(session_id=session_id[:24], console=console):
+            await ConsoleVoiceSession(
+                state,
+                transport,
+                self.ports.responder,
+                self.console_backend,
+                vad=EnergyVad(self.cfg.audio.vad_threshold_dbfs),
+                idle_close_s=self.cfg.conversation.transcriber_idle_close_s,
+            ).run()
 
     async def __aexit__(
         self, et: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None
     ) -> None:
         await self.leave()
+        await self.consoles.aclose()
+        await self.console_backend.aclose()
         aclose = getattr(self.reporter, "aclose", None)
         if aclose is not None:
             await aclose()
@@ -218,7 +249,7 @@ class VoiceAgentApplication:
         elif self.ports.toolbox is not None:
             toolbox = self.ports.toolbox(cfg, tool_scope)
         else:
-            toolbox = McpToolbox(f"{cfg.mcp_url}/mcp", tool_scope, timeout_s=cfg.tools.live_tool_timeout_s)
+            toolbox = McpToolbox(cfg.mcp_agent_url("meeting"), tool_scope, timeout_s=cfg.tools.live_tool_timeout_s)
 
         def _on_reply(text: str, start: datetime, end: datetime, interrupted: bool) -> None:
             ledger.append(

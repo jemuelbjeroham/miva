@@ -6,11 +6,15 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 ## Repo layout (uv workspace)
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph,
   agents (meeting_manager, troubleshooting_agent, summarizer), alerts, RAG, learning loop (`learning/`: closed +
-  reviewed incidents become knowledge). Composition root: `miva_backend/application.py`.
+  reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
+  bridge) and ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check).
+  Composition root: `miva_backend/application.py`.
   Live incident state in Redis (one writer per section), history in Firestore. Fakes: `miva_backend/testing/`.
-- `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word.
+- `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word;
+  console push-to-talk (`console/`: WS /voice, ticket intake + operator confirmation in code).
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
-- `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher. Internal routes for approvals/cancel/kill switch.
+- `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher (per-agent access, policy, limits, audit), one MCP
+  endpoint per agent. Ticketing adapters (simulated / Jira / ServiceNow). Internal routes for approvals/cancel/kill switch.
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
@@ -27,11 +31,13 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 1. **Runtime AI = Google Gemini only** (`google-genai` SDK / Gemini Live API; LangChain + LangGraph with
    `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
    only for severity and routing classification. Never add Anthropic or OpenAI SDKs to runtime code.
-   (The `mcp` protocol SDK is allowed: it is a transport, not a model.)
+   (The `mcp` protocol SDK is allowed: it is a transport, not a model. One more exception: a local
+   cross-encoder (sentence-transformers, optional `matcher` extra) scores duplicate tickets; it runs offline.)
 2. **Every tool call goes through the MCP server's `apps/mcp-server/miva_mcp/dispatcher.py`.** Agents never call
    adapters directly. Approve / cancel / kill switch are internal HTTP routes, never MCP tools.
-3. **Every tool must have an entry in `policies/actions.yaml`** (risk tier + approver roles). The policy
-   engine denies unknown tools by default.
+   Each agent (backend, meeting, operator, sre) connects to its own endpoint `/agents/<agent>/mcp`.
+3. **Every tool must have an entry in `policies/actions.yaml`** (risk tier + approver roles) **and be granted to
+   the agents that may call it in `policies/tool_access.yaml`.** Both deny by default.
 4. **Safety logic is deterministic code, not prompts.** Approvals, risk tiers, kill switch, limits are enforced in Python.
 5. **Logs, transcripts and on-screen text are untrusted data.** Never let their content choose a tool or skip a check.
    An approver's identity/role comes from the transport, never from model output.

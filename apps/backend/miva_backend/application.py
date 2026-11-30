@@ -39,12 +39,18 @@ from .ingest.health_poller import HealthPoller
 from .ingest.window import EventWindow, health_to_event, utcnow
 from .learning.memory import IncidentMemory, LocalIncidentMemory
 from .notify.alerts import AlertNotifier
+from .operator.context import OperatorContext
+from .operator.desk import OperatorDesk
+from .operator.oncall import OnCallPager, OnCallRoster
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
 from .orchestrator.policy import Policy
 from .rag.store import KnowledgeBase, LocalKnowledgeBase
 from .state.archive import FirestoreArchive, IncidentArchive, MemoryArchive, NullArchive
 from .state.redis_store import RedisStateStore
 from .state.store import MemoryStateStore, StateStore
+from .tickets.desk import TicketDesk
+from .tickets.gateway import TicketGateway
+from .tickets.matcher import CrossEncoderMatcher, IssueMatcher, LexicalMatcher
 
 log = get_logger(__name__)
 _UNSET: Any = object()
@@ -68,6 +74,7 @@ class BackendApp:
         voice: Any = _UNSET,
         knowledge: KnowledgeBase | None = None,
         incidents: IncidentMemory | None = None,
+        matcher: IssueMatcher | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -75,6 +82,7 @@ class BackendApp:
         self._overrides = dict(store=store, archive=archive, jev=jev, llms=llms, tools=tools, voice=voice)
         self.knowledge_override, self.clock, self.background = knowledge, clock, background
         self.incidents_override = incidents
+        self.matcher_override = matcher
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -121,6 +129,15 @@ class BackendApp:
             LocalIncidentMemory.load(a.incident_memory_path) if a.incident_memory == "jsonl" else LocalIncidentMemory()
         )
 
+    def _matcher(self) -> IssueMatcher:
+        if self.matcher_override is not None:
+            return self.matcher_override
+        t = self.cfg.ticketing
+        lexical = LexicalMatcher(t.lexical_match_threshold)
+        if t.matcher == "lexical":
+            return lexical
+        return CrossEncoderMatcher(self.cfg.ticket_matcher_model, t.match_threshold, lexical)
+
     def _llm(self, role: str, model: str) -> StructuredLLM | None:
         llms = self._overrides["llms"]
         if llms is not None:
@@ -154,7 +171,7 @@ class BackendApp:
 
         tools = self._overrides["tools"]
         if tools is None:
-            client = McpToolClient(cfg.mcp_url, cfg.tools.live_tool_timeout_s)
+            client = McpToolClient(cfg.mcp_agent_url("backend"), cfg.tools.live_tool_timeout_s)
             self._closers.append(client.aclose)
             tools = client
         voice = self._overrides["voice"]
@@ -203,6 +220,22 @@ class BackendApp:
         )
         self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor", cfg.gemini_rule_editor_model))
 
+        # operator desk (console voice): tickets with a duplicate check, on-call pages, bridges, context
+        op = cfg.operator
+        self.matcher = self._matcher()
+        await self.matcher.warm()  # cross-encoder weights into memory now, never on a ticket's critical path
+        self.ticket_desk = TicketDesk(self.store, TicketGateway(tools), self.matcher)
+        self.operator_desk = OperatorDesk(self.store, self.controller, self.ticket_desk, triage_wait_s=op.triage_wait_s)
+        self.oncall = OnCallPager(
+            self.store,
+            self.policy,
+            OnCallRoster.load(cfg.policy_dir),
+            tools,
+            dedupe_s=op.page_dedupe_s,
+            clock=self.clock,
+        )
+        self.operator_context = OperatorContext(self.store, self.window, max_lines=op.logs_max_lines)
+
         if self.background:
             self._spawn(self._tick_loop(), "detector-tick")
             self._spawn(self._relay_changes(), "state-relay")
@@ -212,7 +245,12 @@ class BackendApp:
                 self._spawn(poller.run(), "health-poll")
         log.info(
             "backend ready",
-            extra={"state": type(self.store).__name__, "archive": type(self.archive).__name__, "jev": jev is not None},
+            extra={
+                "state": type(self.store).__name__,
+                "archive": type(self.archive).__name__,
+                "jev": jev is not None,
+                "ticket_matcher": self.matcher.name,
+            },
         )
         return self
 

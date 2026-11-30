@@ -23,6 +23,11 @@ dependencies = [
   "redis>=5.2",
 ]
 
+[project.optional-dependencies]
+# Duplicate-ticket matcher (tickets/matcher.py): a local cross-encoder. Without it the lexical matcher is used.
+# Install: uv sync --extra matcher
+matcher = ["sentence-transformers>=3"]
+
 [tool.uv.sources]
 miva-contracts = { workspace = true }
 miva-config = { workspace = true }

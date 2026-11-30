@@ -1,18 +1,17 @@
 /**
  * Push-to-talk with MIVA over the voice agent's WS /voice/{session} (console seat).
  *
- * Wire format (to be implemented by apps/voice-agent; see apps/ui/README.md):
+ * Wire format (apps/voice-agent miva_voice/console; models in libs/contracts miva_contracts/voice.py):
  *   browser -> agent  binary: PCM16 LE mono at micSampleRate (16 kHz), ~20 ms frames
- *                     text:   {"type":"stop"}  (end of turn / mic released)
- *                             {"type":"context","console":"operator","source_id":"CH-04-A"}  (what they look at)
+ *                     text:   VoiceOutFrame: context (first frame, and on every change), stop, confirm, form_edit
  *   agent -> browser  binary: PCM16 LE mono at speakerSampleRate (24 kHz), MIVA's voice
- *                     text:   {"type":"state","state":"listening|thinking|speaking"}
- *                             {"type":"transcript","role":"user|miva","text":"...","final":true}
- * The seat identity comes from the session cookie on the upgrade request, never from a frame.
+ *                     text:   VoiceInFrame: state, transcript, form (the ticket form filling in), ticket (result)
+ * The seat identity comes from the transport on the upgrade request, never from a frame.
+ * Send / Cancel on the form card works with the mic off too: a short control-only socket carries the tap.
  */
-import type { ChatContext, ChatTurn } from "../../contracts";
+import type { ChatTurn, FormField, ReportOutcome, TicketFormView, VoiceInFrame, VoiceOutFrame } from "../../contracts";
 import { toWs } from "../../config";
-import type { Unsubscribe, VoiceLink, VoiceState } from "../ports";
+import type { Unsubscribe, VoiceContext, VoiceLink, VoiceState } from "../ports";
 
 // AudioWorklet: downsample the mic to the target rate and emit Int16 frames.
 const WORKLET = `
@@ -36,11 +35,13 @@ registerProcessor('pcm16', Pcm16);`;
 export class WsVoice implements VoiceLink {
   private stateCbs = new Set<(s: VoiceState, d?: string) => void>();
   private transcriptCbs = new Set<(t: ChatTurn, final: boolean) => void>();
+  private formCbs = new Set<(f: TicketFormView) => void>();
+  private ticketCbs = new Set<(o: ReportOutcome) => void>();
   private ws: WebSocket | null = null;
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private playAt = 0;
-  private context: ChatContext | null = null;
+  private context: VoiceContext | null = null;
 
   constructor(
     private readonly voiceUrl: string,
@@ -60,15 +61,9 @@ export class WsVoice implements VoiceLink {
       await this.ctx.audioWorklet.addModule(url);
       URL.revokeObjectURL(url);
 
-      const ws = new WebSocket(`${toWs(this.voiceUrl)}/voice/${encodeURIComponent(this.sessionId)}`);
-      ws.binaryType = "arraybuffer";
+      const ws = await this.open();
       this.ws = ws;
-      await new Promise<void>((resolve, reject) => {
-        ws.onopen = () => resolve();
-        ws.onerror = () => reject(new Error("Could not reach the voice agent."));
-      });
       ws.onmessage = (m) => this.onMessage(m.data);
-      if (this.context) ws.send(JSON.stringify({ type: "context", ...this.context }));
       ws.onclose = () => this.teardown("idle");
 
       const node = new AudioWorkletNode(this.ctx, "pcm16", { processorOptions: { rate: this.micRate } });
@@ -85,9 +80,67 @@ export class WsVoice implements VoiceLink {
     this.teardown("idle");
   }
 
-  setContext(context: ChatContext): void {
+  setContext(context: VoiceContext): void {
     this.context = context;
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "context", ...context }));
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(this.contextFrame()));
+  }
+
+  onForm(cb: (f: TicketFormView) => void): Unsubscribe {
+    this.formCbs.add(cb);
+    return () => this.formCbs.delete(cb);
+  }
+
+  onTicket(cb: (o: ReportOutcome) => void): Unsubscribe {
+    this.ticketCbs.add(cb);
+    return () => this.ticketCbs.delete(cb);
+  }
+
+  confirmTicket(accept: boolean): Promise<void> {
+    return this.control({ type: "confirm", accept });
+  }
+
+  editForm(field: FormField, value: string): Promise<void> {
+    return this.control({ type: "form_edit", field, value });
+  }
+
+  private contextFrame(): VoiceOutFrame {
+    return { type: "context", console: "operator", ...this.context };
+  }
+
+  /** Open the socket; the first frame always says which console and what is on screen. */
+  private async open(): Promise<WebSocket> {
+    const ws = new WebSocket(`${toWs(this.voiceUrl)}/voice/${encodeURIComponent(this.sessionId)}`);
+    ws.binaryType = "arraybuffer";
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error("Could not reach the voice agent."));
+    });
+    ws.send(JSON.stringify(this.contextFrame()));
+    return ws;
+  }
+
+  /** A tap on the form card. With the mic off, a control-only socket carries it and closes after the reply. */
+  private async control(frame: VoiceOutFrame): Promise<void> {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(frame));
+      return;
+    }
+    const ws = await this.open();
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        ws.close();
+        resolve();
+      };
+      const timer = setTimeout(done, 30_000); // a ticket can take a few seconds (severity + duplicate check)
+      ws.onmessage = (m) => {
+        const kind = this.onMessage(m.data);
+        const cancelled = kind === "form" && frame.type === "confirm" && !frame.accept;
+        if (kind === "ticket" || cancelled || (kind === "form" && frame.type === "form_edit")) done();
+      };
+      ws.onclose = () => done();
+      ws.send(JSON.stringify(frame));
+    });
   }
 
   onState(cb: (s: VoiceState, d?: string) => void): Unsubscribe {
@@ -100,20 +153,27 @@ export class WsVoice implements VoiceLink {
     return () => this.transcriptCbs.delete(cb);
   }
 
-  private onMessage(data: unknown) {
-    if (data instanceof ArrayBuffer) return this.play(data);
+  /** Handle one frame from the agent; returns its type (for the control socket). */
+  private onMessage(data: unknown): VoiceInFrame["type"] | null {
+    if (data instanceof ArrayBuffer) {
+      this.play(data);
+      return null;
+    }
     try {
-      const msg = JSON.parse(String(data));
+      const msg = JSON.parse(String(data)) as VoiceInFrame;
       if (msg.type === "state" && ["listening", "thinking", "speaking"].includes(msg.state)) this.emit(msg.state);
       if (msg.type === "transcript" && typeof msg.text === "string")
         this.transcriptCbs.forEach((cb) => cb({ role: msg.role === "miva" ? "miva" : "user", text: msg.text }, !!msg.final));
+      if (msg.type === "form" && msg.form) this.formCbs.forEach((cb) => cb(msg.form));
+      if (msg.type === "ticket" && msg.outcome) this.ticketCbs.forEach((cb) => cb(msg.outcome));
+      return msg.type;
     } catch {
-      /* ignore malformed frames */
+      return null; /* ignore malformed frames */
     }
   }
 
   /** Queue MIVA's PCM16 audio back to back. */
-  private play(buf: ArrayBuffer) {
+  private play(buf: ArrayBuffer): void {
     if (!this.ctx) return;
     const pcm = new Int16Array(buf);
     const audio = this.ctx.createBuffer(1, pcm.length, this.speakerRate);

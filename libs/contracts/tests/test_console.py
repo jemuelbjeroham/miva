@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from miva_contracts import console
+from miva_contracts import console, voice
 from pydantic import TypeAdapter, ValidationError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "console"
@@ -23,6 +23,9 @@ CASES = {
     "alert_event.json": console.AlertEvent,
     "summaries.json": TypeAdapter(list[console.SummaryForReview]),
     "summary_decision.json": console.SummaryDecision,
+    "voice_context_frame.json": voice.VoiceContextFrame,
+    "voice_form_frame.json": voice.VoiceFormFrame,
+    "voice_ticket_frame.json": voice.VoiceTicketFrame,
 }
 
 

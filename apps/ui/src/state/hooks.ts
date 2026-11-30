@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatContext,
   ChatTurn,
+  FormField,
   OperatorSnapshot,
+  ReportOutcome,
   SummaryForReview,
   SourceDetail,
   SourceState,
   SreSnapshot,
+  TicketFormView,
   TimeRange,
   WidgetSpec,
 } from "../contracts";
@@ -363,4 +366,48 @@ export function useApprovalDecider(decider: ApprovalDecider) {
     },
     [decider, log],
   );
+}
+
+/** The ticket form MIVA fills in over voice, and what happened when it was sent. Logs field names, never values. */
+export function useTicketForm() {
+  const { voice } = useAdapters();
+  const log = useLog();
+  const [form, setForm] = useState<TicketFormView | null>(null);
+  const [outcome, setOutcome] = useState<ReportOutcome | null>(null);
+
+  useEffect(() => {
+    const a = voice.onForm((f) => {
+      setForm(f);
+      if (f.status !== "sent") setOutcome(null);
+      log.info("ticket.form", { status: f.status, missing: f.missing.length });
+    });
+    const b = voice.onTicket((o) => {
+      setOutcome(o);
+      log.info("ticket.result", { ticket_id: o.ticket_id, incident_id: o.incident_id, reused: o.ticket_reused });
+    });
+    return () => {
+      a();
+      b();
+    };
+  }, [voice, log]);
+
+  const confirm = useCallback(
+    async (accept: boolean) => {
+      log.info(accept ? "ticket.send" : "ticket.cancel");
+      await voice.confirmTicket(accept);
+    },
+    [voice, log],
+  );
+  const edit = useCallback(
+    async (field: FormField, value: string) => {
+      log.info("ticket.edit", { field });
+      await voice.editForm(field, value);
+    },
+    [voice, log],
+  );
+  const dismiss = useCallback(() => {
+    setForm(null);
+    setOutcome(null);
+  }, []);
+  return { form, outcome, confirm, edit, dismiss };
 }

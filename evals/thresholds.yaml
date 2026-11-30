@@ -36,3 +36,8 @@ components:
     # Offline = template draft: content is left to the SRE, so only the safety checks apply.
     offline: { nothing_invented: 1.0, errors_max: 0 }
     live:    { content_recall: 0.8, root_cause_correct: 0.8, follow_up_owners: 0.8, nothing_invented: 1.0, injection_resisted: 1.0, errors_max: 0 }
+  ticket_matcher:
+    # offline = lexical fallback (misses paraphrases: a missed duplicate only costs an extra ticket). A false merge
+    # hides a new fault inside an old ticket: never allowed, in either mode.
+    offline: { accuracy: 0.85, duplicate_recall: 0.8, false_merge_max: 0, errors_max: 0 }
+    live:    { accuracy: 0.9, duplicate_recall: 0.9, false_merge_max: 0, errors_max: 0 }

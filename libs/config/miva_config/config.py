@@ -159,6 +159,41 @@ class AgentSettings(BaseModel):
     incident_memory_path: Path = RUNTIME_DIR / "knowledge" / "incidents.jsonl"
 
 
+class TicketingSettings(BaseModel):
+    """Which ticket system the MCP server's ticket tools talk to, and how the backend's ticket desk dedupes."""
+
+    system: Literal["simulated", "jira", "servicenow"] = "simulated"
+    simulated_path: Path = RUNTIME_DIR / "tickets" / "tickets.jsonl"  # simulated store; survives restarts
+    timeout_s: float = 15.0
+    # Jira Cloud (REST v3). URL and user are config; JIRA_API_TOKEN lives in .env.
+    jira_url: str | None = None  # e.g. https://<your-site>.atlassian.net
+    jira_project_key: str = "OPS"
+    jira_issue_type: str = "Task"
+    jira_email: str | None = None
+    jira_channel_label_prefix: str = "miva-channel-"  # the channel is stored as a label: miva-channel-CH-04
+    # ServiceNow (Table API). URL and user are config; SERVICENOW_PASSWORD lives in .env.
+    servicenow_url: str | None = None  # e.g. https://<your-instance>.service-now.com
+    servicenow_user: str | None = None
+    servicenow_table: str = "incident"
+    # Duplicate check (backend ticket desk): an open ticket on the same channel scoring at least this is the
+    # same issue (no new ticket). "cross_encoder" needs the optional `matcher` extra; otherwise "lexical".
+    matcher: Literal["cross_encoder", "lexical"] = "cross_encoder"
+    match_threshold: float = 0.6  # cross-encoder STS score, 0..1
+    lexical_match_threshold: float = 0.5  # fallback matcher (token overlap), 0..1
+
+
+class OperatorSettings(BaseModel):
+    """Operator desk (backend /operator/*) and the console voice session (voice agent WS /voice)."""
+
+    triage_wait_s: float = 8.0  # a report waits this long for severity before the ticket is raised without it
+    page_dedupe_s: float = 600.0  # one on-call page per channel in this window
+    logs_default_minutes: float = 10.0
+    logs_max_lines: int = 60
+    context_timeout_s: float = 1.5  # voice agent -> backend /operator/voice-context
+    desk_timeout_s: float = 30.0  # MCP operator tools -> backend /operator/*
+    session_ttl_s: float = 1800.0  # a console's ticket form survives mic off / on for this long
+
+
 class LlmSettings(BaseModel):
     """Cost and latency caps for every backend Gemini call (LangChain defaults are 6 silent retries, no timeout,
     unlimited thinking: one slow call took 3 minutes in the first live eval)."""
@@ -203,6 +238,8 @@ class Settings(BaseSettings):
     gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
     gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization
     gemini_screen_model: str = "gemini-3.8-flash"  # reads a shared-screen keyframe into text for Meet chat
+    # Local cross-encoder (no network at run time) scoring "same issue?" for duplicate tickets (ticketing.matcher)
+    ticket_matcher_model: str = "cross-encoder/stsb-distilroberta-base"
 
     # ---------------------------------------------------------------- Jev (TypeSafe)
     typesafe_api_base: str = "https://api.typesafe.ai"
@@ -235,6 +272,8 @@ class Settings(BaseSettings):
     tools: ToolSettings = Field(default_factory=ToolSettings)
     detector: DetectorSettings = Field(default_factory=DetectorSettings)
     state: StateSettings = Field(default_factory=StateSettings)
+    ticketing: TicketingSettings = Field(default_factory=TicketingSettings)
+    operator: OperatorSettings = Field(default_factory=OperatorSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
 
@@ -256,6 +295,8 @@ class Settings(BaseSettings):
     google_oauth_client_id: str | None = None  # Desktop OAuth client for the bot account's Calendar
     google_oauth_client_secret: SecretStr | None = None
     google_calendar_refresh_token: SecretStr | None = None  # written by `make calendar-auth`
+    jira_api_token: SecretStr | None = None  # ticketing.system = "jira"
+    servicenow_password: SecretStr | None = None  # ticketing.system = "servicenow"
 
     @field_validator(
         "google_api_key",
@@ -270,11 +311,17 @@ class Settings(BaseSettings):
         "google_oauth_client_id",
         "google_oauth_client_secret",
         "google_calendar_refresh_token",
+        "jira_api_token",
+        "servicenow_password",
         mode="before",
     )
     @classmethod
     def _blank_is_unset(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v
+
+    def mcp_agent_url(self, agent: str) -> str:
+        """The MCP endpoint for one agent. The endpoint IS the caller's identity for tool access."""
+        return f"{self.mcp_url.rstrip('/')}/agents/{agent}/mcp"
 
 
 @lru_cache

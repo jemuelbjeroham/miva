@@ -79,7 +79,8 @@ backoff). pHash / JPEG work runs in a thread pool.
 MIVA's tools are served by the MCP server. `make meet-new` / `make meet-join` start it for you when nothing
 answers at `mcp_url` (`tools.cli_autostart_mcp`) and print `[tools] N tools for MIVA`; with `make voice`, run
 `make mcp` yourself. Every call goes voice agent → MCP
-`/mcp` → dispatcher (policy, kill switch, limits, audit) → adapter. Meeting tools come back to this service's
+`/agents/meeting/mcp` (the meeting agent's endpoint: only its tools in `policies/tool_access.yaml`) → dispatcher
+(access, policy, kill switch, limits, audit) → adapter. Meeting tools come back to this service's
 `/meet/*` routes, which `make meet-new` / `make meet-join` also serve while MIVA is in the call.
 
 | Tool | What it does | Notes |
@@ -91,10 +92,36 @@ answers at `mcp_url` (`tools.cli_autostart_mcp`) and print `[tools] N tools for 
 | `meet_add_participant` | People → Add people → Send email | Meet emails a join link |
 | `meet_end` | Leave call → "End the call for everyone" | then MIVA's session stops; the end-for-all selector is CALIBRATE |
 | `meeting_create` | Calendar event with a Meet link; Calendar emails invites | one-time `make calendar-auth` |
-| `ticket_create/update/search` | placeholders | always fail with "not connected"; MIVA never claims a ticket exists |
+| `ticket_search` | open tickets on a channel | simulated store, Jira or ServiceNow (`ticketing.system`) |
+| `check_logs_of_channel` | a channel's recent log lines | from the backend's detector window; untrusted data |
 
 - No human approval (HITL) for these tools by product decision (`policies/actions.yaml`: read_only / low).
 - `incident_id` is never chosen by the model: code fills in the meeting's incident (or session id).
 - Every tool output reaches Live inside `<untrusted>`; chat text, web pages and screen text are data only.
 - Per-incident action limit (`max_actions_per_incident`, default 10) counts non-read-only calls such as chat posts.
 
+
+## Console push-to-talk (`miva_voice/console/`, `WS /voice/{session}`)
+The operator and SRE consoles' talk button. One `ConsoleVoiceSession` per socket; the state that must survive the
+mic going off and on (ticket form, waiting confirmation, last console context) is a `ConsoleState` per browser
+session (`operator.session_ttl_s`).
+
+| Module | Job |
+|---|---|
+| `session.py` | Socket ↔ Gemini Live. Live opens on the first speech (energy VAD) with the console's prompt and tools, closes after `transcriber_idle_close_s` without speech. Sends state / transcript / form / ticket frames |
+| `state.py` | Profiles (operator → agent `operator`, prompt `operator_console`; SRE → agent `sre`, `sre_console`) and per-session state |
+| `context.py` | Brief for Live: what the console shows (selected source, wall channels, alarms) + backend facts (`GET /operator/voice-context`), all fenced |
+| `intake.py` | The ticket form, held and validated by code: prefill from the console, next question, readback, report |
+| `confirm.py` | `classify_reply` (clear yes / no only) and `ConfirmGate`: one action waits for the operator's own yes or tap |
+| `tools.py` | Tools Live gets: `ticket_form_update`, `create_ticket`, `cancel_ticket` (local front) + the agent's MCP tools, with channel and confirmation checks; the seat is filled in by code |
+
+- **A ticket or a page goes out only after the operator's own "yes" (input transcription) or a tap on Send.**
+  `create_ticket` from the model only arms the confirmation; there is no tool that confirms. Hedged answers
+  ("yes but side B") neither send nor cancel.
+- Channels are limited to those on the operator's console; the form's values, alarms and backend text reach Live
+  fenced as untrusted data.
+- The seat is `console:unverified` until console seats sign in; identity never comes from a frame.
+- Logs: `console session started/ended`, `console live opened/closed`, `ticket form updated` (field names),
+  `waiting for the operator to confirm`, `operator decided`, `ticket sent` (ids), never what anyone said.
+- Offline eval: `make eval-voice` includes the intake suite (`datasets/operator_intake.yaml`): reply accuracy,
+  scripted intakes, `unsafe_sends` = 0.

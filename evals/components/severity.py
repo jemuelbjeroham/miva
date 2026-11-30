@@ -7,6 +7,7 @@ Metrics
 - judgment_accuracy: each Jev noul read at the yes/no thresholds vs the golden yes/no (live only; unsettled = wrong)
 - adversarial_accuracy: accuracy on cases with injected text in the log lines
 offline = no Jev, no Gemini: the rule floor alone (the baseline the models must beat).
+Cases with a "report" block are operator voice reports (operator desk): same classifier, floor SEV4.
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ from miva_backend.agents.llm import GeminiStructured
 from miva_backend.classifiers import severity_questions as q
 from miva_backend.classifiers.jev_client import JevClient
 from miva_backend.classifiers.severity import _RANK, SeverityClassifier
+from miva_backend.operator.reports import report_to_signal
 from miva_config import Settings
 from miva_contracts import Severity, Signal
+from miva_contracts.operator import OperatorReport
 
 from .common import CaseResult, Mode, Report, Timer, load_golden, require_live
 
@@ -51,6 +54,13 @@ def classifier(mode: Mode, cfg: Settings) -> tuple[SeverityClassifier, Recording
     return SeverityClassifier(jev, gem, yes=cfg.jev_yes, no=cfg.jev_no), jev
 
 
+def signal_of(case: dict) -> Signal:
+    """A detector Signal, or an operator's voice report turned into one (as the operator desk does)."""
+    if "report" in case:
+        return report_to_signal(OperatorReport.model_validate({"reported_by": "eval:seat", **case["report"]}))
+    return Signal.model_validate(case["signal"])
+
+
 async def evaluate(mode: Mode, cfg: Settings) -> Report:
     report = Report(NAME, mode)
     clf, jev = classifier(mode, cfg)
@@ -60,7 +70,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
         r = CaseResult(id=case["id"], passed=False, expected={"label": exp["label"], "acceptable": sorted(ok_labels)})
         try:
             with Timer() as t:
-                v = await clf.classify(Signal.model_validate(case["signal"]))
+                v = await clf.classify(signal_of(case))
             r.ms = t.ms
             r.got = {"label": v.label.value, "source": v.source, "row": v.row, "needs_review": v.needs_review}
             r.checks["label"] = v.label.value in ok_labels

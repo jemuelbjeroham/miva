@@ -1,7 +1,8 @@
 """MIVA MCP server entrypoint.
 
-- /mcp          MCP streamable-HTTP endpoint (tools for the backend's ADK agents and the voice agent)
-- /internal/*   approvals, cancel, kill switch (backend only, bearer token)
+- /agents/<agent>/mcp   MCP streamable-HTTP endpoint per agent (backend, meeting, operator, sre). Each agent sees
+                        only the tools policies/tool_access.yaml gives it; the endpoint is the caller's identity.
+- /internal/*           approvals, cancel, kill switch (backend only, bearer token)
 - /healthz
 
 Run: uv run --package miva-mcp-server uvicorn miva_mcp.main:app --port 8020
@@ -15,20 +16,25 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
 from miva_config import Settings, settings
-from miva_observability import Observability
+from miva_observability import Observability, get_logger
 
 from .adapters.google_calendar import GoogleCalendarScheduler
+from .adapters.operator_desk import BackendOperatorDesk
+from .adapters.pager import SimulatedPager
 from .adapters.tavily import TavilyWebSearch
-from .adapters.tickets import PlaceholderTicketing
+from .adapters.ticketing import build_ticketing
 from .adapters.voice_agent import VoiceAgentMeetingRoom
 from .audit import AuditLog
 from .bindings import MivaAdapters, bind_miva_tools
 from .dispatcher import Dispatcher
+from .guardrails.access import ToolAccess
 from .guardrails.approvals import ApprovalStore
 from .guardrails.policy_engine import PolicyEngine
 from .internal_api import build_router
 from .registry import ToolRegistry
 from .tools import register_tools
+
+log = get_logger(__name__)
 
 
 def default_adapters(cfg: Settings) -> MivaAdapters:
@@ -37,7 +43,9 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         web=TavilyWebSearch(cfg) if cfg.tavily_api_key else None,
         room=VoiceAgentMeetingRoom(cfg),
         scheduler=GoogleCalendarScheduler(cfg),
-        tickets=PlaceholderTicketing(),
+        tickets=build_ticketing(cfg),
+        pager=SimulatedPager(),
+        desk=BackendOperatorDesk(cfg),
     )
 
 
@@ -51,6 +59,7 @@ def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dis
         AuditLog(),
         cfg.agent_actions_enabled,
         cfg.max_actions_per_incident,
+        access=ToolAccess.from_dir(cfg.policy_dir),
     )
 
 
@@ -59,21 +68,29 @@ def create_app(
 ) -> FastAPI:
     cfg = cfg or settings()
     dispatcher = build_dispatcher(cfg, adapters)
-    server = MCPServer("miva", instructions="MIVA broadcast-ops tools. Every call is policy-checked and audited.")
-    register_tools(server, dispatcher)
-    mcp_app = server.streamable_http_app(host=cfg.mcp_host)
+    access = dispatcher.access
+    assert access is not None
+    servers: dict[str, MCPServer] = {}
+    for agent in access.agents:
+        server = MCPServer(
+            f"miva-{agent}", instructions="MIVA broadcast-ops tools. Every call is policy-checked and audited."
+        )
+        register_tools(server, dispatcher, agent, access.tools_for(agent))
+        servers[agent] = server
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             if observability:
                 await stack.enter_async_context(Observability("mcp-server", cfg))
-            await stack.enter_async_context(server.session_manager.run())
+            for server in servers.values():
+                await stack.enter_async_context(server.session_manager.run())
+            log.info("mcp server ready", extra={"agents": list(servers)})
             yield
 
     app = FastAPI(title="MIVA MCP server", lifespan=lifespan)
     app.state.dispatcher = dispatcher
-    app.state.mcp_server = server
+    app.state.mcp_servers = servers
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -81,7 +98,8 @@ def create_app(
 
     token = cfg.mcp_internal_token.get_secret_value() if cfg.mcp_internal_token else ""
     app.include_router(build_router(dispatcher, token))
-    app.mount("/", mcp_app)  # serves /mcp; mounted last so the routes above win
+    for agent, server in servers.items():  # mounted last so the routes above win
+        app.mount(f"/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host))  # -> /agents/<agent>/mcp
     return app
 
 

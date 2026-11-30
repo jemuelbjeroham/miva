@@ -8,7 +8,7 @@ from mcp import Client
 from miva_config import Settings
 from miva_contracts import ChatMessage, CreatedMeeting, MeetActionResult, WebResult, WebSearchResponse
 from miva_mcp import bindings as t
-from miva_mcp.adapters.tickets import PlaceholderTicketing
+from miva_mcp.adapters.ticketing import SimulatedTicketing
 from miva_mcp.bindings import MivaAdapters
 from miva_mcp.guardrails.policy_engine import PolicyEngine
 from miva_mcp.main import create_app
@@ -88,7 +88,7 @@ class FakeScheduler:
 
 @pytest.fixture
 def adapters():
-    return MivaAdapters(web=FakeWeb(), room=FakeRoom(), scheduler=FakeScheduler(), tickets=PlaceholderTicketing())
+    return MivaAdapters(web=FakeWeb(), room=FakeRoom(), scheduler=FakeScheduler(), tickets=SimulatedTicketing())
 
 
 @pytest.fixture
@@ -96,8 +96,15 @@ def app(adapters):
     return create_app(Settings(_env_file=None), observability=False, adapters=adapters)
 
 
+def _server(app, tool):
+    """The endpoint of an agent that may call `tool` (tool_access.yaml)."""
+    access = app.state.dispatcher.access
+    agent = next(a for a in ("meeting", "backend", "sre", "operator") if tool in access.tools_for(a))
+    return app.state.mcp_servers[agent]
+
+
 async def _call(app, tool, args):
-    async with Client(app.state.mcp_server) as c:
+    async with Client(_server(app, tool)) as c:
         res = await c.call_tool(tool, args)
     assert not res.is_error, res.content
     return json.loads(res.content[0].text)
@@ -112,8 +119,10 @@ def test_every_miva_tool_has_a_policy_entry_and_none_needs_approval():
 
 
 async def test_mcp_lists_every_miva_tool_with_incident_id(app):
-    async with Client(app.state.mcp_server) as c:
-        tools = {x.name: x for x in (await c.list_tools()).tools}
+    tools = {}
+    for server in app.state.mcp_servers.values():
+        async with Client(server) as c:
+            tools |= {x.name: x for x in (await c.list_tools()).tools}
     assert MIVA_TOOLS <= set(tools)
     for name in MIVA_TOOLS:
         assert "incident_id" in tools[name].input_schema["required"], name
@@ -155,19 +164,31 @@ async def test_meeting_create_validates_and_sends_invites(app, adapters):
 
 
 async def test_invalid_email_is_rejected_before_any_adapter(app, adapters):
-    async with Client(app.state.mcp_server) as c:
+    async with Client(_server(app, t.MEET_ADD_PARTICIPANT)) as c:
         res = await c.call_tool(t.MEET_ADD_PARTICIPANT, {"incident_id": "M", "email": "not-an-email"})
     assert res.is_error and adapters.room.calls == []
 
 
-async def test_ticket_tools_are_placeholders_that_never_claim_success(app):
-    for tool, args in [
-        (t.TICKET_CREATE, {"title": "CH07 short"}),
-        (t.TICKET_UPDATE, {"ticket_id": "T-1", "comment": "x"}),
-        (t.TICKET_SEARCH, {"query": "CH07"}),
-    ]:
-        out = await _call(app, tool, {"incident_id": "M", **args})
-        assert out["ok"] is False and "not connected" in out["error"], tool
+async def test_ticket_tools_create_search_and_update_in_the_simulated_store(app):
+    made = await _call(
+        app,
+        t.TICKET_CREATE,
+        {
+            "incident_id": "INC-9",
+            "title": "CH-04 black on A",
+            "channel": "CH-04",
+            "priority": "high",
+            "related": ["T-7"],
+        },
+    )
+    assert made["ok"] and made["output"]["id"] == "T-1001" and made["output"]["incident_id"] == "INC-9"
+    found = await _call(app, t.TICKET_SEARCH, {"incident_id": "INC-9", "channel": "CH-04"})
+    assert [x["id"] for x in found["output"]["tickets"]] == ["T-1001"]
+    assert (await _call(app, t.TICKET_SEARCH, {"incident_id": "INC-9", "channel": "CH-05"}))["output"]["tickets"] == []
+    upd = await _call(app, t.TICKET_UPDATE, {"incident_id": "INC-9", "ticket_id": "T-1001", "status": "closed"})
+    assert upd["output"]["status"] == "closed"
+    still_open = await _call(app, t.TICKET_SEARCH, {"incident_id": "INC-9", "channel": "CH-04"})
+    assert still_open["output"]["tickets"] == [], "closed tickets are not open duplicates"
 
 
 async def test_kill_switch_blocks_meeting_actions_but_not_reads(app, adapters):
@@ -181,7 +202,7 @@ async def test_unconfigured_web_search_reports_instead_of_crashing():
     app = create_app(
         Settings(_env_file=None),
         observability=False,
-        adapters=MivaAdapters(room=FakeRoom(), tickets=PlaceholderTicketing()),
+        adapters=MivaAdapters(room=FakeRoom(), tickets=SimulatedTicketing()),
     )
     out = await _call(app, t.WEB_SEARCH, {"incident_id": "M", "query": "status"})
     assert out["ok"] is False and "not configured" in out["error"]

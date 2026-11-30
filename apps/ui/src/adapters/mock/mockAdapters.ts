@@ -1,17 +1,19 @@
 /** In-browser stand-ins for the backend and voice agent. Same ports as the live adapters; no network. */
 import type {
   AlertEvent,
-  ChatContext,
   ChatEvent,
   ChatTurn,
   ConsoleEvent,
   ConsoleFrame,
+  FormField,
   IncidentSummary,
+  ReportOutcome,
   Severity,
+  TicketFormView,
   TimeRange,
   WidgetSpec,
 } from "../../contracts";
-import type { LinkStatus, MivaChat, SreDataSource, Unsubscribe, VoiceLink, VoiceState } from "../ports";
+import type { LinkStatus, MivaChat, SreDataSource, Unsubscribe, VoiceContext, VoiceLink, VoiceState } from "../ports";
 import { buildSnapshot, seedState, type MockState } from "./sampleData";
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -181,22 +183,34 @@ export class MockChat implements MivaChat {
   }
 }
 
+/**
+ * Sample-mode voice. On the operator console, pressing talk plays a scripted ticket intake: MIVA asks one question
+ * at a time and the form card fills in, then waits for Send (or Cancel) like the real voice agent does.
+ */
 export class MockVoice implements VoiceLink {
   private stateCbs = new Set<(s: VoiceState, d?: string) => void>();
   private transcriptCbs = new Set<(t: ChatTurn, final: boolean) => void>();
+  private formCbs = new Set<(f: TicketFormView) => void>();
+  private ticketCbs = new Set<(o: ReportOutcome) => void>();
+  private form: TicketFormView | null = null;
+  private run = 0;
+  context: VoiceContext | null = null;
+
+  constructor(private readonly stepMs = 900) {}
 
   async start() {
     this.emit("connecting");
-    await sleep(250);
+    await sleep(Math.min(250, this.stepMs));
     this.emit("listening");
+    if (this.context?.console === "operator") void this.intake(++this.run);
   }
 
   async stop() {
+    this.run++;
     this.emit("idle");
   }
 
-  context: ChatContext | null = null;
-  setContext(context: ChatContext) {
+  setContext(context: VoiceContext) {
     this.context = context;
   }
 
@@ -210,7 +224,83 @@ export class MockVoice implements VoiceLink {
     return () => this.transcriptCbs.delete(cb);
   }
 
+  onForm(cb: (f: TicketFormView) => void): Unsubscribe {
+    this.formCbs.add(cb);
+    return () => this.formCbs.delete(cb);
+  }
+
+  onTicket(cb: (o: ReportOutcome) => void): Unsubscribe {
+    this.ticketCbs.add(cb);
+    return () => this.ticketCbs.delete(cb);
+  }
+
+  async confirmTicket(accept: boolean) {
+    if (!this.form || this.form.status !== "confirming") return;
+    if (!accept) return this.setForm({ ...this.form, status: "cancelled", readback: null });
+    this.setForm({ ...this.form, status: "sending" });
+    await sleep(this.stepMs);
+    this.setForm({ ...this.form, status: "sent", readback: null });
+    const outcome: ReportOutcome = {
+      incident_id: "INC-2051",
+      merged: false,
+      severity: "SEV2",
+      ticket_id: "T-1042",
+      ticket_url: null,
+      ticket_reused: false,
+      related_tickets: ["T-1037"],
+      match_score: 0.21,
+    };
+    this.ticketCbs.forEach((cb) => cb(outcome));
+    this.say("miva", "Ticket T-1042 raised as SEV2 on INC-2051, linked to T-1037. Playout SRE is on it.");
+  }
+
+  async editForm(field: FormField, value: string) {
+    const f = this.form ?? emptyForm();
+    const values = { ...f.values, [field]: value };
+    const missing = INTAKE_FIELDS.filter((k) => !values[k]);
+    this.setForm({ ...f, values, missing, status: missing.length ? "filling" : "confirming", readback: missing.length ? null : readback(values) });
+  }
+
+  /** The scripted conversation (sample data only). */
+  private async intake(run: number) {
+    const source = this.context?.source_id ?? "CH-04-A";
+    const [, num, side] = /^CH-(\d+)-?([AB])?$/.exec(source) ?? [];
+    const channel = num ? `CH-${num}` : "CH-04";
+    const steps: [ChatTurn["role"], string, Partial<Record<FormField, string>>][] = [
+      ["user", `${channel} looks wrong, raise a ticket.`, { channel, ...(side ? { side } : {}) }],
+      ["miva", `On it. What exactly are you seeing on ${channel}?`, {}],
+      ["user", "The picture froze about two minutes ago.", { symptom: "picture frozen", started: "about two minutes ago" }],
+      ["miva", "Is that output on air right now?", {}],
+      ["user", "Yes, viewers have a frozen frame.", { on_air: "yes", viewer_impact: "frozen frame" }],
+      ["miva", "Have you tried anything yet?", {}],
+      ["user", "Nothing yet.", { tried: "nothing yet" }],
+    ];
+    this.setForm(emptyForm());
+    for (const [role, text, values] of steps) {
+      await sleep(this.stepMs);
+      if (run !== this.run) return;
+      this.say(role, text);
+      for (const [k, v] of Object.entries(values)) await this.editForm(k as FormField, v);
+    }
+    if (run === this.run && this.form?.readback) this.say("miva", `${this.form.readback} Shall I send it?`);
+  }
+
+  private say(role: ChatTurn["role"], text: string) {
+    this.emit(role === "miva" ? "speaking" : "listening");
+    this.transcriptCbs.forEach((cb) => cb({ role, text }, true));
+  }
+
+  private setForm(f: TicketFormView) {
+    this.form = f;
+    this.formCbs.forEach((cb) => cb(f));
+  }
+
   private emit(s: VoiceState) {
     this.stateCbs.forEach((cb) => cb(s));
   }
 }
+
+const INTAKE_FIELDS: FormField[] = ["channel", "symptom", "started", "on_air", "viewer_impact", "tried"];
+const emptyForm = (): TicketFormView => ({ status: "filling", values: {}, missing: [...INTAKE_FIELDS], readback: null, error: null });
+const readback = (v: Partial<Record<FormField, string>>) =>
+  `${v.channel}${v.side ? ` side ${v.side}` : ""}: ${v.symptom}, since ${v.started}, ${v.on_air === "yes" ? "on air" : "not on air"}. Viewers: ${v.viewer_impact}. Tried: ${v.tried}.`;

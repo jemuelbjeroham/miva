@@ -1,0 +1,7 @@
+# SIMULATED on-call rota. Who `call_oncall_sre` pages for each team (the team comes from the incident's
+# fault domain via routing.yaml, or its fallback_team). People are from people.yaml; never real names.
+page_dedupe_note: "one page per channel per operator.page_dedupe_s (config.py)"
+teams:
+  playout_sre:           { primary: lena@example.com, secondary: asha@example.com }
+  video_engineering:     { primary: ravi@example.com, secondary: asha@example.com }
+  monitoring_management: { primary: mei@example.com,  secondary: asha@example.com }

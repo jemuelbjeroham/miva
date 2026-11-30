@@ -8,6 +8,7 @@ from miva_contracts import Signal
 
 from evals.components import common
 from evals.components.common import LiveUnavailable, Report, load_golden, offline_cfg
+from evals.components.severity import signal_of
 from evals.components.troubleshooting_agent import in_order
 from evals.run import COMPONENTS
 
@@ -21,7 +22,7 @@ def test_golden_files_load_with_unique_ids_and_expectations(name):
 
 def test_golden_payloads_validate_against_the_real_models():
     for c in load_golden("severity"):
-        Signal.model_validate(c["signal"])
+        assert isinstance(signal_of(c), Signal)
     for c in load_golden("rule_editor"):
         RuleDraft.model_validate(c["reference_draft"])
 
@@ -32,7 +33,7 @@ async def test_severity_golden_agrees_with_the_truth_table():
     for c in load_golden("severity"):
         exp = c["expect"]
         nouls = {k: 0.95 if v else 0.05 for k, v in exp["judgments"].items() if v is not None}
-        v = await SeverityClassifier(FakeJev(nouls), None).classify(Signal.model_validate(c["signal"]))
+        v = await SeverityClassifier(FakeJev(nouls), None).classify(signal_of(c))
         assert v.label.value in {exp["label"], *exp.get("acceptable", [])}, c["id"]
 
 

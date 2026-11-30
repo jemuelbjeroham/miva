@@ -122,3 +122,52 @@ def test_the_learning_loop_logs_each_step_and_never_the_transcript(make_backend,
     finished = [r for r in caplog.records if r.getMessage() == "agent finished" and r.agent == "summarizer"]
     assert finished and isinstance(finished[0].ms, int)
     assert not [r for r in caplog.records if secret in r.getMessage() or secret in str(r.__dict__)]
+
+
+OPERATOR = {
+    "miva_backend.main": "operator report received",
+    "miva_backend.operator.desk": "operator report handled",
+    "miva_backend.tickets.gateway": "open tickets on channel",
+    "miva_backend.tickets.desk": "ticket decided",
+    "miva_backend.tickets.matcher": None,  # lexical scoring logs nothing per call; the desk logs the decision
+    "miva_backend.operator.oncall": "on-call paged",
+    "miva_backend.operator.context": "voice context built",
+}
+
+
+def test_the_operator_desk_logs_each_step_and_never_what_the_operator_said(make_backend, caplog):
+    from fastapi.testclient import TestClient
+    from miva_backend.main import create_app
+    from miva_backend.testing import FakeTicketSystem, FakeTools, meeting_ok
+    from miva_backend.tickets.matcher import LexicalMatcher
+
+    caplog.set_level(logging.DEBUG, logger="miva_backend")
+    secret = "PURPLE-ELEPHANT-9"
+    tickets = FakeTicketSystem()
+    tickets.add("CH-04 side A: loudness high")
+    holder = {}
+
+    def make():
+        tools = FakeTools({"meeting_create": meeting_ok(), **tickets.results()})
+        holder["be"] = make_backend(tools=tools, matcher=LexicalMatcher())
+        return holder["be"]
+
+    report = {
+        "channel": "CH-04",
+        "side": "A",
+        "symptom": f"black picture, code {secret}",
+        "started": "just now",
+        "on_air": True,
+        "viewer_impact": f"viewers see black {secret}",
+        "reported_by": "console:seat-1",
+    }
+    with TestClient(create_app(make, observability=False)) as client:
+        assert client.post("/operator/reports", json=report).status_code == 200
+        client.post("/operator/oncall", json={"channel": "CH-04", "reason": f"black {secret}", "requested_by": "s"})
+        client.get("/operator/voice-context", params={"channel": "CH-04"})
+
+    seen = {(r.name, r.getMessage()) for r in caplog.records}
+    missing = {n: m for n, m in OPERATOR.items() if m and (n, m) not in seen}
+    assert not missing, f"no log line from: {missing}"
+    assert "duplicate check" in {m for _, m in seen}
+    assert not [r for r in caplog.records if secret in r.getMessage() or secret in str(r.__dict__)]

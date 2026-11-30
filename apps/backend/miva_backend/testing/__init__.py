@@ -118,3 +118,62 @@ def transcript(
         for i, (name, role, text) in enumerate(lines)
     ]
     return MeetingTranscript(incident_id=incident_id, session_id="S-test", started_at=t0, utterances=utts)
+
+
+class FakeTicketSystem:
+    """In-memory ticket system + pager behind FakeTools: ticket_search / ticket_create / ticket_update / page_team
+    behave like the MCP tools (same args, `Ticket` / `TicketList` outputs)."""
+
+    def __init__(self) -> None:
+        from miva_contracts.tickets import Ticket
+
+        self.tickets: dict[str, Ticket] = {}
+        self.pages: list[dict] = []
+        self.comments: list[tuple[str, str]] = []
+
+    def add(self, title: str, channel: str = "CH-04", incident_id: str | None = None, status: str = "open"):
+        from miva_contracts.tickets import Ticket
+
+        t = Ticket(
+            id=f"T-{1001 + len(self.tickets)}",
+            system="simulated",
+            title=title,
+            channel=channel,
+            incident_id=incident_id,
+            status=status,
+        )
+        self.tickets[t.id] = t
+        return t
+
+    def _search(self, args: dict) -> ActionResult:
+        found = [
+            t
+            for t in self.tickets.values()
+            if t.channel == args.get("channel") and (not args.get("open_only", True) or t.status == "open")
+        ]
+        out = {"tickets": [t.model_dump(mode="json") for t in found]}
+        return ActionResult(ok=True, tool="ticket_search", output=out)
+
+    def _create(self, args: dict) -> ActionResult:
+        t = self.add(args["title"], args.get("channel"))
+        keep = {k: args[k] for k in ("description", "priority", "severity", "related") if k in args}
+        t = type(t).model_validate(t.model_dump() | keep)
+        self.tickets[t.id] = t
+        return ActionResult(ok=True, tool="ticket_create", output=t.model_dump(mode="json"))
+
+    def _update(self, args: dict) -> ActionResult:
+        self.comments.append((args["ticket_id"], args.get("comment") or ""))
+        t = self.tickets[args["ticket_id"]]
+        return ActionResult(ok=True, tool="ticket_update", output=t.model_dump(mode="json"))
+
+    def _page(self, args: dict) -> ActionResult:
+        self.pages.append(args)
+        return ActionResult(ok=True, tool="page_team", output={"page_id": f"PG-{len(self.pages)}", "delivered": True})
+
+    def results(self) -> dict:
+        return {
+            "ticket_search": self._search,
+            "ticket_create": self._create,
+            "ticket_update": self._update,
+            "page_team": self._page,
+        }

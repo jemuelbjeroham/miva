@@ -1,15 +1,24 @@
-"""The ONLY path from any agent to any tool. Enforces policy, approvals, limits, kill switch and audit."""
+"""The ONLY path from any agent to any tool. Enforces, in order: which agent may call the tool (tool_access.yaml),
+its risk tier (actions.yaml), kill switch, per-incident limits, approvals, then audit.
+
+`req.requested_by` is the calling agent. It is set by the MCP endpoint the caller connected to, never by a model.
+"""
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 
 from miva_contracts import ActionRequest, ActionResult, Approval, RiskTier
+from miva_observability import bind_context, get_logger
 
 from .audit import AuditLog
+from .guardrails.access import ToolAccess
 from .guardrails.approvals import ApprovalStore
 from .guardrails.policy_engine import PolicyEngine
 from .registry import ToolRegistry
+
+log = get_logger(__name__)
 
 
 class Dispatcher:
@@ -21,16 +30,27 @@ class Dispatcher:
         audit: AuditLog,
         actions_enabled: bool = True,
         max_actions_per_incident: int = 10,
+        *,
+        access: ToolAccess | None = None,  # None only in unit tests of the other guardrails
     ) -> None:
         self.policy, self.registry, self.approvals, self.audit = policy, registry, approvals, audit
+        self.access = access
         self.actions_enabled = actions_enabled
         self.max_actions = max_actions_per_incident
         self._counts: Counter[str] = Counter()
 
     async def request(self, req: ActionRequest, readback: str = "") -> ActionResult:
+        with bind_context(incident_id=req.incident_id):
+            return await self._request(req, readback)
+
+    async def _request(self, req: ActionRequest, readback: str) -> ActionResult:
         decision = self.policy.evaluate(req.tool)
         self.audit.record("request", req.model_dump(mode="json") | {"tier": decision.tier})
 
+        if self.access is not None:
+            access = self.access.check(req.requested_by, req.tool)
+            if not access.allowed:
+                return self._deny(req, access.reason)
         if not decision.allowed:
             return self._deny(req, decision.reason)
         if decision.tier != RiskTier.READ_ONLY:
@@ -59,14 +79,25 @@ class Dispatcher:
             return self._deny(req, "tool not registered")
         if self.policy.evaluate(req.tool).tier != RiskTier.READ_ONLY:
             self._counts[req.incident_id] += 1
+        t0 = time.perf_counter()
         try:
             out = await fn(**req.args)
-            self.audit.record("done", {"tool": req.tool, "incident_id": req.incident_id})
-            return ActionResult(ok=True, tool=req.tool, output=out)
         except Exception as e:  # noqa: BLE001 - tool failures are data for the executor
             self.audit.record("error", {"tool": req.tool, "error": str(e)})
+            log.warning(
+                "tool failed",
+                extra={"tool": req.tool, "agent": req.requested_by, "error": str(e)[:300], "ms": _ms(t0)},
+            )
             return ActionResult(ok=False, tool=req.tool, error=str(e), status="done")
+        self.audit.record("done", {"tool": req.tool, "incident_id": req.incident_id})
+        log.info("tool done", extra={"tool": req.tool, "agent": req.requested_by, "ms": _ms(t0)})
+        return ActionResult(ok=True, tool=req.tool, output=out)
 
     def _deny(self, req: ActionRequest, reason: str) -> ActionResult:
         self.audit.record("denied", {"tool": req.tool, "reason": reason})
+        log.warning("tool denied", extra={"tool": req.tool, "agent": req.requested_by, "reason": reason})
         return ActionResult(ok=False, tool=req.tool, error=reason, status="denied")
+
+
+def _ms(t0: float) -> int:
+    return round((time.perf_counter() - t0) * 1000)

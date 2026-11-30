@@ -4,6 +4,8 @@
 - POST /leave
 - /meet/*      in-call actions for the MCP server's MeetingRoom adapter (bearer MEET_BOT_TOKEN):
                POST /meet/chat, GET /meet/chat, POST /meet/chat/screen, POST /meet/participants, POST /meet/end
+- WS   /voice/{session}  push-to-talk from the operator / SRE console (frames: miva_contracts.voice). The console
+                          seat is "console:unverified" until seats sign in; the identity never comes from a frame.
 - GET  /status
 - GET  /healthz
 
@@ -18,7 +20,7 @@ import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from miva_config import settings
 from miva_contracts import (
     AddParticipantRequest,
@@ -28,8 +30,10 @@ from miva_contracts import (
     MeetingStatus,
     ScreenShareRequest,
 )
+from miva_contracts.voice import INBOUND, VoiceContextFrame
 
 from .application import VoiceAgentApplication
+from .console.state import Console
 from .meet.actions import MeetingActions
 from .meet.controls import MeetControlError
 from .meet.join import JoinError
@@ -120,7 +124,61 @@ def create_app(factory: Callable[[], VoiceAgentApplication] = VoiceAgentApplicat
             request.app.state.ending = asyncio.create_task(leave_soon(), name="leave-after-end")
         return result
 
+    # ---- console push-to-talk (browser -> here). Gemini Live, the ticket form and confirmations live behind it.
+    @app.websocket("/voice/{session_id}")
+    async def console_voice(ws: WebSocket, session_id: str) -> None:
+        await ws.accept()
+        transport = WsConsoleTransport(ws)
+        first = await transport.receive()
+        console = console_of(first)
+        transport.push_back(first)
+        log.info("console socket opened", extra={"console": console})
+        await ws.app.state.va.console(session_id[:64], console, CONSOLE_SEAT, transport)
+
     return app
+
+
+CONSOLE_SEAT = "console:unverified"  # until console seats sign in; never taken from a frame
+
+
+def console_of(first: bytes | str | None) -> Console:
+    """The console page that opened the socket (its first frame is the context frame). Default: operator."""
+    if isinstance(first, str):
+        try:
+            frame = INBOUND.validate_json(first)
+        except ValueError:
+            return "operator"
+        if isinstance(frame, VoiceContextFrame):
+            return frame.console
+    return "operator"
+
+
+class WsConsoleTransport:
+    """FastAPI WebSocket -> ConsoleTransport (None when the browser goes away)."""
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self._first: list[bytes | str | None] = []
+
+    def push_back(self, msg: bytes | str | None) -> None:
+        self._first.append(msg)
+
+    async def receive(self) -> bytes | str | None:
+        if self._first:
+            return self._first.pop()
+        try:
+            msg = await self.ws.receive()
+        except (WebSocketDisconnect, RuntimeError):
+            return None
+        if msg.get("type") == "websocket.disconnect":
+            return None
+        return msg.get("bytes") if msg.get("bytes") is not None else msg.get("text")
+
+    async def send_bytes(self, data: bytes) -> None:
+        await self.ws.send_bytes(data)
+
+    async def send_text(self, data: str) -> None:
+        await self.ws.send_text(data)
 
 
 app = create_app()

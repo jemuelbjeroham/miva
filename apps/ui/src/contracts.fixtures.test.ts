@@ -10,13 +10,29 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { AlertEvent, ChatEvent, ChatTurn, ConsoleEvent } from "./contracts";
-import { MockSreData, draftSpec } from "./adapters/mock/mockAdapters";
+import { MockSreData, MockVoice, draftSpec } from "./adapters/mock/mockAdapters";
+import { voiceContext } from "./operator/OperatorPage";
 import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../libs/contracts/tests/fixtures/console");
 const UPDATE = process.env.UPDATE_FIXTURES === "1";
+
+/** The mock voice's scripted intake, run to the end: its last form frame and its ticket frame. */
+async function voiceFrame(kind: "form" | "ticket"): Promise<unknown> {
+  const voice = new MockVoice(0);
+  let form: unknown = null;
+  let ticket: unknown = null;
+  voice.onForm((f) => (form = { type: "form", form: f }));
+  voice.onTicket((o) => (ticket = { type: "ticket", outcome: o }));
+  voice.setContext({ console: "operator", source_id: "CH-04-A" });
+  await voice.start();
+  await new Promise((r) => setTimeout(r, 20));
+  if (kind === "form") return form;
+  await voice.confirmTicket(true);
+  return ticket;
+}
 
 async function payloads(): Promise<Record<string, unknown>> {
   const clock = () => NOW;
@@ -53,6 +69,9 @@ async function payloads(): Promise<Record<string, unknown>> {
     "summaries.json": await sre.summaries(),
     "summary_decision.json": { summary: (await sre.summaries())[0].draft },
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
+    "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },
+    "voice_form_frame.json": await voiceFrame("form"),
+    "voice_ticket_frame.json": await voiceFrame("ticket"),
   };
 }
 

@@ -6,8 +6,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from miva_contracts import CreateMeetingRequest
+from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
+from miva_contracts.tickets import TicketDraft, TicketList, TicketQuery
 
-from .adapters.interfaces import MeetingRoom, MeetingScheduler, Ticketing, WebSearch
+from .adapters.interfaces import MeetingRoom, MeetingScheduler, OperatorDesk, Pager, Ticketing, WebSearch
 from .registry import ToolRegistry
 
 # Tool names, shared with tools.py (MCP declarations) and policies/actions.yaml.
@@ -22,6 +24,11 @@ MEETING_CREATE = "meeting_create"
 TICKET_CREATE = "ticket_create"
 TICKET_UPDATE = "ticket_update"
 TICKET_SEARCH = "ticket_search"
+PAGE_TEAM = "page_team"
+CHECK_LOGS_OF_CHANNEL = "check_logs_of_channel"
+CREATE_TICKET = "create_ticket"
+CALL_ONCALL_SRE = "call_oncall_sre"
+CREATE_BRIDGE = "create_bridge"
 
 
 @dataclass
@@ -30,6 +37,8 @@ class MivaAdapters:
     room: MeetingRoom | None = None
     scheduler: MeetingScheduler | None = None
     tickets: Ticketing | None = None
+    pager: Pager | None = None
+    desk: OperatorDesk | None = None  # the backend's operator desk (operator / SRE console tools)
 
 
 def _need(adapter, what: str):
@@ -66,14 +75,35 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         req = CreateMeetingRequest.model_validate(kw)
         return (await _need(a.scheduler, "Google Calendar").create_meeting(req)).model_dump(mode="json")
 
-    async def ticket_create(title: str, description: str = "", priority: str = "medium") -> dict:
-        return await _need(a.tickets, "ticketing").create_ticket(title, description, priority)
+    async def ticket_create(**kw) -> dict:
+        draft = TicketDraft.model_validate(kw)
+        return (await _need(a.tickets, "ticketing").create_ticket(draft)).model_dump(mode="json")
 
     async def ticket_update(ticket_id: str, comment: str | None = None, status: str | None = None) -> dict:
-        return await _need(a.tickets, "ticketing").update_ticket(ticket_id, comment, status)
+        t = await _need(a.tickets, "ticketing").update_ticket(ticket_id, comment, status)  # type: ignore[arg-type]
+        return t.model_dump(mode="json")
 
-    async def ticket_search(query: str, limit: int = 10) -> dict:
-        return await _need(a.tickets, "ticketing").search_tickets(query, limit)
+    async def ticket_search(**kw) -> dict:
+        found = await _need(a.tickets, "ticketing").search_tickets(TicketQuery.model_validate(kw))
+        return TicketList(tickets=found).model_dump(mode="json")
+
+    async def page_team(team: str, person: str, summary: str, incident_id: str) -> dict:
+        return await _need(a.pager, "paging").page(team, person, incident_id, summary)
+
+    async def check_logs_of_channel(channel: str, minutes: float = 10, limit: int = 40) -> dict:
+        return (await _need(a.desk, "the operator desk").channel_logs(channel, minutes, limit)).model_dump(mode="json")
+
+    async def create_ticket(**kw) -> dict:
+        report = OperatorReport.model_validate(kw)
+        return (await _need(a.desk, "the operator desk").submit_report(report)).model_dump(mode="json")
+
+    async def call_oncall_sre(**kw) -> dict:
+        req = OnCallPageRequest.model_validate(kw)
+        return (await _need(a.desk, "the operator desk").page_oncall(req)).model_dump(mode="json")
+
+    async def create_bridge(**kw) -> dict:
+        req = BridgeRequest.model_validate(kw)
+        return (await _need(a.desk, "the operator desk").open_bridge(req)).model_dump(mode="json")
 
     for name, fn in {
         WEB_SEARCH: web_search,
@@ -87,5 +117,10 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         TICKET_CREATE: ticket_create,
         TICKET_UPDATE: ticket_update,
         TICKET_SEARCH: ticket_search,
+        PAGE_TEAM: page_team,
+        CHECK_LOGS_OF_CHANNEL: check_logs_of_channel,
+        CREATE_TICKET: create_ticket,
+        CALL_ONCALL_SRE: call_oncall_sre,
+        CREATE_BRIDGE: create_bridge,
     }.items():
         registry.register(name, fn)

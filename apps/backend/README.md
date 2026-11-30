@@ -18,6 +18,12 @@ MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summa
   ─▶ POST /incidents/{id}/close ─▶ issue + approved summary + metadata ─▶ incident knowledge (RAG later)
                                └▶ archive (Firestore)
   ─▶ next incident, or "troubleshoot this" (POST /troubleshoot): troubleshooting_agent cites what worked before
+
+operator desk (MIVA on the operator console, via the MCP operator tools):
+POST /operator/reports ─▶ report_to_signal ─▶ controller (open / join + re-assess) ─▶ wait for severity
+  ─▶ ticket desk: reuse the incident's ticket / an open ticket for the same issue, or raise one linking the others
+POST /operator/oncall ─▶ owning team's primary on call (oncall.yaml), once per channel per window ─▶ MCP page_team
+POST /operator/bridge ─▶ meeting manager for the channel's open incident (never a second bridge)
 ```
 
 ## Components (one file each; concrete classes are picked only in `application.py`)
@@ -42,6 +48,13 @@ MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summa
 | `learning/memory.py` | Incident knowledge: ingest + search of closed, reviewed incidents. Local JSONL now; the RAG pipeline plugs in behind `IncidentMemory` | none |
 | `state/store.py`, `state/redis_store.py` | Live incident state: in memory, or in Redis | none |
 | `state/archive.py` | Incident history (the database) in Firestore: saved after the agents run and again on close | none |
+| `tickets/gateway.py` | Ticket tools over MCP (agent `backend`): search open per channel, create, comment → `Ticket` | none |
+| `tickets/matcher.py` | "Same issue?" score per open ticket: local cross-encoder (`ticket_matcher_model`, optional `matcher` extra), lexical fallback; `side_conflict` (A vs B never matches) | cross-encoder |
+| `tickets/desk.py` | One ticket per issue: reuse the incident's / a matching open ticket, else raise one with related tickets. Writes the `ticket` section | none |
+| `operator/reports.py` | Operator report → `Signal` (floor SEV4, answers and console alarms as evidence) | none |
+| `operator/desk.py` | Report → incident → severity → ticket; bridge on request | none |
+| `operator/oncall.py` | On-call rota (`policies/oncall.yaml`) + paging with a per-channel dedupe window | none |
+| `operator/context.py` | Voice context for the channels on screen; recent logs per channel | none |
 
 ## Rules the code enforces
 - **Each incident state section has exactly one writer** (`SECTION_OWNERS`). Writing another agent's section raises.
@@ -65,6 +78,14 @@ MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summa
 - **Transcripts are untrusted.** The summarizer gets names and roles (never addresses), fenced; its draft is
   scrubbed of links and addresses, and a person approves it before anything relies on it.
 - **Log lines, summaries and model output are untrusted.** They always reach a model fenced with `fence_untrusted`.
+- **No duplicate tickets.** Before raising one, the ticket desk reads the channel's open tickets: one raised for
+  this incident is reused without a model; otherwise the matcher's best score ≥ `ticketing.match_threshold` means
+  the same issue (the report is added as a comment). A ticket about the other side (A vs B) never matches. A new
+  ticket lists every other open ticket on the channel as related. Priority comes from severity, in code.
+- **Operator reports never set their own severity.** The floor is SEV4; Jev rates the answers. A report that joins
+  an open incident re-assesses it (severity never drops; no second bridge or plan).
+- **Who gets paged is code:** the owning team's primary in `policies/oncall.yaml`; one page per channel per
+  `operator.page_dedupe_s` (per process).
 
 ## When a service is missing, the backend degrades instead of failing
 
@@ -91,6 +112,11 @@ curl localhost:8000/incidents
 - Learning loop lines: `meeting transcript received`, `bridge ended`, `summary drafted` / `approved` / `marked failed`,
   `close refused: ...`, `incident closed`, `incident added to knowledge`, `closed incident recorded`. They carry ids,
   counts and flags, never transcript or summary text (`test_the_learning_loop_logs_each_step_and_never_the_transcript`).
+- Operator desk lines: `operator report received` / `handled`, `open tickets on channel`, `duplicate check`,
+  `ticket decided`, `on-call paged` / `page deduped`, `bridge requested from the console`, `voice context built`.
+  Ids, scores and counts only, never what the operator said (`test_the_operator_desk_logs_each_step_...`).
+- The cross-encoder: `uv sync --extra matcher` (sentence-transformers; the model downloads once). Without it the
+  backend logs `cross-encoder unavailable: using the lexical matcher` and dedupes lexically.
 - To also run the state-store tests against a real Redis: `MIVA_TEST_REDIS_URL=redis://localhost:6379/0`.
 - To see the critical alert in the UI on sample data, open `#/sre?demo=alert`.
 
@@ -108,3 +134,10 @@ curl localhost:8000/incidents
 | `POST /sre/summaries/{id}` | `SummaryDecision` (the summary as approved, edited or not) → `SummarySection`; 409 if nothing is waiting |
 | `POST /incidents/{id}/close` | optional `CloseIncidentRequest` (resolution note) → closed `IncidentState`; 409 while a summary waits for review or if already closed |
 | `WS /events` | `ConsoleEvent` and `AlertEvent` frames (`type: "summary"` when a summary is drafted or approved) |
+| `GET /operator/voice-context?channel=CH-04&channel=…` | `OperatorVoiceContext` (open incidents with ticket and bridge, latest health) |
+| `POST /operator/reports` | `OperatorReport` → `ReportOutcome` (incident, severity, ticket, reused?, related); 502 if no ticket could be raised |
+| `POST /operator/oncall` | `OnCallPageRequest` → `OnCallPageResult` (paged / deduped, team, person) |
+| `POST /operator/bridge` | `BridgeRequest` → `BridgeResult` (`creating` / `exists` / `no_incident`) |
+| `GET /channels/{channel}/logs?minutes=&limit=` | `ChannelLogs` from the detector window (messages are untrusted) |
+
+The operator routes are for the MCP server and the voice agent: bearer `MEET_BOT_TOKEN` when it is set.

@@ -3,6 +3,16 @@
 from typing import Protocol
 
 from miva_contracts import CreatedMeeting, CreateMeetingRequest, MeetActionResult, WebSearchResponse
+from miva_contracts.operator import (
+    BridgeRequest,
+    BridgeResult,
+    ChannelLogs,
+    OnCallPageRequest,
+    OnCallPageResult,
+    OperatorReport,
+    ReportOutcome,
+)
+from miva_contracts.tickets import Ticket, TicketDraft, TicketQuery, TicketStatus
 
 
 class PlayoutSystem(Protocol):
@@ -24,7 +34,9 @@ class MonitoringProbes(Protocol):
 
 
 class Pager(Protocol):
-    async def page_team(self, team: str, incident_id: str, summary: str) -> dict: ...
+    """Sends a page to one on-call person. Who to page is decided by the backend (policies/oncall.yaml)."""
+
+    async def page(self, team: str, person: str, incident_id: str, summary: str) -> dict: ...
 
 
 class MeetBridge(Protocol):
@@ -51,6 +63,20 @@ class MeetingScheduler(Protocol):
 
 
 class Ticketing(Protocol):
-    async def create_ticket(self, title: str, description: str, priority: str) -> dict: ...
-    async def update_ticket(self, ticket_id: str, comment: str | None, status: str | None) -> dict: ...
-    async def search_tickets(self, query: str, limit: int) -> dict: ...
+    """One ticket system (adapters/ticketing/): simulated store, Jira or ServiceNow."""
+
+    system: str
+
+    async def create_ticket(self, draft: TicketDraft) -> Ticket: ...
+    async def update_ticket(self, ticket_id: str, comment: str | None, status: TicketStatus | None) -> Ticket: ...
+    async def search_tickets(self, query: TicketQuery) -> list[Ticket]: ...
+
+
+class OperatorDesk(Protocol):
+    """The backend's operator desk (/operator/*, /channels/*). The operator tools hand their work to it: severity,
+    duplicate checks, routing and on-call rota are the backend's business, decided by code there."""
+
+    async def channel_logs(self, channel: str, minutes: float, limit: int) -> ChannelLogs: ...
+    async def submit_report(self, report: OperatorReport) -> ReportOutcome: ...
+    async def page_oncall(self, req: OnCallPageRequest) -> OnCallPageResult: ...
+    async def open_bridge(self, req: BridgeRequest) -> BridgeResult: ...

@@ -34,10 +34,13 @@
 | UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, SSE `/sre/chat` | `SreSnapshot`; approval decision (approver = signed-in seat); chat + drafted `WidgetSpec` (data, never code) |
 | UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`, SSE `/operator/chat`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
 | multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
-| UI → voice agent | WS `/voice/{session}` | PCM audio, seat identity |
+| UI → voice agent | WS `/voice/{session}` | PCM audio both ways + `miva_contracts.voice` frames: console context (selected source, wall channels, on-screen alarms), transcript, ticket form, Send / Cancel taps, ticket result. Seat from the transport |
+| voice agent → backend | HTTP `GET /operator/voice-context` + `MEET_BOT_TOKEN` | `OperatorVoiceContext`: open incidents, tickets, bridges, health for the channels on screen |
+| MCP server → backend | HTTP `/operator/reports`, `/operator/oncall`, `/operator/bridge`, `/channels/{ch}/logs` + `MEET_BOT_TOKEN` | operator tools hand their work to the backend's operator desk (`OperatorReport` → `ReportOutcome`, `OnCallPageResult`, `BridgeResult`, `ChannelLogs`) |
+| MCP server → ticket system | simulated store / Jira Cloud REST v3 / ServiceNow Table API (`ticketing.system`) | `TicketDraft` → `Ticket`; search open tickets per channel |
 | UI → backend (logs) | HTTP `POST /ui/logs` | `UiLogBatch` of `UiLogRecord` (session/trace/incident ids; counts and timings, never chat text) |
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
-| backend agents, voice agent → MCP server | MCP streamable HTTP `/mcp` | tool calls → `ActionResult` |
+| backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
 | MCP server → simulator | HTTP | adapter calls |
 | MCP server → voice agent | HTTP `/meet/*` + `MEET_BOT_TOKEN` | in-call actions: chat send/read, screen-as-text, invite, end (`MeetActionResult`) |
@@ -50,6 +53,29 @@ Meet bot (Playwright + Chrome; in-page audio bridge on the Mac, PulseAudio on th
 streaming transcription, diarization from Meet's active-speaker highlight + per-track audio (never voiceprints),
 keyframe capture (pHash + colour + text-change, settle, rate limit). Gemini Live is connected **only** after
 "MIVA, …", with context assembled on the fly (recent transcript + latest 3 redacted keyframes, 250 ms budget).
+
+Console push-to-talk (`miva_voice/console/`): the operator or SRE presses talk; Gemini Live opens on the first
+speech with that console's prompt and its agent's tools, plus a brief of what is on screen (fenced alarms) and
+backend facts. It closes after 20 s without speech.
+
+## Operator console voice: report → ticket
+```
+operator: "CH-04 looks wrong, raise a ticket"
+  voice agent: ticket intake (code) ── prefilled from the console (channel, side, alarms)
+    MIVA asks one question at a time ──▶ ticket_form_update (code validates, says what to ask next) ──▶ form card
+    complete ──▶ readback ──▶ operator's own "yes" (input transcription) or Send tap ──▶ ConfirmGate (code)
+  MCP create_ticket (agent operator) ──▶ backend POST /operator/reports
+    report ──▶ Signal(detector=operator_report, floor SEV4) ──▶ controller: open, or join the channel's incident
+           ──▶ Jev severity (re-assessed when joined; never lowered) ──▶ policy actions (alert / bridge / plan)
+    ticket desk: incident already has a ticket ─▶ reuse
+                 open ticket on the channel for the same issue (cross-encoder score ≥ threshold; other side A/B
+                 never matches) ─▶ reuse, add the report as a comment, no new ticket
+                 otherwise ─▶ new ticket (priority from severity) listing the channel's other open tickets
+    ──▶ ReportOutcome ──▶ ticket card + MIVA reads it back
+```
+`call_oncall_sre` pages the primary on call (`policies/oncall.yaml`) of the incident's owning team (else the
+routing fallback), once per channel per 10 min, after the operator confirms. `create_bridge` runs the meeting
+manager for the channel's open incident, never a second bridge. `check_logs_of_channel` reads the detector window.
 
 ## Orchestration (see `apps/backend/README.md`)
 `orchestrator/controller.py` (deterministic) runs `graph.py` (LangGraph) per incident: classify (Jev) → in
@@ -82,6 +108,11 @@ reads that state. Nodes are injected, so each agent also runs standalone.
 ## Safety model
 - The MCP server is the **only** path to tools. Deny-by-default policy per tool, risk tiers, role-bound single-use
   expiring approval tokens, kill switch, per-incident action cap, audit of every request/decision.
+- **Tool access per agent** (`policies/tool_access.yaml`, `miva_mcp/guardrails/access.py`): the meeting agent, the
+  operator agent, the SRE agent and the backend each have their own MCP endpoint and see only their tools; the
+  dispatcher refuses any other (agent, tool) pair. Every listed tool must also have a risk tier in `actions.yaml`.
+- **Operator confirmation is code**: a ticket or an on-call page from the console goes out only after the
+  operator's own transcribed "yes" or a tap on Send, never because the model says they agreed.
 - Approve / cancel / kill switch are **internal HTTP routes, not MCP tools**, so no model can call them.
 - The approving speaker's identity and role come from the transport (console seat / Meet roster), never the model.
   Each `Speaker` carries a trust level; only HIGH (console seat) or MEDIUM (Meet, verified) may approve.

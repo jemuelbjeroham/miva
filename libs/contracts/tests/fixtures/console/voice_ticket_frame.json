@@ -1,0 +1,15 @@
+{
+  "type": "ticket",
+  "outcome": {
+    "incident_id": "INC-2051",
+    "merged": false,
+    "severity": "SEV2",
+    "ticket_id": "T-1042",
+    "ticket_url": null,
+    "ticket_reused": false,
+    "related_tickets": [
+      "T-1037"
+    ],
+    "match_score": 0.21
+  }
+}

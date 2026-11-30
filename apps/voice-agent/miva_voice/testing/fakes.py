@@ -78,10 +78,24 @@ class FakeResponderSession:
     contexts: list[LiveContext] = field(default_factory=list)
     audio_in: int = 0
     closed: bool = False
+    prompt: str = "voice"
+    texts: list[tuple[str, bool]] = field(default_factory=list)  # (text, respond)
+    audio_ends: int = 0
     _q: asyncio.Queue = field(default_factory=asyncio.Queue)
 
     async def send_context(self, ctx: LiveContext) -> None:
         self.contexts.append(ctx)
+
+    async def send_text(self, text: str, *, respond: bool = False) -> None:
+        self.texts.append((text, respond))
+
+    async def end_audio(self) -> None:
+        self.audio_ends += 1
+
+    async def push(self, *events: ResponderEvent) -> None:
+        """Script Live: the test makes Live 'say' or 'hear' things (console session tests)."""
+        for ev in events:
+            await self._q.put(ev)
 
     async def send_audio(self, pcm: bytes) -> None:
         self.audio_in += len(pcm)
@@ -129,11 +143,11 @@ class FakeResponder:
         self.delay = connect_delay_s
         self.sessions: list[FakeResponderSession] = []
 
-    async def connect(self, tools=()) -> FakeResponderSession:
+    async def connect(self, tools=(), *, prompt: str = "voice") -> FakeResponderSession:
         if self.delay:
             await asyncio.sleep(self.delay)
         s = FakeResponderSession(
-            list(self.reply), self.finish_turn, list(self.said), list(self.tool_calls), list(tools)
+            list(self.reply), self.finish_turn, list(self.said), list(self.tool_calls), list(tools), prompt=prompt
         )
         self.sessions.append(s)
         return s
@@ -155,7 +169,11 @@ class FakeToolbox:
 
     async def call(self, call: ToolCall) -> dict:
         self.calls.append(call)
-        return self.results.get(call.name, {"ok": False, "error": "unknown tool"})
+        r = self.results.get(call.name, {"ok": False, "error": "unknown tool"})
+        return r(call.args) if callable(r) else r
+
+    async def call_raw(self, call: ToolCall) -> dict:
+        return await self.call(call)
 
     async def aclose(self) -> None:
         self.closed = True
@@ -207,3 +225,40 @@ class FakeReporter:
             raise ConnectionError("backend down")
         self.sent.append(transcript)
         return True
+
+
+class FakeConsoleBackend:
+    """Backend facts for the console session (GET /operator/voice-context)."""
+
+    def __init__(self, facts=None) -> None:
+        self.facts, self.asked = facts, []
+
+    async def voice_context(self, channels):
+        self.asked.append(list(channels))
+        return self.facts
+
+    async def aclose(self) -> None:
+        pass
+
+
+class FakeConsoleTransport:
+    """The browser side of WS /voice: feed it frames, read what the session sent back."""
+
+    def __init__(self) -> None:
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.sent_bytes: list[bytes] = []
+        self.sent: list[dict] = []
+
+    async def receive(self):
+        return await self.inbox.get()
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.sent_bytes.append(data)
+
+    async def send_text(self, data: str) -> None:
+        import json
+
+        self.sent.append(json.loads(data))
+
+    def frames(self, kind: str) -> list[dict]:
+        return [f for f in self.sent if f.get("type") == kind]

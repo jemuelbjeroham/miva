@@ -1,0 +1,18 @@
+{
+  "type": "form",
+  "form": {
+    "status": "confirming",
+    "values": {
+      "channel": "CH-04",
+      "side": "A",
+      "symptom": "picture frozen",
+      "started": "about two minutes ago",
+      "on_air": "yes",
+      "viewer_impact": "frozen frame",
+      "tried": "nothing yet"
+    },
+    "missing": [],
+    "readback": "CH-04 side A: picture frozen, since about two minutes ago, on air. Viewers: frozen frame. Tried: nothing yet.",
+    "error": null
+  }
+}

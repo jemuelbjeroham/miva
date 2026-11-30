@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class ResponderEvent:
-    kind: str  # "audio" | "interrupted" | "turn_complete" | "transcript" | "tool_call"
+    kind: str  # "audio" | "interrupted" | "turn_complete" | "transcript" | "input_transcript" | "tool_call"
     pcm: bytes = b""
     text: str = ""
     calls: tuple[ToolCall, ...] = field(default_factory=tuple)
@@ -31,36 +31,38 @@ class ResponderEvent:
 
 class ResponderSession(Protocol):
     async def send_context(self, ctx: LiveContext) -> None: ...
+    async def send_text(self, text: str, *, respond: bool = False) -> None: ...
     async def send_audio(self, pcm: bytes) -> None: ...
+    async def end_audio(self) -> None: ...
     async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None: ...
     def events(self) -> AsyncIterator[ResponderEvent]: ...
     async def close(self) -> None: ...
 
 
 class Responder(Protocol):
-    async def connect(self, tools: Sequence[ToolSpec] = ()) -> ResponderSession: ...
+    async def connect(self, tools: Sequence[ToolSpec] = (), *, prompt: str = "voice") -> ResponderSession: ...
 
 
 class GeminiLiveResponder:
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
 
-    def connect_config(self, tools: Sequence[ToolSpec] = ()) -> types.LiveConnectConfig:
+    def connect_config(self, tools: Sequence[ToolSpec] = (), prompt: str = "voice") -> types.LiveConnectConfig:
         decls = [
             types.FunctionDeclaration(name=t.name, description=t.description, parameters_json_schema=t.parameters)
             for t in tools
         ]
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
-            system_instruction=load_prompt("voice"),
+            system_instruction=load_prompt(prompt),
             input_audio_transcription=types.AudioTranscriptionConfig(custom_vocabulary=["MIVA"]),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             tools=[types.Tool(function_declarations=decls)] if decls else None,
         )
 
-    async def connect(self, tools: Sequence[ToolSpec] = ()) -> ResponderSession:
+    async def connect(self, tools: Sequence[ToolSpec] = (), *, prompt: str = "voice") -> ResponderSession:
         cm = genai_client(self.cfg).aio.live.connect(
-            model=self.cfg.gemini_live_model, config=self.connect_config(tools)
+            model=self.cfg.gemini_live_model, config=self.connect_config(tools, prompt)
         )
         session = await cm.__aenter__()
         return _LiveSession(cm, session, self.cfg.audio.sample_rate)
@@ -75,8 +77,18 @@ class _LiveSession:
         parts += [types.Part.from_bytes(data=jpg, mime_type="image/jpeg") for jpg in ctx.keyframes]
         await self._s.send_client_content(turns=types.Content(role="user", parts=parts), turn_complete=False)
 
+    async def send_text(self, text: str, *, respond: bool = False) -> None:
+        """A text turn: context (respond=False) or something MIVA must now say (respond=True)."""
+        await self._s.send_client_content(
+            turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=respond
+        )
+
     async def send_audio(self, pcm: bytes) -> None:
         await self._s.send_realtime_input(audio=types.Blob(data=pcm, mime_type=self._mime))
+
+    async def end_audio(self) -> None:
+        """Push-to-talk released: the speaker's turn is over."""
+        await self._s.send_realtime_input(audio_stream_end=True)
 
     async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
         await self._s.send_tool_response(
@@ -100,6 +112,8 @@ class _LiveSession:
                     for p in sc.model_turn.parts or []:
                         if p.inline_data and p.inline_data.data:
                             yield ResponderEvent("audio", pcm=p.inline_data.data)
+                if sc.input_transcription and sc.input_transcription.text:
+                    yield ResponderEvent("input_transcript", text=sc.input_transcription.text)
                 if sc.output_transcription and sc.output_transcription.text:
                     yield ResponderEvent("transcript", text=sc.output_transcription.text)
                 if sc.turn_complete:

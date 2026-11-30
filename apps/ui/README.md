@@ -29,7 +29,7 @@ picked once, in [src/adapters/index.ts](src/adapters/index.ts). Components never
 | `SourceFeed` | **Every multiviewer source**: alarms, meters, tally, thumbnails, streamed | `MockSourceFeed`: 28 simulated sources, moving meters | `HttpSourceFeed`: `GET /operator/sources` + `WS /operator/sources/stream` |
 | `OperatorDataSource` | Seat, wall layout, approvals, bridges, per-source detail | `MockOperatorData` | `HttpOperatorData` |
 | `MivaChat` (×2) | Chat with MIVA, with what you're looking at as context | `MockChat`, `MockOperatorChat` | `HttpChat` on `/sre/chat` / `/operator/chat` (SSE) |
-| `VoiceLink` | Push-to-talk, with context | `MockVoice` | `WsVoice`: mic → PCM16 over `WS /voice/{session}` |
+| `VoiceLink` | Push-to-talk, with context; the ticket form (`onForm`, `onTicket`, `confirmTicket`, `editForm`) | `MockVoice` (scripted intake) | `WsVoice`: mic → PCM16 over `WS /voice/{session}` |
 | `Logger` | Structured logs (`UiLogRecord`) | browser console | browser console + `HttpLogSink` → `POST /ui/logs` |
 
 Settings come from `VITE_*` build variables ([src/config.ts](src/config.ts)). None of them is secret:
@@ -76,15 +76,23 @@ mirrored field for field in [src/contracts.ts](src/contracts.ts). The fixture ch
 | `WS /events` | `ConsoleEvent`: both consoles refetch on each frame |
 | `POST /ui/logs` | `UiLogBatch` → 202 (the consoles' log lines; fire and forget) |
 
-Voice agent `WS /voice/{session}`:
+Voice agent `WS /voice/{session}` (frames: `VoiceOutFrame` / `VoiceInFrame` in `contracts.ts`, `miva_contracts.voice`):
 - **Browser → agent:**
   - binary PCM16 LE mono at 16 kHz, in 20 ms frames
+  - `{"type":"context","console":"operator","source_id":…,"channels":[…],"alarms":[…]}`: first frame, and again
+    whenever the selection, the wall or its alarms change (at most 20 alarms, selected source first)
   - `{"type":"stop"}` ends the turn
-  - `{"type":"context","console":"operator","source_id":…}` says what the speaker is looking at
+  - `{"type":"confirm","accept":true|false}`: Send / Cancel on the ticket card (works with the mic off: a short
+    control-only socket carries the tap)
+  - `{"type":"form_edit","field":…,"value":…}`: the operator corrected a field by typing
 - **Agent → browser:**
   - binary PCM16 at 24 kHz
-  - `{"type":"state",…}`
-  - `{"type":"transcript","role":…,"text":…,"final":…}`
+  - `{"type":"state",…}`, `{"type":"transcript","role":…,"text":…,"final":…}`
+  - `{"type":"form","form":TicketFormView}`: the ticket form as MIVA fills it in
+  - `{"type":"ticket","outcome":ReportOutcome}`: what the backend did (ticket raised or reused, severity, incident)
+
+On the operator console the **Fault ticket** card (`operator/TicketCard.tsx`) appears in the rail when MIVA starts a
+ticket. In sample mode, pressing talk plays a scripted intake (`MockVoice`), so the whole flow can be demoed.
 
 Every request sends cookies (`credentials: "include"`), so the backend needs CORS with credentials for the UI's origin.
 

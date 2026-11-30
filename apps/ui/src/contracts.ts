@@ -400,3 +400,64 @@ export interface UiLogBatch {
   records: UiLogRecord[];
   dropped: number;
 }
+
+// ================================================================== console voice (WS /voice/{session})
+// Mirrors libs/contracts/miva_contracts/voice.py and operator.py. Audio is binary (PCM16: 16 kHz up, 24 kHz down).
+
+/** An alarm as this console shows it. Sent to MIVA as context; MIVA treats it as data. */
+export interface ConsoleAlarm {
+  source_id: string;
+  channel?: string | null;
+  side?: "A" | "B" | null;
+  kind: string;
+  severity: "warning" | "critical";
+  since?: string | null;
+  value?: string | null;
+}
+
+/** browser -> voice agent: what the person is looking at. Pointers and on-screen alarms; never grants anything. */
+export interface VoiceContextFrame {
+  type: "context";
+  console: "sre" | "operator";
+  source_id?: string | null;
+  incident_id?: string | null;
+  channels?: string[]; // channels on this console (the wall)
+  alarms?: ConsoleAlarm[]; // at most 20
+}
+
+export type FormField = "channel" | "side" | "symptom" | "started" | "on_air" | "viewer_impact" | "tried" | "programme";
+
+/** The ticket form MIVA fills in by asking the operator (code-checked in the voice agent). */
+export interface TicketFormView {
+  status: "filling" | "confirming" | "sending" | "sent" | "cancelled" | "failed";
+  values: Partial<Record<FormField, string>>;
+  missing: FormField[];
+  readback: string | null;
+  error: string | null;
+}
+
+/** POST /operator/reports result, as MIVA reads it back. */
+export interface ReportOutcome {
+  incident_id: string;
+  merged: boolean;
+  severity: Severity | null;
+  ticket_id: string;
+  ticket_url: string | null;
+  ticket_reused: boolean; // same issue as an open ticket: no new ticket
+  related_tickets: string[]; // other open tickets on the channel, linked in the new one
+  match_score: number | null;
+}
+
+/** browser -> voice agent frames besides audio. */
+export type VoiceOutFrame =
+  | VoiceContextFrame
+  | { type: "stop" }
+  | { type: "confirm"; accept: boolean } // Send / Cancel on the form card
+  | { type: "form_edit"; field: FormField; value: string };
+
+/** voice agent -> browser frames besides audio. */
+export type VoiceInFrame =
+  | { type: "state"; state: "listening" | "thinking" | "speaking" }
+  | { type: "transcript"; role: "user" | "miva"; text: string; final: boolean }
+  | { type: "form"; form: TicketFormView }
+  | { type: "ticket"; outcome: ReportOutcome };

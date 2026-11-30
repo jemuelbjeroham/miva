@@ -51,6 +51,7 @@ export function SrePage() {
   const [layout, update] = useLayout(KNOWN_TYPES);
   const chat = useChat(adapters.chat, SRE_CONTEXT);
   const voice = useVoice((t) => chat.addTurn(t));
+  useEffect(() => adapters.voice.setContext(SRE_CONTEXT), [adapters.voice]);
 
   const decide = useApprovalDecider(adapters.sre);
   const alerts = useAlerts();

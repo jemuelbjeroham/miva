@@ -33,7 +33,14 @@ tools:
   meet_add_participant:    { tier: low }
   meet_end:                { tier: low }
   meeting_create:          { tier: low }
-  # Ticketing is a placeholder (adapters/tickets.py): the tools exist and always fail until a system is connected.
+  # Ticketing: simulated store, Jira or ServiceNow (config.py ticketing.system), behind adapters/ticketing/.
   ticket_search:           { tier: read_only }
   ticket_create:           { tier: low }
   ticket_update:           { tier: low }
+
+  # ---- Operator desk (2026-11-30): MIVA on the console push-to-talk. Which agent may call what is in
+  # tool_access.yaml. The console session confirms create_ticket and call_oncall_sre with the operator in code.
+  check_logs_of_channel:   { tier: read_only }
+  create_ticket:           { tier: low }
+  call_oncall_sre:         { tier: low }
+  create_bridge:           { tier: low }

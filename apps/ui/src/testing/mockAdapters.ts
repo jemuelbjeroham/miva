@@ -25,7 +25,7 @@ export function testAdapters(overrides: Partial<Adapters> = {}): Adapters & { fe
     operator: new MockOperatorData(feed, Date.now, 0),
     sources: feed,
     operatorChat: new MockOperatorChat(feed, 0),
-    voice: new MockVoice(),
+    voice: new MockVoice(0),
     log: new Logger([logs], "test-session", "debug"),
     feed,
     logs,

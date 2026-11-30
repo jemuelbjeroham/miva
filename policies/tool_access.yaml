@@ -1,0 +1,34 @@
+# Who may call which tool. Enforced by the MCP server (guardrails/access.py) before anything else:
+#   - an agent sees only its own tools (each agent has its own endpoint: /agents/<agent>/mcp);
+#   - the dispatcher refuses a call from an agent the tool is not listed for (deny by default);
+#   - every tool listed here must also be in actions.yaml (risk tier), which still applies on top.
+# The agent comes from the endpoint the caller connected to, never from a model.
+agents:
+  backend:
+    description: "Backend incident agents: meeting manager, ticket desk, on-call pager"
+    tools: [meeting_create, ticket_search, ticket_create, ticket_update, page_team]
+  meeting:
+    description: "MIVA on a Meet bridge (wake word)"
+    tools:
+      - web_search
+      - web_search_with_content
+      - meet_chat_send
+      - meet_chat_share_screen
+      - meet_chat_read
+      - meet_add_participant
+      - meet_end
+      - check_logs_of_channel
+      - ticket_search
+  operator:
+    description: "MIVA on the operator console's push-to-talk"
+    tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge]
+  sre:
+    description: "MIVA on the SRE console's push-to-talk"
+    tools:
+      - check_logs_of_channel
+      - create_ticket
+      - call_oncall_sre
+      - create_bridge
+      - ticket_search
+      - web_search
+      - web_search_with_content

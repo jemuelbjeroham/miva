@@ -21,7 +21,15 @@ from miva_config import settings
 from .components import common
 from .components.common import LiveUnavailable, Report, offline_cfg
 
-COMPONENTS = ["detector", "severity", "meeting_manager", "troubleshooting_agent", "rule_editor", "summarizer"]
+COMPONENTS = [
+    "detector",
+    "severity",
+    "meeting_manager",
+    "troubleshooting_agent",
+    "rule_editor",
+    "summarizer",
+    "ticket_matcher",
+]
 
 
 async def run(components: list[str], mode: str) -> list[Report]:

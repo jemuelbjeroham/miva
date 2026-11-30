@@ -7,13 +7,17 @@ import type {
   ChatEvent,
   ChatTurn,
   ConsoleFrame,
+  FormField,
   OperatorSnapshot,
+  ReportOutcome,
   SourceDetail,
   SourceState,
   SreSnapshot,
   SummaryForReview,
   IncidentSummary,
+  TicketFormView,
   TimeRange,
+  VoiceContextFrame,
   WidgetSpec,
 } from "../contracts";
 import type { Logger } from "../lib/log";
@@ -42,14 +46,25 @@ export interface MivaChat {
 
 export type VoiceState = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 
-/** Push-to-talk voice session with MIVA (console seat: HIGH trust speaker). */
+/** What the speaker is looking at: the console, the selected source / incident, and the alarms on screen. */
+export type VoiceContext = Omit<VoiceContextFrame, "type">;
+
+/** Push-to-talk voice session with MIVA (console seat), plus the ticket form MIVA fills in by asking. */
 export interface VoiceLink {
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** What the speaker is looking at (selected source / incident); sent with the session. */
-  setContext(context: ChatContext): void;
+  /** Sent when the session opens and whenever it changes (MIVA refreshes its context). */
+  setContext(context: VoiceContext): void;
   onState(cb: (state: VoiceState, detail?: string) => void): Unsubscribe;
   onTranscript(cb: (turn: ChatTurn, final: boolean) => void): Unsubscribe;
+  /** The ticket form as MIVA fills it in (checked by the voice agent's code). */
+  onForm(cb: (form: TicketFormView) => void): Unsubscribe;
+  /** The ticket was sent: what the backend did with it. */
+  onTicket(cb: (outcome: ReportOutcome) => void): Unsubscribe;
+  /** Send (true) or Cancel (false) on the form card. Counts as the operator's own confirmation. */
+  confirmTicket(accept: boolean): Promise<void>;
+  /** The operator corrects a field by typing. */
+  editForm(field: FormField, value: string): Promise<void>;
 }
 
 // ------------------------------------------------------------------ SRE console

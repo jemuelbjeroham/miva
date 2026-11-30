@@ -1,0 +1,57 @@
+{
+  "type": "context",
+  "console": "operator",
+  "source_id": "CH-04-A",
+  "channels": [
+    "CH-01",
+    "CH-02",
+    "CH-03",
+    "CH-04",
+    "CH-05",
+    "CH-06",
+    "CH-07",
+    "CH-08",
+    "CH-09",
+    "CH-10",
+    "CH-11",
+    "CH-12"
+  ],
+  "alarms": [
+    {
+      "source_id": "CH-04-A",
+      "channel": "CH-04",
+      "side": "A",
+      "kind": "lipsync",
+      "severity": "critical",
+      "since": "2026-11-29T21:41:00.000Z",
+      "value": "+180 ms"
+    },
+    {
+      "source_id": "LINK-1",
+      "channel": null,
+      "side": null,
+      "kind": "black",
+      "severity": "critical",
+      "since": "2026-11-29T22:03:48.000Z",
+      "value": null
+    },
+    {
+      "source_id": "CH-02-A",
+      "channel": "CH-02",
+      "side": "A",
+      "kind": "loudness",
+      "severity": "warning",
+      "since": "2026-11-29T21:58:00.000Z",
+      "value": "-14 LUFS"
+    },
+    {
+      "source_id": "CH-11-A",
+      "channel": "CH-11",
+      "side": "A",
+      "kind": "subtitles",
+      "severity": "warning",
+      "since": "2026-11-29T22:00:00.000Z",
+      "value": null
+    }
+  ]
+}
