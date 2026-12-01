@@ -8,7 +8,10 @@ Model-facing tools:
 - cancel_ticket       (local) drop the form.
 - call_oncall_sre     (MCP) confirmed by the operator first, like the ticket. The backend picks who is paged.
 - check_logs_of_channel, create_bridge  (MCP) channel must be on this console.
+- report_incident, handoff  (MCP, SRE console) an SRE's report goes through Jev severity like a detected
+                      anomaly; a handoff asks MIVA's router for the troubleshooting agent or the executor.
 - anything else the agent's MCP endpoint lists (e.g. ticket_search on the SRE console) passes through as is.
+  A seat argument (`reported_by`, `requested_by`) in any remote tool is hidden from the model and filled here.
 Any MCP result that comes back `pending_approval` goes to `ConsoleApprovals`: the console shows the approval card
 and MIVA asks the person to approve it there (SRE console: every action). With `voice_confirm=False` (SRE) the
 ticket and the page skip the spoken yes: the console approval is the person's confirmation.
@@ -37,6 +40,8 @@ log = get_logger(__name__)
 FORM_UPDATE, CREATE_TICKET, CANCEL_TICKET = "ticket_form_update", "create_ticket", "cancel_ticket"
 CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE = "call_oncall_sre", "check_logs_of_channel", "create_bridge"
 HANDLED = {FORM_UPDATE, CREATE_TICKET, CANCEL_TICKET, CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE}
+SEAT_ARGS = ("reported_by", "requested_by")  # transport identity: filled by code, never shown to the model
+CHANNEL_CHECKED = {CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE, "report_incident", "handoff"}
 
 _CHANNEL = {"type": "string", "pattern": CHANNEL_PATTERN, "description": "Channel id, e.g. CH-04."}
 LOCAL_SPECS = {
@@ -146,6 +151,7 @@ class ConsoleToolbox:
         self.hooks: ConsoleHooks | None = hooks  # the connected console session (None between connections)
         self.approvals, self.voice_confirm = approvals, voice_confirm
         self._specs: list[ToolSpec] | None = None
+        self._seat_args: dict[str, list[str]] = {}  # remote tool -> its seat arguments (filled here)
 
     @property
     def _hooks(self) -> ConsoleHooks:
@@ -156,9 +162,19 @@ class ConsoleToolbox:
             remote = await self.mcp.specs()
             names = {s.name for s in remote}
             local = [s for n, s in LOCAL_SPECS.items() if n in (FORM_UPDATE, CANCEL_TICKET) or n in names]
-            self._specs = local + [s for s in remote if s.name not in HANDLED]
+            self._specs = local + [self._hide_seat(s) for s in remote if s.name not in HANDLED]
             log.info("console tools", extra={"tools": [s.name for s in self._specs]})
         return self._specs
+
+    def _hide_seat(self, spec: ToolSpec) -> ToolSpec:
+        props = dict(spec.parameters.get("properties") or {})
+        seat = [a for a in SEAT_ARGS if a in props]
+        if not seat:
+            return spec
+        self._seat_args[spec.name] = seat
+        params = {**spec.parameters, "properties": {k: v for k, v in props.items() if k not in seat}}
+        params["required"] = [r for r in spec.parameters.get("required", []) if r not in seat]
+        return ToolSpec(spec.name, spec.description, params)
 
     def _channel_ok(self, channel: Any) -> str | None:
         ch = str(channel or "").upper()
@@ -192,8 +208,9 @@ class ConsoleToolbox:
             await self._hooks.form_changed()
             log.info("ticket form cancelled by the model")
             return {"ok": True, "status": "cancelled"}
-        if call.name in (CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE) and (err := self._channel_ok(a.get("channel"))):
-            return {"ok": False, "error": err}
+        if call.name in CHANNEL_CHECKED and (a.get("channel") or call.name != "handoff"):
+            if err := self._channel_ok(a.get("channel")):
+                return {"ok": False, "error": err}
         if call.name == CALL_ONCALL:
             channel, reason = str(a["channel"]).upper(), " ".join(str(a.get("reason", "")).split())[:300]
             if not self.voice_confirm:
@@ -207,6 +224,11 @@ class ConsoleToolbox:
         if call.name == CREATE_BRIDGE:
             args = {"channel": str(a["channel"]).upper(), "requested_by": self.seat}
             return await self._remote(ToolCall(call.id, CREATE_BRIDGE, args))
+        if seat := self._seat_args.get(call.name):
+            args = {k: v for k, v in a.items() if k not in SEAT_ARGS} | dict.fromkeys(seat, self.seat)
+            if isinstance(args.get("channel"), str):
+                args["channel"] = args["channel"].upper()
+            call = ToolCall(call.id, call.name, args)
         return await self._remote(call)  # pass-through (SRE console: everything else the endpoint lists)
 
     # ------------------------------------------------------------------ MCP + approvals

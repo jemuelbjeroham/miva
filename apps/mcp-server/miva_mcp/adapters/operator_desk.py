@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import httpx
 from miva_config import Settings
+from miva_contracts.handoff import HandoffRequest, HandoffResult
+from miva_contracts.incident import IncidentReport, IncidentReportOutcome
 from miva_contracts.operator import (
     BridgeRequest,
     BridgeResult,
@@ -22,6 +24,7 @@ log = get_logger(__name__)
 
 class BackendOperatorDesk:
     def __init__(self, cfg: Settings, client: httpx.AsyncClient | None = None) -> None:
+        self._slow_s = cfg.agents.troubleshooting_timeout_s + 15  # a handoff may wait for a whole plan
         headers = {"Authorization": f"Bearer {cfg.meet_bot_token.get_secret_value()}"} if cfg.meet_bot_token else {}
         self._client = client or httpx.AsyncClient(
             base_url=cfg.backend_url, headers=headers, timeout=cfg.operator.desk_timeout_s
@@ -60,6 +63,16 @@ class BackendOperatorDesk:
     async def open_bridge(self, req: BridgeRequest) -> BridgeResult:
         return BridgeResult.model_validate(
             await self._call("POST", "/operator/bridge", json=req.model_dump(mode="json"))
+        )
+
+    async def report_incident(self, report: IncidentReport) -> IncidentReportOutcome:
+        return IncidentReportOutcome.model_validate(
+            await self._call("POST", "/sre/reports", json=report.model_dump(mode="json"))
+        )
+
+    async def handoff(self, req: HandoffRequest) -> HandoffResult:
+        return HandoffResult.model_validate(
+            await self._call("POST", "/handoff", json=req.model_dump(mode="json"), timeout=self._slow_s)
         )
 
     async def aclose(self) -> None:

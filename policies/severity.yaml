@@ -2,8 +2,9 @@
 #   alert: critical = red glow + sound in the SRE console; warning = amber glow, no sound; none = no alert
 #   meet_bridge: meeting manager creates a bridge, invites the owning team, MIVA joins
 #   troubleshoot: troubleshooting agent posts an initial plan
+#   execute: the executor runs that plan step by step (reads at once; every action waits for a person's approval)
 levels:
-  SEV1: { description: "On-air impact now (dead air, black, silence)", page: true,  meet_bridge: true,  alert: critical, troubleshoot: true }
-  SEV2: { description: "On-air impact imminent (< 60 min)",            page: true,  meet_bridge: true,  alert: warning,  troubleshoot: true }
-  SEV3: { description: "Degraded redundancy, no imminent impact",      page: false, meet_bridge: false, alert: none,     troubleshoot: true }
-  SEV4: { description: "Monitoring noise / informational",             page: false, meet_bridge: false, alert: none,     troubleshoot: false }
+  SEV1: { description: "On-air impact now (dead air, black, silence)", page: true,  meet_bridge: true,  alert: critical, troubleshoot: true, execute: true }
+  SEV2: { description: "On-air impact imminent (< 60 min)",            page: true,  meet_bridge: true,  alert: warning,  troubleshoot: true, execute: true }
+  SEV3: { description: "Degraded redundancy, no imminent impact",      page: false, meet_bridge: false, alert: none,     troubleshoot: true, execute: true }
+  SEV4: { description: "Monitoring noise / informational",             page: false, meet_bridge: false, alert: none,     troubleshoot: false, execute: false }

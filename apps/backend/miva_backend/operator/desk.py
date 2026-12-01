@@ -5,6 +5,8 @@ submit(report):
       (joined: the controller re-assesses it with the report; severity never drops)
     wait up to `triage_wait_s` for the severity (Jev), so the ticket gets the right priority
     ticket desk: reuse the ticket for the same issue, or raise a new one linking the channel's other open tickets
+report_incident(report):  (SRE console: no ticket; the SRE raises one separately if they want)
+    report -> Signal -> controller.on_signal (same as above) -> wait for Jev's severity -> what was started
 open_bridge(channel):
     no open incident on the channel -> "no_incident" (raise a ticket first)
     it already has a bridge         -> "exists" (never a second bridge)
@@ -16,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from miva_contracts.incident import IncidentState
+from miva_contracts.incident import IncidentReport, IncidentReportOutcome, IncidentState
 from miva_contracts.operator import BridgeRequest, BridgeResult, OperatorReport, ReportOutcome
 from miva_observability import bind_context, get_logger
 
@@ -24,7 +26,7 @@ from ..orchestrator.controller import IncidentController
 from ..state.store import StateStore
 from ..tickets.desk import TicketDesk
 from .lookup import open_incidents
-from .reports import report_to_signal
+from .reports import incident_report_to_signal, report_to_signal
 
 log = get_logger(__name__)
 
@@ -83,6 +85,29 @@ class OperatorDesk:
                     "reused": result.ticket_reused,
                     "ms": round((time.perf_counter() - t0) * 1000),
                 },
+            )
+            return result
+
+    async def report_incident(self, report: IncidentReport) -> IncidentReportOutcome:
+        signal = incident_report_to_signal(report)
+        outcome = await self.controller.on_signal(signal)
+        with bind_context(incident_id=outcome.incident_id):
+            if outcome.merged:
+                self.controller.reassess(outcome.incident_id, signal)
+            await self.store.add_timeline(outcome.incident_id, "sre_desk", f"SRE report from {report.reported_by}")
+            st = await self._triaged(outcome.incident_id)
+            if st is None:
+                raise RuntimeError(f"incident {outcome.incident_id} vanished")
+            result = IncidentReportOutcome(
+                incident_id=outcome.incident_id,
+                merged=outcome.merged,
+                severity=st.severity.label if st.severity else None,
+                status=st.status,
+                started=sorted(st.agents),
+            )
+            log.info(
+                "SRE report handled",
+                extra={"merged": result.merged, "severity": result.severity, "started": result.started},
             )
             return result
 

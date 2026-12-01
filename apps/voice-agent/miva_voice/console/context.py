@@ -93,7 +93,8 @@ def brief(frame: VoiceContextFrame | None, facts: OperatorVoiceContext | None, i
         parts.append("Alarms on the operator's screen:\n" + fence_untrusted(json.dumps(alarms) or "[]", "alarms", 4000))
     if facts is not None:
         parts.append(
-            "MIVA backend facts for those channels (open incidents, tickets, bridges, health):\n"
+            "MIVA backend facts for those channels (open incidents, tickets, bridges, health; `progress` is what "
+            "MIVA's executor is doing on an incident):\n"
             + fence_untrusted(facts.model_dump_json(exclude={"generated_at"}), "backend", 6000)
         )
     else:

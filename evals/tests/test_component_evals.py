@@ -10,12 +10,12 @@ from evals.components import common
 from evals.components.common import LiveUnavailable, Report, load_golden, offline_cfg
 from evals.components.severity import signal_of
 from evals.components.troubleshooting_agent import in_order
-from evals.run import COMPONENTS
+from evals.run import COMPONENTS, GOLDEN
 
 
 @pytest.mark.parametrize("name", COMPONENTS)
 def test_golden_files_load_with_unique_ids_and_expectations(name):
-    cases = load_golden(name)
+    cases = load_golden(GOLDEN.get(name, name))
     assert len(cases) >= 4
     assert all("id" in c and any(k.startswith("expect") for k in c) for c in cases)
 
@@ -74,3 +74,26 @@ def test_reports_are_written_as_json(tmp_path):
 def test_tool_order_allows_steps_in_between():
     assert in_order(["a", "c"], ["a", "b", "c"]) and not in_order(["c", "a"], ["a", "b", "c"])
     assert common.GOLDEN.is_dir()
+
+
+def test_every_prompt_file_has_a_component_eval_or_a_stated_reason():
+    from pathlib import Path
+
+    from evals.run import COMPONENTS, NOT_EVALUATED, PROMPTS
+
+    root = Path(__file__).resolve().parents[2]
+    dirs = [root / "apps/backend/miva_backend/agents/prompts", root / "apps/voice-agent/miva_voice/prompts"]
+    prompts = {p.stem for d in dirs for p in d.glob("*.md")}
+    missing = prompts - set(PROMPTS) - set(NOT_EVALUATED)
+    assert not missing, f"prompt files without an eval: {sorted(missing)} (add to evals/run.py PROMPTS)"
+    assert not set(PROMPTS) & set(NOT_EVALUATED)
+    assert {c for cs in PROMPTS.values() for c in cs} <= set(COMPONENTS)
+    assert not (set(PROMPTS) | set(NOT_EVALUATED)) - prompts, "a mapped prompt file no longer exists"
+
+
+def test_prompt_option_runs_the_components_for_that_prompt(capsys):
+    from evals.run import main
+
+    assert main(["--prompt", "executor_check"]) == 0
+    out = capsys.readouterr().out
+    assert "executor_agent [offline]" in out and "detector" not in out

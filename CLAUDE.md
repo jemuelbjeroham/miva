@@ -4,8 +4,9 @@ You are helping build **MIVA**, a voice-first multi-agent AI ops system for broa
 Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Repo layout (uv workspace)
-- `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph,
-  agents (meeting_manager, troubleshooting_agent, summarizer), alerts, RAG, learning loop (`learning/`: closed +
+- `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph
+  (remediation graph: plan → executor_agent via MCP, actions approved on the SRE console → re-plan), Jev handoff
+  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer), alerts, activity feed, RAG, learning loop (`learning/`: closed +
   reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
   bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
   conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).

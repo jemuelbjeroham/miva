@@ -6,6 +6,8 @@
   names are dropped), citations must be ids that were provided.
 - No model: a low-confidence plan from the best-matching runbook's numbered steps.
 - Advisory only: it never calls a tool that changes anything. Writes only the `troubleshooting` section.
+- Re-plan: when the executor hands back (a step failed or did not show what was expected), `replan(incident_id)`
+  writes a new revision of the plan from fresh evidence plus what the executor already ran. No model: no re-plan.
 Runs standalone: `await TroubleshootingAgent(...).run(incident_id)`; `advise(text, channel)` answers someone who
 asks to troubleshoot an issue (chat / voice) without opening an incident.
 """
@@ -18,6 +20,7 @@ from uuid import uuid4
 
 from miva_contracts import IncidentStatus
 from miva_contracts.incident import (
+    ExecutionSection,
     Hypothesis,
     IncidentState,
     PastIncident,
@@ -74,6 +77,21 @@ def build_prompt(st: IncidentState, ev: Evidence, tools: set[str]) -> str:
         "Allowed tools (exact names): " + ", ".join(sorted(tools)),
     ]
     return "\n\n".join(parts)
+
+
+def execution_text(ex: ExecutionSection) -> str:
+    """What the executor already did, as the model sees it on a re-plan (outputs are tool text: UNTRUSTED)."""
+    lines = []
+    for r in ex.steps:
+        line = f"{r.n}. [{r.status}] {r.action}" + (f" (tool {r.tool})" if r.tool else "")
+        if r.observation:
+            line += f"\n   observed: {r.observation}"
+        if r.error:
+            line += f"\n   error: {r.error}"
+        if r.output and r.status in ("done", "unexpected", "failed"):
+            line += f"\n   output: {r.output[:400]}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def check_plan(plan: TroubleshootingPlan, ev: Evidence, tools: set[str]) -> TroubleshootingPlan:
@@ -160,6 +178,46 @@ class TroubleshootingAgent:
         await self.store.add_timeline(
             incident_id, NAME, f"initial plan posted: {len(plan.steps)} steps, confidence {plan.confidence}"
         )
+        return section
+
+    async def replan(self, incident_id: str) -> TroubleshootingSection:
+        """The executor handed back: write the next revision of the plan (fresh evidence + what already ran)."""
+        st = await self.store.get(incident_id)
+        if st is None:
+            raise ValueError(f"unknown incident {incident_id}")
+        prev, ex = st.troubleshooting, st.execution
+        if prev is None or prev.plan is None or ex is None:
+            return TroubleshootingSection(status="failed", error="nothing to re-plan")
+        reason = ex.reason or f"execution {ex.status}"
+        if self.llm is None:
+            await self.store.add_timeline(incident_id, NAME, "no re-plan: no model available")
+            log.warning("re-plan skipped: no model")
+            return TroubleshootingSection(status="failed", error="no model to re-plan")
+        ev = await self.gatherer.gather(st)
+        user = "\n\n".join(
+            [
+                build_prompt(st, ev, self.tools),
+                "Previous plan:\n" + fence_untrusted(prev.plan.summary, "previous_plan", 800),
+                "What the executor already ran (in order):\n"
+                + fence_untrusted(execution_text(ex), "executed_steps", 6000),
+                f"Why it handed back: {reason}",
+                "Write the next plan: do not repeat checks that already answered; start from what they showed.",
+            ]
+        )
+        try:
+            plan = check_plan(await self.llm.generate(TroubleshootingPlan, load_prompt(NAME), user), ev, self.tools)
+        except Exception as e:  # noqa: BLE001 - keep the previous plan; a person takes over
+            log.warning("re-plan failed", exc_info=True)
+            await self.store.add_timeline(incident_id, NAME, f"re-plan failed: {type(e).__name__}")
+            return TroubleshootingSection(status="failed", error=f"model failed: {type(e).__name__}")
+        section = TroubleshootingSection(
+            status="ready", plan=plan, evidence=ev.counts(), revision=prev.revision + 1, replan_reason=reason[:600]
+        )
+        await self._put(incident_id, section)
+        await self.store.add_timeline(
+            incident_id, NAME, f"plan revision {section.revision} posted: {len(plan.steps)} steps ({reason[:120]})"
+        )
+        log.info("re-plan posted", extra={"revision": section.revision, "steps": len(plan.steps)})
         return section
 
     async def advise(self, text: str, channel: str | None = None) -> TroubleshootAdvice:

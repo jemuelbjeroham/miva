@@ -136,6 +136,19 @@ console the ticket form skips the spoken yes too: the console approval is the co
 shown again after the mic is switched off and on. Logs: `approval card shown`, `approval clicked on the console`,
 `approval decided` (tool, status, ms).
 
+Two more SRE tools (voice and chat alike):
+- `report_incident`: the SRE reports a problem; the backend turns it into a `Signal` and the same Jev severity and
+  incident flow run as for a detected fault (it joins an incident already open on the channel).
+- `handoff`: the SRE's request goes to MIVA's Jev router, which hands it to the troubleshooting agent (a plan) or the
+  executor (runs the incident's plan; each action waits for Approve in the console's live MIVA activity view).
+A seat argument (`reported_by`, `requested_by`) in any remote tool is hidden from the model and filled from the
+transport by `ConsoleToolbox`; the channel must be on the console.
+
+### MIVA on a bridge knows what is being done
+When someone wakes MIVA on an incident's bridge, the context assembler also reads `GET /incidents/{id}/brief`
+(`conversation/context.py` `IncidentSource`, inside the 250 ms budget): severity, the plan, which step the
+executor is on and which actions wait for approval. It reaches Live fenced as untrusted data.
+
 ## Console chat (`miva_voice/console/chat.py`, `WS /chat/{conversation_id | new}`)
 The console's MIVA in text: same profile, MCP endpoint, `ConsoleToolbox`, ticket form, ConfirmGate and approval
 cards as voice (`console/controls.py` handles Send / Cancel, form edits and approval clicks for both channels).

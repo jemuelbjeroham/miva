@@ -8,6 +8,7 @@ from miva_contracts.operator import ChannelFacts, ChannelLogs, IncidentBrief, Op
 from miva_observability import get_logger
 
 from ..ingest.window import EventWindow
+from ..state.brief import progress
 from ..state.store import StateStore
 from .lookup import open_incidents
 
@@ -43,6 +44,7 @@ class OperatorContext:
                             ticket_id=s.ticket.ticket_id if s.ticket else None,
                             bridge_url=s.bridge.meet_url if s.bridge else None,
                             opened_at=s.opened_at,
+                            progress=progress(s),
                         )
                         for s in incs[:5]
                     ],

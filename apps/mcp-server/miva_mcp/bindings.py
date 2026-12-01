@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from miva_contracts import CreateMeetingRequest
+from miva_contracts.handoff import HandoffRequest
+from miva_contracts.incident import IncidentReport
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
 from miva_contracts.tickets import TicketDraft, TicketList, TicketQuery
 
@@ -41,6 +43,8 @@ CREATE_BRIDGE = "create_bridge"
 CHECK_POD_STATUS = "check_pod_status"
 RESTART_POD = "restart_pod"
 TROUBLESHOOT = "troubleshoot"
+REPORT_INCIDENT = "report_incident"
+HANDOFF = "handoff"
 
 
 @dataclass
@@ -129,6 +133,14 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         advice = await _need(a.troubleshooter, "the troubleshooting agent").troubleshoot(text, channel)
         return advice.model_dump(mode="json")
 
+    async def report_incident(**kw) -> dict:
+        report = IncidentReport.model_validate(kw)
+        return (await _need(a.desk, "the operator desk").report_incident(report)).model_dump(mode="json")
+
+    async def handoff(**kw) -> dict:
+        req = HandoffRequest.model_validate(kw)
+        return (await _need(a.desk, "the operator desk").handoff(req)).model_dump(mode="json")
+
     for name, fn in {
         WEB_SEARCH: web_search,
         WEB_SEARCH_WITH_CONTENT: web_search_with_content,
@@ -149,5 +161,7 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         CHECK_POD_STATUS: check_pod_status,
         RESTART_POD: restart_pod,
         TROUBLESHOOT: troubleshoot,
+        REPORT_INCIDENT: report_incident,
+        HANDOFF: handoff,
     }.items():
         registry.register(name, fn)

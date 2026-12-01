@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ActivityItem,
   ChatTurn,
   ConsoleKind,
   ConversationInfo,
@@ -614,4 +615,41 @@ export function useVoiceApprovals(keepResultMs = 8000) {
     [voice, log, cards],
   );
   return { cards, decide };
+}
+
+/** MIVA's live activity, plus Approve / Reject for the executor's actions waiting in it. */
+export interface MivaActivity {
+  items: ActivityItem[]; // oldest first, capped
+  link: LinkStatus;
+  decide: (token: string, approved: boolean) => Promise<void>;
+}
+
+export function useMivaActivity(cap = 300): MivaActivity {
+  const { activity } = useAdapters();
+  const log = useLog();
+  const [items, setItems] = useState<ActivityItem[]>([]);
+  const [link, setLink] = useState<LinkStatus>("connecting");
+  useEffect(() => {
+    setItems([]);
+    return activity.subscribe(
+      (item) => setItems((xs) => (xs.some((x) => x.id === item.id) ? xs : [...xs, item].slice(-cap))),
+      setLink,
+    );
+  }, [activity, cap]);
+  useLinkLog(log, "activity", link);
+  const decide = useCallback(
+    async (token: string, approved: boolean) => {
+      const f = { token_ref: tokenRef(token), approved, via: "activity" };
+      log.info("approval.decide", f);
+      try {
+        await activity.decide(token, approved);
+        log.info("approval.done", f);
+      } catch (e) {
+        log.error("approval.failed", { ...f, error: errorMessage(e) });
+        throw e;
+      }
+    },
+    [activity, log],
+  );
+  return { items, link, decide };
 }

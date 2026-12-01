@@ -9,12 +9,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { AlertEvent, ChatEvent, ChatOutFrame, ChatTurn, ConsoleEvent, ConversationInfo } from "./contracts";
+import type { ActivityItem, AlertEvent, ChatEvent, ChatOutFrame, ChatTurn, ConsoleEvent, ConversationInfo } from "./contracts";
 import { MockSreData, MockVoice, draftSpec } from "./adapters/mock/mockAdapters";
 import { voiceContext } from "./operator/OperatorPage";
 import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
+import { MockActivity } from "./adapters/mock/mockActivity";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../libs/contracts/tests/fixtures/console");
@@ -43,6 +44,15 @@ function conversation(): { info: ConversationInfo; turns: unknown[] } {
   store.append(conversation_id, { role: "miva", text: "Ticket T-1001 raised, SEV1." });
   const info = { ...store.close(conversation_id), conversation_id: "CONV-0123456789ab" };
   return { info, turns: store.get(conversation_id)!.turns };
+}
+
+/** The sample activity stream, with the executor's action approved (pending card + the item that settles it). */
+async function activityStream(): Promise<ActivityItem[]> {
+  const feed = new MockActivity(() => NOW, 0);
+  const items: ActivityItem[] = [];
+  feed.subscribe((i) => items.push(i));
+  await feed.decide("SAMPLE-restart-ch04", true);
+  return items;
 }
 
 async function payloads(): Promise<Record<string, unknown>> {
@@ -101,6 +111,7 @@ async function payloads(): Promise<Record<string, unknown>> {
     "chat_conversation_frame.json": { type: "conversation", ...conversation() },
     "chat_message_frame.json": { type: "message", text: "What's wrong with CH-04?" } satisfies ChatOutFrame,
     "chat_close_frame.json": { type: "close" } satisfies ChatOutFrame,
+    "activity_stream.json": await activityStream(),
   };
 }
 

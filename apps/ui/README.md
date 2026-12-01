@@ -4,7 +4,7 @@ The web consoles (React 19 + Vite + TypeScript). It is the only component outsid
 
 | Route | Console |
 |---|---|
-| `#/sre` (default) | **SRE console**: incident overview, live bridges, MIVA activity, approvals, meeting summaries to review, custom widgets, chat and push-to-talk |
+| `#/sre` (default) | **SRE console**: incident overview, live bridges, MIVA activity (live per incident, from the backend's `WS /activity/stream`, with Approve / Reject on the executor's actions), approvals, meeting summaries to review, custom widgets, chat and push-to-talk |
 | `#/operator` | **Operator console**: the multiview wall. It mirrors the multiviewer's layout and every source with its alarms and meters. It also has a source list, alarms, approvals for this desk, and chat and push-to-talk scoped to the selected source |
 | `#/operator/source/<id>` | One source in focus: its A/B pair, readings, lip-sync history, timeline, and a MIVA conversation about that source |
 

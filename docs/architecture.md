@@ -34,6 +34,9 @@
 | UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, `/conversations` | `SreSnapshot`; approval decision (approver = signed-in seat); conversations list / rename / delete / close |
 | UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
 | multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
+| UI → backend (live view) | WS `/activity/stream`, HTTP `GET /activity`, `POST /sre/executor/approvals/{token}` | `ActivityItem` (per incident; an executor action carries its approval card); Approve / Reject (approver = the console seat) |
+| MCP server → backend | HTTP `/sre/reports`, `/handoff` + `MEET_BOT_TOKEN` | `IncidentReport` → `IncidentReportOutcome`; `HandoffRequest` → `HandoffResult` |
+| voice agent → backend | HTTP `GET /incidents/{id}/brief` + `MEET_BOT_TOKEN` | `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge, every wake) |
 | UI → voice agent | WS `/chat/{conversation_id \| new}` | `miva_contracts.chat` frames: message, close, plus the voice frames (context, transcript, ticket form, approval cards); `conversation` header with the stored turns |
 | UI → voice agent | WS `/voice/{session}` | PCM audio both ways + `miva_contracts.voice` frames: console context (selected source, wall channels, on-screen alarms), transcript, ticket form, Send / Cancel taps, ticket result. Seat from the transport |
 | voice agent → backend | HTTP `GET /operator/voice-context` + `MEET_BOT_TOKEN` | `OperatorVoiceContext`: open incidents, tickets, bridges, health for the channels on screen |
@@ -41,7 +44,7 @@
 | MCP server → ticket system | simulated store / Jira Cloud REST v3 / ServiceNow Table API (`ticketing.system`) | `TicketDraft` → `Ticket`; search open tickets per channel |
 | UI → backend (logs) | HTTP `POST /ui/logs` | `UiLogBatch` of `UiLogRecord` (session/trace/incident ids; counts and timings, never chat text) |
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
-| backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
+| backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, executor, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
 | MCP server → simulator | HTTP | adapter calls |
 | MCP server → voice agent | HTTP `/meet/*` + `MEET_BOT_TOKEN` | in-call actions: chat send/read, screen-as-text, invite, end (`MeetActionResult`) |
@@ -114,8 +117,30 @@ UI origins in `ui_origins`). Turns, summaries and descriptions are untrusted: fe
 ## Orchestration (see `apps/backend/README.md`)
 `orchestrator/controller.py` (deterministic) runs `graph.py` (LangGraph) per incident: classify (Jev) → in
 parallel, as `policies/severity.yaml` says: `alert_notifier`, `meeting_manager`, `troubleshooting_agent` →
-finalize (archive). Each agent writes only its own section of the incident state in Redis; MIVA on the bridge
-reads that state. Nodes are injected, so each agent also runs standalone.
+finalize (archive). The troubleshooting branch is the **remediation graph**:
+```
+plan (troubleshooting agent: logs + runbooks + reviewed past incidents → checked plan)
+  └▶ execute (executor agent, MCP endpoint `executor`, if severity.yaml `execute`)
+        each step: code fills the arguments (channel, seat, the enum value the step names; a small Gemini model only
+        for the rest, checked against the tool's schema) → MCP dispatcher
+          read-only → runs at once            action → pending_approval → SRE console Approve / Reject (live view)
+        rejected / expired / denied → stopped (a person or a guardrail said no: no re-plan)
+        tool failed / result not as the plan expected → handed back
+  └▶ replan (troubleshooting agent, with what already ran) → execute ...   at most `agents.max_replans` times
+```
+Each agent writes only its own section of the incident state in Redis (`execution` belongs to the executor): every
+step is a state write, so the consoles, MIVA on the bridge (`GET /incidents/{id}/brief` on every wake) and the
+other agents see what is being done. Every agent start / finish and every executor step also goes to MIVA's
+activity feed (`WS /activity/stream`): the SRE console's live view, per incident, with Approve / Reject on the
+executor's actions. Nodes are injected, so each agent also runs standalone.
+
+**SRE console → incident:** `report_incident` (SRE voice / chat; MCP, SRE console approval) → `POST /sre/reports`
+→ `Signal` (detector `sre_report`) → the same controller and Jev severity as a detected anomaly; on a channel with
+an open incident the report joins it and re-triages it.
+**Handoff:** the console agent's `handoff` tool (read-only: it only routes) → `POST /handoff` → Jev answers two
+Nouls (wants a plan? wants the plan run?), a routing table in code picks the troubleshooting agent (advice, or the
+incident's posted plan) or the executor (`controller.start_execution`: one remediation per incident at a time;
+plans first if there is no plan). Keyword rules decide when Jev is unsettled or unavailable.
 
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine
@@ -127,8 +152,10 @@ reads that state. Nodes are injected, so each agent also runs standalone.
 4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
    `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
    (logs + runbooks + past incidents → checked `TroubleshootingPlan`).
-5. **Plan → execute:** executor calls MCP tools; medium/high steps return `pending_approval`; the voice agent
-   reads back and captures an identified speaker's yes/no; backend relays it to MCP `/internal/approvals`.
+5. **Plan → execute → re-plan:** the executor runs the plan step by step through its own MCP endpoint. Reads run
+   at once; every action returns `pending_approval` and waits for Approve / Reject in the SRE console's live view
+   (the backend relays it to MCP `/internal/approvals` with the console seat as approver). A failed step or one
+   whose result does not match the plan hands back to the troubleshooting agent for a revised plan.
 6. **Learn:** when MIVA leaves the bridge the voice agent posts the transcript; the `summarizer` drafts an
    `IncidentSummary` (pending review). An SRE reads, edits and approves it in the SRE console; it is stored on the
    incident. Closing the incident (refused while a summary waits for review) puts the issue + approved summary +
@@ -145,6 +172,10 @@ reads that state. Nodes are injected, so each agent also runs standalone.
 - **Tool access per agent** (`policies/tool_access.yaml`, `miva_mcp/guardrails/access.py`): the meeting agent, the
   operator agent, the SRE agent and the backend each have their own MCP endpoint and see only their tools; the
   dispatcher refuses any other (agent, tool) pair. Every listed tool must also have a risk tier in `actions.yaml`.
+- **Executor actions need a person too** (`executor` agent, `approval: {actions: true}`): reads run, anything else
+  waits for Approve on the SRE console. The browser may only decide tokens the executor is waiting on
+  (`POST /sre/executor/approvals/{token}`); the executor never chooses a tool (the checked plan does) and never
+  guesses an argument (unknown → the step is left to a person).
 - **SRE console actions need the console's Approve button** (`approval: {actions: true}` in tool_access.yaml):
   the token is single use, expires after `approval_token_ttl_seconds` (120 s), is bound to approver roles, and the
   approver is the console seat, never a model or a spoken "yes".

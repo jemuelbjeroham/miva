@@ -351,3 +351,17 @@ input.sum-input { height: 36px; font-weight: 600; }
 .tray-title { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
 .tray-title strong { font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tray-foot { display: flex; align-items: center; gap: 14px; }
+
+/* MIVA activity, live per incident (sre/widgets/liveActivity.tsx) */
+.la { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.la-status { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+.la-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.la-live { background: var(--ok); animation: blink 2s ease-in-out infinite; }
+.la-connecting { background: var(--warn); }
+.la-offline { background: var(--bad); }
+.la-incident { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.la-incident header { gap: 8px; flex-wrap: wrap; }
+.la-waiting { border-color: rgba(247, 199, 110, 0.55); }
+.la-approval { margin: 0; }
+.la-pulse { animation: blink 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .la-live, .la-pulse { animation: none; } }

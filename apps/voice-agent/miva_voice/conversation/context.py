@@ -4,13 +4,17 @@ latency budget; a slow source is skipped (and logged) rather than delaying the a
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
+import httpx
+from miva_config import Settings
 from miva_contracts import Utterance
+from miva_contracts.incident import IncidentLiveBrief
 from miva_contracts.untrusted import fence_untrusted
 
 from ..diarization.roster import RosterState
@@ -46,7 +50,11 @@ class LiveContext:
             f"In the meeting: {', '.join(self.participants) or 'unknown'}",
         ]
         if self.incident:
-            parts.append(f"Incident: {self.incident}")
+            parts.append(
+                "The incident, live (shared by all MIVA agents: severity, the troubleshooting plan, and what the "
+                "executor is running now; actions wait for a person's approval on the SRE console):"
+            )
+            parts.append(fence_untrusted(json.dumps(self.incident, default=str), "incident", 4000))
         parts.append(fence_untrusted("\n".join(lines) or "(no transcript yet)", "meeting_transcript"))
         if self.keyframes:
             parts.append(f"The {len(self.keyframes)} images are the latest screen-share keyframes, oldest first.")
@@ -90,6 +98,52 @@ class RosterSource:
 
     async def fetch(self, trigger: WakeTrigger, ctx: LiveContext) -> None:
         ctx.participants = [p.name for p in self.roster.participants if not p.is_self]
+
+
+class IncidentBriefs(Protocol):
+    async def brief(self, incident_id: str) -> IncidentLiveBrief | None: ...
+
+
+class HttpIncidentBriefs:
+    """GET {backend_url}/incidents/{id}/brief with the shared bearer token. None when the backend can't say."""
+
+    def __init__(self, cfg: Settings, client: httpx.AsyncClient | None = None, timeout_s: float = 2.0) -> None:
+        tok = cfg.meet_bot_token.get_secret_value() if cfg.meet_bot_token else None
+        self.http = client or httpx.AsyncClient(
+            base_url=cfg.backend_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {tok}"} if tok else {},
+            timeout=timeout_s,
+        )
+
+    async def brief(self, incident_id: str) -> IncidentLiveBrief | None:
+        try:
+            r = await self.http.get(f"/incidents/{incident_id}/brief")
+            r.raise_for_status()
+        except httpx.HTTPError as e:
+            log.warning("incident brief unavailable", extra={"incident_id": incident_id, "error": type(e).__name__})
+            return None
+        return IncidentLiveBrief.model_validate(r.json())
+
+    async def aclose(self) -> None:
+        await self.http.aclose()
+
+
+class IncidentSource:
+    """The incident's live brief (plan + executor progress), so MIVA on the bridge knows what is being done."""
+
+    name = "incident"
+
+    def __init__(self, briefs: IncidentBriefs, incident_id: str) -> None:
+        self.briefs, self.incident_id = briefs, incident_id
+
+    async def fetch(self, trigger: WakeTrigger, ctx: LiveContext) -> None:
+        b = await self.briefs.brief(self.incident_id)
+        if b is not None:
+            ctx.incident = b.model_dump(mode="json", exclude_none=True)
+            log.info(
+                "incident brief read",
+                extra={"incident_id": self.incident_id, "execution": b.execution, "step": b.current_step},
+            )
 
 
 class ContextAssembler:

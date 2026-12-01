@@ -23,6 +23,22 @@ class ToolCaller(Protocol):
     async def call(self, tool: str, incident_id: str, args: dict[str, Any]) -> ActionResult: ...
 
 
+class ToolCatalog(ToolCaller, Protocol):
+    """A caller that can also say which tools its endpoint offers (name -> JSON input schema)."""
+
+    async def schemas(self) -> dict[str, dict[str, Any]]: ...
+
+
+class NoTools:
+    """A catalog with no tools (tests that fake the backend's tools but not the executor's): every step is manual."""
+
+    async def schemas(self) -> dict[str, dict[str, Any]]:
+        return {}
+
+    async def call(self, tool: str, incident_id: str, args: dict[str, Any]) -> ActionResult:
+        return ActionResult(ok=False, tool=tool, error="no tools configured", status="denied")
+
+
 class McpToolClient:
     def __init__(self, url: str, timeout_s: float = 40.0, client_factory=None) -> None:
         self.url = url.rstrip("/") + ("" if url.rstrip("/").endswith("/mcp") else "/mcp")
@@ -42,6 +58,17 @@ class McpToolClient:
                 await client.__aenter__()
                 self._client = client
             return self._client
+
+    async def schemas(self) -> dict[str, dict[str, Any]]:
+        """The tools this agent's endpoint declares (only the ones tool_access.yaml gives it). Empty if unreachable."""
+        try:
+            client = await self._connect()
+            tools = (await asyncio.wait_for(client.list_tools(), self.timeout_s)).tools
+        except Exception as e:  # noqa: BLE001
+            log.warning("mcp tool list failed", extra={"url": self.url, "error": repr(e)[:200]})
+            await self._drop()
+            return {}
+        return {t.name: dict(t.input_schema or {}) for t in tools}
 
     async def call(self, tool: str, incident_id: str, args: dict[str, Any]) -> ActionResult:
         try:

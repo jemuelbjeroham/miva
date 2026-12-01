@@ -2,9 +2,11 @@
 import type { UiConfig } from "../config";
 import { ConsoleSink, HttpLogSink, Logger, type LogSink } from "../lib/log";
 import { HttpConversations, HttpOperatorData, HttpSourceFeed, HttpSreData } from "./live/httpAdapters";
+import { WsActivity } from "./live/wsActivity";
 import { WsChat } from "./live/wsChat";
 import { WsVoice } from "./live/wsVoice";
 import { LocalLayoutStore } from "./localLayout";
+import { MockActivity } from "./mock/mockActivity";
 import { MockChat, MockSreData, MockVoice } from "./mock/mockAdapters";
 import { MockChatLink } from "./mock/mockChat";
 import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "./mock/mockOperator";
@@ -27,6 +29,7 @@ export function createAdapters(cfg: UiConfig): Adapters {
       voice: new WsVoice(cfg.voiceUrl, session, cfg.micSampleRate, cfg.speakerSampleRate),
       chat: new WsChat(cfg.voiceUrl, log),
       conversations: new HttpConversations(cfg.backendUrl, undefined, log),
+      activity: new WsActivity(cfg.backendUrl, undefined, undefined, log),
       log,
     };
   }
@@ -44,6 +47,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
     voice: liveMiva ? new WsVoice(cfg.voiceUrl, session, cfg.micSampleRate, cfg.speakerSampleRate) : new MockVoice(),
     chat: liveMiva ? new WsChat(cfg.voiceUrl, log) : sampleChat,
     conversations: liveMiva ? new HttpConversations(cfg.backendUrl, undefined, log) : sampleChat.store,
+    // MIVA's live activity comes from the real backend whenever talk and chat do (VITE_VOICE_SOURCE=mock: sample).
+    activity: liveMiva ? new WsActivity(cfg.backendUrl, undefined, undefined, log) : new MockActivity(),
     log,
   };
 }

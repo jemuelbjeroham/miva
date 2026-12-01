@@ -31,6 +31,8 @@ agents:
       - check_logs_of_channel
       - check_pod_status
       - troubleshoot
+      - handoff
+      - report_incident
       - ticket_search
       - web_search
       - web_search_with_content
@@ -46,4 +48,13 @@ agents:
       - meet_chat_share_screen
       - meet_add_participant
       - meet_end
+      - restart_pod
+  executor:
+    description: "Backend executor agent: runs the troubleshooting plan step by step for an incident"
+    # Reads run at once; every action waits for a person's Approve on the SRE console (whatever its tier).
+    approval: { actions: true, approver_roles: [playout_sre, shift_lead] }
+    tools:
+      - check_logs_of_channel
+      - check_pod_status
+      - ticket_search
       - restart_pod

@@ -111,6 +111,7 @@ class IncidentBrief(_Strict):
     ticket_id: str | None = None
     bridge_url: str | None = None
     opened_at: datetime
+    progress: str | None = None  # what MIVA is doing on it, e.g. "plan rev 1: step 2 of 4 waiting for approval"
 
 
 class ChannelFacts(_Strict):

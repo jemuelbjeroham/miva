@@ -125,6 +125,11 @@ export interface Bridge {
 
 export type AgentName = "Triage" | "Orchestrator" | "Planner" | "Executor" | "Research" | "Voice" | string;
 
+/**
+ * One thing MIVA did (backend WS /activity/stream, GET /activity): the live MIVA activity, per incident. An executor
+ * action waiting for a person carries its `approval` card; the item that settles it names it in `resolves`.
+ * `detail` may quote tool output: UNTRUSTED, rendered as text.
+ */
 export interface ActivityItem {
   id: string;
   ts: string;
@@ -132,8 +137,11 @@ export interface ActivityItem {
   agent: AgentName;
   summary: string;
   tool: string | null;
-  outcome: "ok" | "failed" | "pending_approval" | "denied" | "info";
+  outcome: "ok" | "failed" | "pending_approval" | "denied" | "rejected" | "running" | "info";
   detail: string | null;
+  step?: number | null;
+  approval?: PendingApproval | null;
+  resolves?: string | null;
 }
 
 export type ChannelState = "on_air" | "degraded" | "down";

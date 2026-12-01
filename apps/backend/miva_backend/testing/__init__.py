@@ -41,6 +41,33 @@ class FakeTools:
         return r(args) if callable(r) else r
 
 
+class FakeCatalog(FakeTools):
+    """FakeTools that also lists tool schemas (the executor's MCP endpoint)."""
+
+    def __init__(self, schemas: dict[str, dict], results=None) -> None:
+        super().__init__(results)
+        self._schemas = schemas
+
+    async def schemas(self) -> dict[str, dict]:
+        return self._schemas
+
+
+class FakeGateway:
+    """MCP /internal/approvals: approve runs the action (canned result), reject drops it."""
+
+    def __init__(self, approved: ActionResult | None = None) -> None:
+        self.approved = approved or ActionResult(ok=True, tool="?", output={"ok": True})
+        self.decisions: list[tuple[str, bool]] = []
+
+    async def approve(self, approval) -> ActionResult:
+        self.decisions.append((approval.token, True))
+        return self.approved
+
+    async def reject(self, token: str, by: str) -> bool:
+        self.decisions.append((token, False))
+        return True
+
+
 def meeting_ok(url: str = "https://meet.google.com/abc-defg-hij") -> ActionResult:
     return ActionResult(ok=True, tool="meeting_create", output={"meet_url": url, "event_id": "evt-1"})
 

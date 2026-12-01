@@ -157,6 +157,27 @@ class AgentSettings(BaseModel):
     transcript_max_chars: int = 40_000  # transcript text given to the summarizer (start and end kept)
     incident_memory: Literal["jsonl", "memory"] = "jsonl"  # RAG later; jsonl = local file, survives restarts
     incident_memory_path: Path = RUNTIME_DIR / "knowledge" / "incidents.jsonl"
+    # remediation: troubleshooting plan -> executor runs it step by step via MCP (agent "executor") -> re-plan
+    execute_plans: bool = True  # the controller hands a ready plan to the executor (per severity.yaml `execute`)
+    executor_timeout_s: float = 1200.0  # whole run, approvals included (each action waits for a person)
+    approval_wait_s: float = 150.0  # the longest the executor waits for one Approve / Reject (token TTL wins)
+    max_replans: int = 1  # times the executor may hand back to the troubleshooting agent per incident flow
+    step_output_chars: int = 600  # tool output kept per step (shared state + the step check)
+
+
+class ActivitySettings(BaseModel):
+    """The SRE console's live MIVA activity (WS /activity/stream): what each agent does, per incident."""
+
+    keep: int = 500  # newest items kept (Redis list / memory)
+    backlog: int = 60  # items sent first when a console connects
+
+
+class HandoffSettings(BaseModel):
+    """Handoff router (Jev): which MIVA agent a console request goes to. Probabilities as for severity."""
+
+    yes: float = 0.7  # Noul above this reads as yes
+    no: float = 0.3  # below this as no; in between is unsettled (keyword rules decide)
+    triage_wait_s: float = 8.0  # SRE report: wait this long for Jev's severity before answering
 
 
 class TicketingSettings(BaseModel):
@@ -221,7 +242,12 @@ class LlmSettings(BaseModel):
     max_retries: int = 2
     timeout_s: float = 60.0
     max_output_tokens: int = 4096
-    # Thinking tokens are billed: cap them per role. 0 = off (models that cannot turn thinking off use their minimum).
+    # Requests per minute per model, paced in process (0 = unpaced). The Gemini API free tier allows 15 per model;
+    # raise this on a paid key. A 429 is retried once after the delay Google asks for (at most rate_limit_wait_s).
+    requests_per_minute: int = 14
+    rate_limit_wait_s: float = 65.0
+    # Thinking tokens are billed: cap them per role. 0 = as little as the model allows (thinking_level "minimal":
+    # models such as gemini-3.5-flash-lite reject a budget of 0).
     thinking_budget: dict[str, int] = Field(
         default_factory=lambda: {
             "severity": 512,
@@ -231,6 +257,7 @@ class LlmSettings(BaseModel):
             "summarizer": 0,
             "compaction": 0,
             "chat": 512,
+            "executor": 0,
         }
     )
 
@@ -309,6 +336,8 @@ class Settings(BaseSettings):
     operator: OperatorSettings = Field(default_factory=OperatorSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
+    activity: ActivitySettings = Field(default_factory=ActivitySettings)
+    handoff: HandoffSettings = Field(default_factory=HandoffSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
 
     # ---------------------------------------------------------------- Local emulators

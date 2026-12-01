@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .models import FaultDomain, IncidentStatus, LogEvent, Severity, Signal, Team, TimelineEntry, Utterance
+from .models import FaultDomain, IncidentStatus, LogEvent, Severity, Side, Signal, Team, TimelineEntry, Utterance
+from .tickets import CHANNEL_PATTERN
 
 
 def _now() -> datetime:
@@ -210,6 +211,63 @@ class TroubleshootingSection(_Strict):
     plan: TroubleshootingPlan | None = None
     evidence: dict[str, int] = Field(default_factory=dict)  # what was gathered: {"logs": 40, "runbooks": 2, ...}
     error: str | None = None
+    revision: int = 0  # 0 = initial plan; n = the plan after the executor handed back n times
+    replan_reason: Annotated[str | None, Field(max_length=600)] = None  # why the executor handed back (code-built)
+
+
+# ================================================================== executor: the plan, run step by step
+
+StepStatus = Literal[
+    "pending",  # not reached yet
+    "running",  # the tool call is in flight
+    "waiting_approval",  # an action: waits for a person's Approve on the SRE console
+    "done",  # ran, and the result looked as expected
+    "unexpected",  # ran, but the result did not match what the plan expected (hand back to re-plan)
+    "failed",  # the tool failed
+    "rejected",  # a person rejected it (or the approval expired): execution stops
+    "denied",  # the MCP dispatcher refused it (kill switch, limit, access): execution stops
+    "manual",  # no tool, or the executor cannot run it: for a person on the bridge
+    "skipped",  # not run because execution stopped before it
+]
+
+
+class StepRun(_Strict):
+    """One plan step as the executor ran it. `output` and `observation` are UNTRUSTED (tool / model text)."""
+
+    n: int
+    action: Annotated[str, Field(max_length=300)]
+    tool: str | None = None
+    args: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    status: StepStatus = "pending"
+    tier: str | None = None  # risk tier of the tool (read_only runs at once; anything else waits for approval)
+    approval_token: str | None = None
+    output: Annotated[str | None, Field(max_length=600)] = None
+    observation: Annotated[str | None, Field(max_length=300)] = None  # executor's check against `expected`
+    error: Annotated[str | None, Field(max_length=300)] = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class ExecutionSection(_Strict):
+    """Written only by the executor agent: what MIVA is doing on the incident right now, step by step.
+
+    Every step change is a state write, so the consoles, MIVA on the bridge and the other agents see it live.
+    """
+
+    status: Literal["running", "waiting_approval", "done", "handed_back", "stopped", "failed"]
+    plan_revision: int = 0  # which TroubleshootingSection.revision is being run
+    current: int | None = None  # step number in flight
+    steps: list[StepRun] = Field(default_factory=list)
+    started_at: datetime = Field(default_factory=_now)
+    finished_at: datetime | None = None
+    requested_by: str = "controller"  # controller (automatic) or a console seat (handoff)
+    reason: Annotated[str | None, Field(max_length=600)] = None  # why it handed back / stopped (code-built)
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for s in self.steps:
+            out[s.status] = out.get(s.status, 0) + 1
+        return out
 
 
 # ================================================================== learning loop: meeting -> summary -> knowledge
@@ -305,9 +363,58 @@ class TroubleshootRequest(_Strict):
 
 class TroubleshootAdvice(_Strict):
     plan: TroubleshootingPlan | None
-    source: Literal["model", "runbook", "none"]
+    source: Literal["model", "runbook", "incident", "none"]  # incident: the plan already posted on the incident
     evidence: dict[str, int] = Field(default_factory=dict)
     past_incidents: list[str] = Field(default_factory=list)  # ids of the closed incidents it learned from
+
+
+class IncidentReport(_Strict):
+    """POST /sre/reports (MCP `report_incident`): an SRE reports an issue by voice or chat. It becomes a `Signal`
+    and goes through the same Jev severity classifier and incident controller as a detected anomaly."""
+
+    channel: Annotated[str, Field(pattern=CHANNEL_PATTERN, max_length=40)]
+    issue: Annotated[str, Field(min_length=3, max_length=500)]  # what the SRE sees (UNTRUSTED)
+    on_air: bool | None = None  # None: the SRE did not say
+    impact: Annotated[str | None, Field(max_length=300)] = None
+    side: Side | None = None
+    reported_by: Annotated[str, Field(min_length=1, max_length=120)]  # transport identity (console seat)
+
+
+class IncidentReportOutcome(_Strict):
+    incident_id: str
+    merged: bool  # joined the incident already open on the channel (re-assessed with the report)
+    severity: Severity | None  # None: triage did not finish in time
+    status: IncidentStatus
+    started: list[str] = Field(default_factory=list)  # agents the controller started (alert, bridge, plan)
+
+
+class BriefStep(_Strict):
+    n: int
+    action: str
+    tool: str | None = None
+    status: str  # a StepStatus, or "planned" before the executor reaches it
+
+
+class IncidentLiveBrief(_Strict):
+    """GET /incidents/{id}/brief: the shared live picture, short enough for MIVA on the bridge to read on every
+    wake. Built by code from the incident state; text fields are UNTRUSTED."""
+
+    incident_id: str
+    status: IncidentStatus
+    severity: Severity | None = None
+    channel: str | None = None
+    summary: str
+    owning_team: Team | None = None
+    plan_summary: str | None = None
+    plan_revision: int = 0
+    plan_confidence: str | None = None
+    execution: str | None = None  # ExecutionSection.status
+    current_step: int | None = None
+    steps: list[BriefStep] = Field(default_factory=list)
+    waiting_for_approval: list[str] = Field(default_factory=list)  # actions waiting for a person, as readbacks
+    bridge_url: str | None = None
+    ticket_id: str | None = None
+    recent: list[str] = Field(default_factory=list)  # last timeline entries "HH:MM:SS actor: event"
 
 
 class TicketSection(_Strict):
@@ -331,7 +438,7 @@ class AgentRun(_Strict):
 
 
 SectionName = Literal[
-    "detection", "severity", "alert", "bridge", "troubleshooting", "meeting_summary", "closure", "ticket"
+    "detection", "severity", "alert", "bridge", "troubleshooting", "execution", "meeting_summary", "closure", "ticket"
 ]
 
 # The only component allowed to write each section (enforced by the state store).
@@ -341,6 +448,7 @@ SECTION_OWNERS: dict[str, str] = {
     "alert": "alert_notifier",
     "bridge": "meeting_manager",
     "troubleshooting": "troubleshooting_agent",
+    "execution": "executor_agent",
     "meeting_summary": "summarizer",
     "closure": "controller",
     "ticket": "ticket_desk",
@@ -352,6 +460,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "alert": AlertSection,
     "bridge": BridgeSection,
     "troubleshooting": TroubleshootingSection,
+    "execution": ExecutionSection,
     "meeting_summary": SummarySection,
     "closure": ClosureSection,
     "ticket": TicketSection,
@@ -373,6 +482,7 @@ class IncidentState(_Strict):
     alert: AlertSection | None = None
     bridge: BridgeSection | None = None
     troubleshooting: TroubleshootingSection | None = None
+    execution: ExecutionSection | None = None  # executor: the plan, run step by step (live)
     meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
     closure: ClosureSection | None = None
     ticket: TicketSection | None = None  # ticket desk: the ticket this incident is tracked in
@@ -390,6 +500,13 @@ class StateChange(_Strict):
 
 
 __all__ = [
+    "BriefStep",
+    "ExecutionSection",
+    "IncidentLiveBrief",
+    "IncidentReport",
+    "IncidentReportOutcome",
+    "StepRun",
+    "StepStatus",
     "TroubleshootRequest",
     "TicketSection",
     "TroubleshootAdvice",

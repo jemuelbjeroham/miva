@@ -9,8 +9,14 @@ health (polls sim /health) ──┴▶ EventWindow ─▶ DetectorEngine ─▶
 Signal ─▶ IncidentController ─▶ graph.py: classify (Jev) ─▶ in parallel ─▶ finalize (archive)
                                             ├ alert_notifier         SEV1 critical / SEV2 warning
                                             ├ meeting_manager        bridge + MIVA joins (SEV1/2)
-                                            └ troubleshooting_agent  initial plan (SEV1-3)
-every component ─▶ StateStore (Redis): one section per writer ─▶ WS /events, GET /incidents/{id}/state
+                                            └ troubleshooting_agent  remediation (SEV1-3):
+                                                plan ─▶ executor (MCP "executor": reads run, actions wait for
+                                                Approve on the SRE console) ─▶ handed back? re-plan ─▶ executor
+every component ─▶ StateStore (Redis): one section per writer ─▶ WS /events, GET /incidents/{id}/state|brief
+every agent start / finish and executor step ─▶ Activity (Redis list + pub/sub) ─▶ WS /activity/stream (live view)
+
+SRE console (MCP sre tools): report_incident ─▶ POST /sre/reports ─▶ Signal "sre_report" ─▶ controller (as above)
+                             handoff ─▶ POST /handoff ─▶ Jev router ─▶ troubleshooting agent | executor
 
 learning loop:
 MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summarizer drafts (pending_review)
@@ -39,7 +45,13 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `classifiers/severity_questions.py` | Every word Jev sees for severity (state + questions), versioned | none |
 | `orchestrator/controller.py` | Opens, merges and re-triages incidents. Runs the graph; each agent gets a time budget and its runs are recorded | none |
 | `orchestrator/policy.py` | `severity.yaml` → actions; `routing.yaml` + `people.yaml` → team and bridge invitees | none |
-| `graph.py` | LangGraph: classify → parallel branches → finalize | none |
+| `graph.py` | LangGraph: classify → parallel branches → finalize; the remediation graph (plan → execute → re-plan) | none |
+| `agents/executor_agent.py` | Runs the plan step by step via MCP (agent `executor`): code fills arguments (channel, seat, named enum values), a small model only the rest (schema-checked); waits for the console's decision on each action; a failed or unexpected step hands back. Writes the `execution` section | Gemini (small) |
+| `approvals.py` | Console Approve / Reject → MCP `/internal/approvals` (approver = the console seat); `ApprovalWaiters`: the executor waits on its own tokens | none |
+| `classifiers/handoff.py` | Handoff router: two Jev Nouls (wants a plan / wants the plan run) → routing table in code; keyword rules when unsettled or no Jev | Jev |
+| `orchestrator/handoff.py` | Handoff desk: picks the incident (named, else newest open on the channel) and starts the agent the router chose | none |
+| `activity/feed.py` | MIVA activity: what each agent does, per incident (memory or Redis list + pub/sub) | none |
+| `state/brief.py` | `IncidentLiveBrief` (plan + executor progress) for MIVA on the bridge; one-line `progress` for console context | none |
 | `notify/alerts.py` | `AlertEvent` on WS `/events`; acknowledge | none |
 | `agents/meeting_manager.py` | Bridge brief → MCP `meeting_create` → voice agent joins | Gemini |
 | `agents/troubleshooting_agent.py` | Evidence (gathered by code: logs, runbooks, past incidents) → checked `TroubleshootingPlan`. `advise()` answers "troubleshoot this" without opening an incident | Gemini |
@@ -51,8 +63,8 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `tickets/gateway.py` | Ticket tools over MCP (agent `backend`): search open per channel, create, comment → `Ticket` | none |
 | `tickets/matcher.py` | "Same issue?" score per open ticket: local cross-encoder (`ticket_matcher_model`, optional `matcher` extra), lexical fallback; `side_conflict` (A vs B never matches) | cross-encoder |
 | `tickets/desk.py` | One ticket per issue: reuse the incident's / a matching open ticket, else raise one with related tickets. Writes the `ticket` section | none |
-| `operator/reports.py` | Operator report → `Signal` (floor SEV4, answers and console alarms as evidence) | none |
-| `operator/desk.py` | Report → incident → severity → ticket; bridge on request | none |
+| `operator/reports.py` | Operator / SRE report → `Signal` (floor SEV4, answers and console alarms as evidence) | none |
+| `operator/desk.py` | Report → incident → severity → ticket; SRE report → incident → severity; bridge on request | none |
 | `operator/oncall.py` | On-call rota (`policies/oncall.yaml`) + paging with a per-channel dedupe window | none |
 | `operator/context.py` | Voice context for the channels on screen; recent logs per channel | none |
 | `conversations/store.py` | Console chat conversations: header + summary, append-only turns (memory or Redis, next to the incident state) | none |
@@ -70,7 +82,17 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 - **Troubleshooting plans are checked:**
   - Tools that aren't in `policies/actions.yaml` are removed.
   - Citations must be ids that were actually given to the model.
-  - The plan is advice only; nothing in it runs.
+  - The plan itself changes nothing: only the executor runs it, step by step, through the MCP dispatcher.
+- **The executor never acts on its own say-so:**
+  - It calls only the plan's tool for each step, through its own MCP endpoint (`executor` in tool_access.yaml);
+    anything else is refused there. Reads run; every action waits for Approve / Reject on the SRE console.
+  - Arguments come from code (the incident's channel, its own seat, the enum value the step names). The model fills
+    only what is left, and only with values the tool's schema allows; an unknown argument makes the step manual.
+  - A rejection, an expired approval or a guardrail refusal stops the run (no re-plan). A failed or unexpected step
+    hands back to the troubleshooting agent, at most `agents.max_replans` times. One remediation per incident.
+  - The browser may only decide approvals the executor is waiting on; the approver is the console seat.
+- **Handoffs only route.** Jev judges what the request asks for; a table in code picks the agent; the request
+  text never chooses an incident, a tool or an argument.
 - **Rule changes are only proposed.** `apply()` refuses a proposal if:
   - a check found a problem: it lowers a floor, disables a SEV1/SEV2 rule, or changes the rule's kind
   - the rule set changed after the proposal was drafted
@@ -86,7 +108,7 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
   this incident is reused without a model; otherwise the matcher's best score ≥ `ticketing.match_threshold` means
   the same issue (the report is added as a comment). A ticket about the other side (A vs B) never matches. A new
   ticket lists every other open ticket on the channel as related. Priority comes from severity, in code.
-- **Operator reports never set their own severity.** The floor is SEV4; Jev rates the answers. A report that joins
+- **Operator and SRE reports never set their own severity.** The floor is SEV4; Jev rates the answers. A report that joins
   an open incident re-assesses it (severity never drops; no second bridge or plan).
 - **Who gets paged is code:** the owning team's primary in `policies/oncall.yaml`; one page per channel per
   `operator.page_dedupe_s` (per process).
@@ -144,6 +166,12 @@ curl localhost:8000/incidents
 | `POST /operator/bridge` | `BridgeRequest` → `BridgeResult` (`creating` / `exists` / `no_incident`) |
 | `GET /channels/{channel}/logs?minutes=&limit=` | `ChannelLogs` from the detector window (messages are untrusted) |
 | `POST /sre/approvals/{token}` | `ApprovalDecision` → `ActionResult`: the SRE console's Approve / Reject (HITL), relayed to MCP `/internal/approvals` with the console seat as approver (`approvals.py`, `clients/mcp_internal.py`) |
+| `POST /sre/reports` | `IncidentReport` (SRE voice / chat via MCP `report_incident`) → `IncidentReportOutcome` (incident, merged?, severity, agents started) |
+| `POST /handoff` | `HandoffRequest` (MCP `handoff`) → `HandoffResult` (route, answered / started / refused / no_route, advice) |
+| `GET /incidents/{id}/brief` | → `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge reads it on every wake) |
+| `GET /activity?limit=&incident_id=` | → `ActivityItem[]`, newest first |
+| `WS /activity/stream` | the backlog (oldest first), then every new `ActivityItem` (the SRE console's live view) |
+| `POST /sre/executor/approvals/{token}` | `ApprovalDecision` from the live view → `ActionResult`; 404 unless the executor is waiting on that token |
 
 | `POST /conversations` | `NewConversation` → `ConversationInfo` (voice agent, when a chat starts) |
 | `POST /conversations/{id}/turns` | `ConversationTurns` → `ConversationInfo` (a closed chat reopens) |
@@ -154,6 +182,6 @@ curl localhost:8000/incidents
 | `DELETE /conversations/{id}` | → 204 (turns and summary gone) |
 | `POST /conversations/{id}/close` | → `ConversationInfo` closed, with the compaction agent's description |
 
-The operator routes and the conversation writes (`POST /conversations`, `/turns`, `GET /context`) are for the MCP
+The operator routes, `/sre/reports`, `/handoff`, `/incidents/{id}/brief` and the conversation writes (`POST /conversations`, `/turns`, `GET /context`) are for the MCP
 server and the voice agent: bearer `MEET_BOT_TOKEN` when it is set. The consoles call the conversation list, detail,
 rename, delete and close routes from the browser (CORS for `ui_origins`).

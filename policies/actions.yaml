@@ -49,3 +49,9 @@ tools:
   check_pod_status:        { tier: read_only }
   troubleshoot:            { tier: read_only }
   restart_pod:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+
+  # ---- Remediation + handoff (2026-12-01). report_incident opens or joins an incident through Jev severity, like a
+  # detector signal. handoff only routes a request to another MIVA agent: it changes nothing itself (anything the
+  # executor then does is checked here again, step by step, and every action waits for a person on the console).
+  report_incident:         { tier: low }
+  handoff:                 { tier: read_only }

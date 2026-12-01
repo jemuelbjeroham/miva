@@ -8,8 +8,13 @@ on_signal(signal):
     otherwise                                        -> open it in the state store and run the graph:
         classify (Jev severity) -> policy says what to start -> alert | meeting_manager | troubleshooting_agent
         in parallel, each under its own time budget -> finalize (archive)
-Every agent run is recorded in the state (`agents.<name>`: running / done / failed / timed_out). A failing
-agent never stops the others.
+        troubleshooting_agent = the remediation graph: plan -> executor runs it (if severity.yaml `execute`)
+            -> handed back (a step failed / not as expected) -> re-plan -> executor ... (at most max_replans)
+Every agent run is recorded in the state (`agents.<name>`: running / done / failed / timed_out) and in MIVA's
+activity feed (the SRE console's live view). A failing agent never stops the others.
+
+start_execution(id, by): a handoff asked the executor to run the incident's plan (or to plan first if none is
+posted). One remediation at a time per incident; every action still waits for a person's approval.
 
 Learning loop (also decided here):
     on_meeting_ended(transcript)  -> summarizer drafts the summary (pending_review) under its time budget
@@ -39,11 +44,20 @@ from miva_contracts.incident import (
 )
 from miva_observability import bind_context, get_logger
 
+from ..activity.feed import Activity, NullActivity
+from ..agents.executor_agent import ExecutorAgent
 from ..agents.meeting_manager import MeetingManager
 from ..agents.summarizer import Summarizer
 from ..agents.troubleshooting_agent import TroubleshootingAgent
 from ..classifiers.severity import SeverityClassifier, worse
-from ..graph import AgentNodes, IncidentGraphState, build_graph
+from ..graph import (
+    AgentNodes,
+    IncidentGraphState,
+    RemediationNodes,
+    RemediationState,
+    build_graph,
+    build_remediation_graph,
+)
 from ..learning.memory import IncidentMemory
 from ..learning.records import to_past_incident
 from ..notify.alerts import AlertNotifier
@@ -61,6 +75,15 @@ AGENT_OF = {
     "troubleshooting_agent": "troubleshooting_agent",
 }
 
+# agent -> how MIVA's activity feed names it
+DISPLAY = {
+    "alert_notifier": "Alert",
+    "meeting_manager": "Meeting",
+    "troubleshooting_agent": "Troubleshooting",
+    "executor_agent": "Executor",
+    "summarizer": "Summarizer",
+}
+
 
 @dataclass(frozen=True)
 class SignalOutcome:
@@ -74,6 +97,7 @@ class Budgets:
     meeting_s: float = 60.0
     troubleshooting_s: float = 90.0
     summarizer_s: float = 90.0
+    executor_s: float = 1200.0  # a whole plan run, approvals included
 
 
 class CloseRefused(RuntimeError):
@@ -94,13 +118,23 @@ class IncidentController:
         summarizer: Summarizer | None = None,
         incidents: IncidentMemory | None = None,
         budgets: Budgets = Budgets(),
+        executor: ExecutorAgent | None = None,
+        activity: Activity | None = None,
+        execute_plans: bool = True,
+        max_replans: int = 1,
     ) -> None:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
         self.archive, self.budgets = archive, budgets
         self.summarizer, self.incidents = summarizer, incidents
+        self.executor, self.activity = executor, activity or NullActivity()
+        self.execute_plans, self.max_replans = execute_plans, max_replans
         self.graph = build_graph(self._nodes())
+        self.remediation = build_remediation_graph(
+            RemediationNodes(plan=self._r_plan, execute=self._r_execute, replan=self._r_replan)
+        )
         self._tasks: set[asyncio.Task] = set()
+        self._remediating: set[str] = set()  # incidents with a remediation running (one at a time)
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ entry
@@ -133,6 +167,9 @@ class IncidentController:
             "incident opened",
             extra={"incident_id": st.incident_id, "detector": signal.detector, "channel": signal.channel, "team": team},
         )
+        await self.activity.note(
+            st.incident_id, "Controller", f"incident opened on {signal.channel or 'the estate'} ({signal.detector})"
+        )
         self._start(st.incident_id, signal)
         return SignalOutcome(st.incident_id, merged=False)
 
@@ -159,6 +196,44 @@ class IncidentController:
         task.add_done_callback(self._tasks.discard)
         log.info("bridge started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
         return True
+
+    async def start_execution(self, incident_id: str, *, requested_by: str) -> str:
+        """A handoff asked the executor to run the incident's plan. Returns started | running | closed |
+        unavailable (no executor) | unknown. Plans first when no plan is posted yet."""
+        if self.executor is None or self.troubleshooting is None:
+            return "unavailable"
+        st = await self.store.get(incident_id)
+        if st is None:
+            return "unknown"
+        if st.status == IncidentStatus.CLOSED:
+            return "closed"
+        if incident_id in self._remediating:
+            return "running"
+        ready = st.troubleshooting is not None and st.troubleshooting.status == "ready"
+        state = RemediationState(
+            incident_id=incident_id,
+            start="execute" if ready else "plan",
+            execute=True,
+            max_replans=self.max_replans,
+            requested_by=requested_by,
+        )
+        self._remediating.add(incident_id)
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                try:
+                    await self.remediation.ainvoke(state)
+                except Exception:
+                    log.exception("remediation failed")
+                finally:
+                    self._remediating.discard(incident_id)
+
+        task = asyncio.create_task(work(), name=f"execute-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        await self.store.add_timeline(incident_id, "controller", f"executor requested by {requested_by}")
+        log.info("execution started on request", extra={"incident_id": incident_id, "plan_ready": ready})
+        return "started"
 
     def _start(self, incident_id: str, signal: Signal) -> None:
         task = asyncio.create_task(self.run(incident_id, signal), name=f"incident-{incident_id}")
@@ -319,6 +394,9 @@ class IncidentController:
         started = datetime.now(UTC)
         await self.store.set_agent(incident_id, name, AgentRun(status="running", started_at=started))
         log.info("agent started", extra={"agent": name, "budget_s": budget_s})
+        who = DISPLAY.get(name, name)
+        if name != "executor_agent":  # the executor narrates its own steps
+            await self.activity.note(incident_id, who, "started", outcome="running")
         status, error = "done", None
         try:
             result = await asyncio.wait_for(work(), budget_s)
@@ -340,6 +418,9 @@ class IncidentController:
         )
         if status != "done":
             await self.store.add_timeline(incident_id, "controller", f"{name} {status}: {error}")
+        if status != "done" or name != "executor_agent":
+            summary = "finished" if status == "done" else f"{status.replace('_', ' ')}: {error}"
+            await self.activity.note(incident_id, who, summary, outcome="ok" if status == "done" else "failed")
         return f"{name}:{status}" if status != "done" else name
 
     async def _classify(self, s: IncidentGraphState) -> dict:
@@ -377,6 +458,13 @@ class IncidentController:
         await self.store.add_timeline(
             s.incident_id, "controller", f"severity {note}; starting {', '.join(branches) or 'nothing'}"
         )
+        started = [DISPLAY.get(AGENT_OF[b], b) for b in branches]
+        await self.activity.note(
+            s.incident_id,
+            "Triage",
+            f"rated {verdict.label.value} ({verdict.source}); starting {', '.join(started) or 'nothing'}",
+            detail=verdict.row,
+        )
         return {"verdict": verdict, "branches": branches, "alert_level": actions.alert, "trail": ["classify"]}
 
     async def _alert(self, s: IncidentGraphState) -> dict:
@@ -394,6 +482,31 @@ class IncidentController:
         return {"trail": [name]}
 
     async def _troubleshooting(self, s: IncidentGraphState) -> dict:
+        """The troubleshooting branch: the remediation graph (plan -> executor -> re-plan)."""
+        assert self.troubleshooting is not None
+        execute = (
+            self.executor is not None
+            and self.execute_plans
+            and s.verdict is not None
+            and self.policy.actions(s.verdict.label).execute
+        )
+        if s.incident_id in self._remediating:
+            return {"trail": ["troubleshooting_agent:already_running"]}
+        self._remediating.add(s.incident_id)
+        try:
+            out = await self.remediation.ainvoke(
+                RemediationState(incident_id=s.incident_id, execute=execute, max_replans=self.max_replans)
+            )
+        finally:
+            self._remediating.discard(s.incident_id)
+        return {"trail": out.get("trail", [])}
+
+    # ------------------------------------------------------------------ remediation nodes
+    async def _plan_ready(self, incident_id: str) -> bool:
+        st = await self.store.get(incident_id)
+        return bool(st and st.troubleshooting and st.troubleshooting.status == "ready")
+
+    async def _r_plan(self, s: RemediationState) -> dict:
         assert self.troubleshooting is not None
         name = await self._guard(
             s.incident_id,
@@ -401,7 +514,40 @@ class IncidentController:
             self.budgets.troubleshooting_s,
             lambda: self.troubleshooting.run(s.incident_id),
         )
-        return {"trail": [name]}
+        return {"plan_ready": await self._plan_ready(s.incident_id), "trail": [name]}
+
+    async def _r_replan(self, s: RemediationState) -> dict:
+        assert self.troubleshooting is not None
+        before = await self.store.get(s.incident_id)
+        rev = before.troubleshooting.revision if before and before.troubleshooting else 0
+        name = await self._guard(
+            s.incident_id,
+            "troubleshooting_agent",
+            self.budgets.troubleshooting_s,
+            lambda: self.troubleshooting.replan(s.incident_id),
+        )
+        after = await self.store.get(s.incident_id)
+        new = bool(after and after.troubleshooting and after.troubleshooting.revision > rev)
+        return {
+            "plan_ready": new and await self._plan_ready(s.incident_id),
+            "replans": s.replans + 1,
+            "trail": [f"re{name}"],
+        }
+
+    async def _r_execute(self, s: RemediationState) -> dict:
+        assert self.executor is not None
+        executor = self.executor
+        name = await self._guard(
+            s.incident_id,
+            "executor_agent",
+            self.budgets.executor_s,
+            lambda: executor.run(s.incident_id, requested_by=s.requested_by),
+        )
+        st = await self.store.get(s.incident_id)
+        ex = st.execution if st else None
+        if ex is not None and ex.status in ("running", "waiting_approval"):  # timed out / crashed mid-run
+            ex = await executor.abandon(s.incident_id, name.split(":", 1)[-1])
+        return {"outcome": ex.status if ex else "failed", "trail": [name]}
 
     async def _finalize(self, s: IncidentGraphState) -> dict:
         st = await self.store.get(s.incident_id)

@@ -42,7 +42,7 @@ ui-test:
 COMPONENT ?= all
 MODE ?= offline
 eval:                           # each AI component vs golden data (evals/golden); MODE=live uses real Jev/Gemini
-	uv run python -m evals.run --component $(COMPONENT) --mode $(MODE)
+	uv run python -m evals.run $(if $(PROMPT),--prompt $(PROMPT),--component $(COMPONENT)) --mode $(MODE)
 
 eval-live:                      # costs money: sends the (simulated) golden cases to TypeSafe / Google
 	uv run python -m evals.run --component $(COMPONENT) --mode live

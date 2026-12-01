@@ -3,10 +3,15 @@
 Who approves comes from the transport: the console seat. Until seats sign in, the SRE console seat has the role in
 `operator.sre_console_role` (config) and HIGH trust (one seat, one person). Speech never approves anything: this
 is only reached from a console button (UI, or the voice agent relaying the card's click).
+
+`ApprovalWaiters`: the executor agent waits here for the decision on its own pending actions. The relay settles a
+waiter with whatever the MCP server answered (the action's result, rejected, or refused: expired / wrong role).
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 
 from miva_contracts import ActionResult, Approval, Speaker, SpeakerTrust
@@ -21,11 +26,54 @@ def console_seat(seat_id: str, role: str) -> Speaker:
     return Speaker(speaker_id=seat_id, display_name="SRE console", role=role, trust=SpeakerTrust.HIGH)
 
 
+class ApprovalWaiters:
+    """Futures keyed by approval token, for actions the executor asked for (single process: the executor and the
+    relay live in the same backend)."""
+
+    def __init__(self) -> None:
+        self._futures: dict[str, asyncio.Future[ActionResult]] = {}
+
+    def expect(self, token: str) -> None:
+        self._futures.setdefault(token, asyncio.get_running_loop().create_future())
+
+    def known(self, token: str) -> bool:
+        f = self._futures.get(token)
+        return f is not None and not f.done()
+
+    async def wait(self, token: str, timeout_s: float) -> ActionResult | None:
+        """The decision, or None when nobody decided in time (the token expires on the MCP server)."""
+        self.expect(token)
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._futures[token]), max(0.0, timeout_s))
+        except TimeoutError:
+            return None
+        finally:
+            self._futures.pop(token, None)
+
+    def settle(self, token: str, result: ActionResult) -> bool:
+        f = self._futures.get(token)
+        if f is None or f.done():
+            return False
+        f.set_result(result)
+        return True
+
+    def cancel_all(self) -> None:
+        for f in self._futures.values():
+            with contextlib.suppress(asyncio.InvalidStateError):
+                f.cancel()
+
+
 class ApprovalRelay:
-    def __init__(self, gateway: ApprovalGateway, seat: Speaker) -> None:
-        self.gateway, self.seat = gateway, seat
+    def __init__(self, gateway: ApprovalGateway, seat: Speaker, waiters: ApprovalWaiters | None = None) -> None:
+        self.gateway, self.seat, self.waiters = gateway, seat, waiters
 
     async def decide(self, token: str, approved: bool) -> ActionResult:
+        res = await self._decide(token, approved)
+        if self.waiters is not None and self.waiters.settle(token, res):
+            log.info("executor action decided", extra={"status": res.status, "ok": res.ok})
+        return res
+
+    async def _decide(self, token: str, approved: bool) -> ActionResult:
         t0 = time.perf_counter()
         if not approved:
             known = await self.gateway.reject(token, self.seat.speaker_id)

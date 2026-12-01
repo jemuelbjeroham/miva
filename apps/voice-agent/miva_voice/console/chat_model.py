@@ -21,7 +21,7 @@ from miva_config import Settings
 from miva_observability import get_logger
 
 from ..conversation.tools import ToolCall, ToolSpec
-from ..genai import genai_client
+from ..genai import generate
 
 log = get_logger(__name__)
 
@@ -72,13 +72,12 @@ class GeminiChatModel:
     async def reply(
         self, system: str, history: Sequence[ChatMessage], tools: Sequence[ToolSpec], run_tool: RunTool
     ) -> ChatReply:
-        client = genai_client(self.cfg)
         config = self._config(system, tools)
         contents = [types.Content(role=m.role, parts=[types.Part(text=m.text)]) for m in history]
         out = ChatReply("")
         for step in range(1, self.max_steps + 1):
             t0 = time.perf_counter()
-            resp = await client.aio.models.generate_content(model=self.model, contents=contents, config=config)
+            resp = await generate(self.cfg, model=self.model, contents=contents, config=config)
             calls = resp.function_calls or []
             log.info(
                 "chat model step",

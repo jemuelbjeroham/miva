@@ -34,6 +34,7 @@ CASES = {
     "chat_conversation_frame.json": chat.ChatConversationFrame,
     "chat_message_frame.json": chat.CHAT_INBOUND,
     "chat_close_frame.json": chat.CHAT_INBOUND,
+    "activity_stream.json": TypeAdapter(list[console.ActivityItem]),
 }
 
 
@@ -110,3 +111,10 @@ def test_ui_log_records_are_constrained():
 def test_alert_event_matches_the_backend_notifier():
     a = console.AlertEvent.model_validate(_load("alert_event.json"))
     assert (a.level, a.severity, a.sound) == ("critical", "SEV1", True)
+
+
+def test_activity_stream_carries_the_executor_approval_and_its_settlement():
+    items = TypeAdapter(list[console.ActivityItem]).validate_python(_load("activity_stream.json"))
+    waiting = [i for i in items if i.approval is not None]
+    assert len(waiting) == 1 and waiting[0].approval.risk_tier == "medium"
+    assert any(i.resolves == waiting[0].id for i in items), "the item that settles a card names it"

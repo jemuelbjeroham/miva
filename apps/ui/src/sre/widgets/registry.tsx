@@ -14,6 +14,7 @@ import {
   trendTitle,
   type WidgetCtx,
 } from "./coreWidgets";
+import { LiveActivity } from "./liveActivity";
 
 export interface WidgetDef {
   /** Name in the widget library. */
@@ -47,10 +48,10 @@ export const WIDGETS: Record<string, WidgetDef> = {
   activity: {
     name: "MIVA activity",
     title: () => "MIVA activity",
-    subtitle: () => "live",
-    description: "What each agent did and which tool it called",
+    subtitle: (c) => (c.activity ? "live, per incident" : "live"),
+    description: "What each agent is doing on each incident, step by step, with the executor's approvals",
     defaultSpan: 5,
-    render: (c) => <Activity {...c} />,
+    render: (c) => (c.activity ? <LiveActivity {...c.activity} now={c.now} /> : <Activity {...c} />),
   },
   incidents: {
     name: "Open incidents",

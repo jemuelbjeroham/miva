@@ -7,6 +7,8 @@ import pytest
 from mcp import Client
 from miva_config import Settings
 from miva_contracts import ActionRequest
+from miva_contracts.handoff import HandoffResult, HandoffRoute
+from miva_contracts.incident import IncidentReportOutcome
 from miva_contracts.operator import (
     BridgeResult,
     ChannelLogs,
@@ -47,6 +49,15 @@ class FakeDesk:
         self.calls.append(("bridge", req))
         return BridgeResult(status="creating", incident_id="INC-1")
 
+    async def report_incident(self, report):
+        self.calls.append(("incident", report))
+        return IncidentReportOutcome(incident_id="INC-2", merged=False, severity="SEV2", status="escalated")
+
+    async def handoff(self, req):
+        self.calls.append(("handoff", req))
+        route = HandoffRoute(target="troubleshooting_agent", source="jev", row="plan")
+        return HandoffResult(route=route, status="answered", detail="plan ready")
+
 
 @pytest.fixture
 def desk():
@@ -73,7 +84,7 @@ async def _call(app, agent, tool, args):
 def test_every_listed_tool_has_a_risk_tier_and_operator_tools_need_no_approval():
     access = ToolAccess.from_dir(POLICY_DIR)
     policy = PolicyEngine.from_dir(POLICY_DIR)
-    assert set(access.agents) == {"backend", "meeting", "operator", "sre"}
+    assert set(access.agents) == {"backend", "meeting", "operator", "sre", "executor"}
     for agent in access.agents:
         for tool in access.tools_for(agent):
             assert policy.evaluate(tool).allowed, f"{agent}: {tool} needs an actions.yaml entry"
@@ -153,3 +164,37 @@ async def test_page_team_reaches_the_pager_for_the_backend(app):
     args = {"incident_id": "INC-1", "team": "playout_sre", "person": "lena@example.com", "summary": "CH-04 black"}
     _, out = await _call(app, "backend", t.PAGE_TEAM, args)
     assert out["ok"] and out["output"]["delivered"] and out["output"]["page_id"] == "PG-0001"
+
+
+def test_the_executor_runs_reads_at_once_and_every_action_waits_for_a_person():
+    access = ToolAccess.from_dir(POLICY_DIR)
+    policy = PolicyEngine.from_dir(POLICY_DIR)
+    tools = access.tools_for("executor")
+    assert t.RESTART_POD in tools and t.CHECK_POD_STATUS in tools
+    assert not tools & {t.HANDOFF, t.REPORT_INCIDENT, t.MEET_END, t.TICKET_CREATE}, "the executor only runs the plan"
+    assert access.action_approvers("executor"), "every executor action needs a person's approval"
+    assert policy.evaluate(t.HANDOFF).tier == "read_only", "a handoff only routes; it changes nothing itself"
+
+
+async def test_executor_action_waits_for_approval_and_reads_run(app):
+    d = app.state.dispatcher
+    act = ActionRequest(
+        incident_id="INC-9", tool=t.RESTART_POD, args={"channel": "CH-04", "system": "playout"}, requested_by="executor"
+    )
+    out = await d.request(act)
+    assert out.status == "pending_approval" and set(out.pending.approver_roles) == {"playout_sre", "shift_lead"}
+    denied = await d.request(act.model_copy(update={"tool": t.MEET_END, "args": {}}))
+    assert denied.status == "denied", "a tool outside the executor's list is refused"
+
+
+async def test_sre_reports_an_incident_and_hands_off_with_the_seat_from_the_client(app, desk):
+    assert {t.REPORT_INCIDENT, t.HANDOFF} <= await _tools(app, "sre")
+    assert t.HANDOFF not in await _tools(app, "operator")
+    args = {"incident_id": "C", "channel": "CH-04", "issue": "black on air", "on_air": True, "reported_by": "seat"}
+    res, out = await _call(app, "sre", t.REPORT_INCIDENT, args)
+    assert out["status"] == "pending_approval", "an SRE console action waits for the console approval"
+    _, out = await _call(
+        app, "sre", t.HANDOFF, {"incident_id": "C", "text": "plan for CH-04 black", "requested_by": "seat"}
+    )
+    assert out["ok"] and out["output"]["status"] == "answered"
+    assert desk.calls[-1][0] == "handoff" and desk.calls[-1][1].requested_by == "seat"

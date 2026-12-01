@@ -1,0 +1,188 @@
+[
+  {
+    "id": "ACT-sample-1",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Controller",
+    "summary": "incident opened on CH-04 (source_feed_loss)",
+    "outcome": "info",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-2",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Triage",
+    "summary": "rated SEV1 (jev); starting Alert, Meeting, Troubleshooting",
+    "outcome": "info",
+    "tool": null,
+    "detail": "on_air_now"
+  },
+  {
+    "id": "ACT-sample-3",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2038",
+    "agent": "Controller",
+    "summary": "incident opened on CH-02 (sre_report)",
+    "outcome": "info",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-4",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Troubleshooting",
+    "summary": "started",
+    "outcome": "running",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-5",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Meeting",
+    "summary": "finished",
+    "outcome": "ok",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-6",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2038",
+    "agent": "Triage",
+    "summary": "rated SEV3 (jev); starting Troubleshooting",
+    "outcome": "info",
+    "tool": null,
+    "detail": "redundancy_lost"
+  },
+  {
+    "id": "ACT-sample-7",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Troubleshooting",
+    "summary": "finished",
+    "outcome": "ok",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-8",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "running the plan: 3 steps",
+    "outcome": "running",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-9",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 1: Check the playout pods on CH-04",
+    "outcome": "running",
+    "tool": "check_pod_status",
+    "detail": "channel=CH-04",
+    "step": 1
+  },
+  {
+    "id": "ACT-sample-10",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 1: check_pod_status done",
+    "outcome": "ok",
+    "tool": "check_pod_status",
+    "detail": "playout A hung, B running",
+    "step": 1
+  },
+  {
+    "id": "ACT-sample-11",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 2: for a person: confirm B is clean on the multiviewer",
+    "outcome": "info",
+    "tool": null,
+    "detail": null,
+    "step": 2
+  },
+  {
+    "id": "ACT-sample-12",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2038",
+    "agent": "Troubleshooting",
+    "summary": "started",
+    "outcome": "running",
+    "tool": null,
+    "detail": null
+  },
+  {
+    "id": "ACT-sample-13",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 3: Restart the playout pod on side A",
+    "outcome": "running",
+    "tool": "restart_pod",
+    "detail": "channel=CH-04, system=playout",
+    "step": 3
+  },
+  {
+    "id": "ACT-sample-14",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 3: waiting for approval to run restart_pod",
+    "outcome": "pending_approval",
+    "tool": "restart_pod",
+    "detail": "Run restart_pod (channel=CH-04, system=playout)?",
+    "step": 3,
+    "approval": {
+      "token": "SAMPLE-restart-ch04",
+      "request": {
+        "incident_id": "INC-2041",
+        "tool": "restart_pod",
+        "args": {
+          "channel": "CH-04",
+          "system": "playout"
+        },
+        "requested_by": "executor"
+      },
+      "readback": "Run restart_pod (channel=CH-04, system=playout)?",
+      "approver_roles": [
+        "playout_sre",
+        "shift_lead"
+      ],
+      "risk_tier": "medium",
+      "expires_at": "2026-11-29T22:06:00.000Z"
+    }
+  },
+  {
+    "id": "ACT-sample-15",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "step 3: restart_pod done",
+    "outcome": "ok",
+    "tool": "restart_pod",
+    "detail": "pod restarted; playout A running",
+    "step": 3,
+    "resolves": "ACT-sample-14"
+  },
+  {
+    "id": "ACT-sample-16",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "incident_id": "INC-2041",
+    "agent": "Executor",
+    "summary": "plan run finished",
+    "outcome": "ok",
+    "tool": null,
+    "detail": "2 done, 1 manual"
+  }
+]

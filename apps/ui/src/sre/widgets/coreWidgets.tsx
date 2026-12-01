@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { ConversationsProps } from "../../chat/ConversationsPanel";
 import type { SreSnapshot } from "../../contracts";
+import type { MivaActivity } from "../../state/hooks";
 import { age, clockDuration, compactSeconds, countdown, hhmm, initials, plural, signed } from "../../lib/format";
 import { Video } from "../../ui/icons";
 import { CHANNEL_STATE, RISK_LABEL, ROLE_LABEL, SEV_CLASS, SEV_RANK, STATUS_LABEL } from "./labels";
@@ -12,6 +13,8 @@ export interface WidgetCtx {
   decide: (token: string, approved: boolean) => Promise<void>;
   /** This console's chats with MIVA (the conversations widget); absent where there is no chat. */
   chats?: ChatsWidgetProps;
+  /** MIVA's live activity per incident (WS /activity/stream); absent: the snapshot's activity list. */
+  activity?: MivaActivity;
 }
 
 export type ChatsWidgetProps = Omit<ConversationsProps, "heading">;

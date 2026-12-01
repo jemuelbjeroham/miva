@@ -22,16 +22,19 @@ from miva_contracts import HealthSample, LogEvent
 from miva_contracts.console import ConsoleEvent
 from miva_observability import get_logger
 
+from .activity.feed import Activity, ActivityLog, MemoryActivityLog, RedisActivityLog
 from .agents.compaction_agent import CompactionAgent, Limits
 from .agents.evidence import EvidenceGatherer
+from .agents.executor_agent import ExecutorAgent, ExecutorLimits
 from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
 from .agents.meeting_manager import MeetingManager
 from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
-from .approvals import ApprovalRelay, console_seat
+from .approvals import ApprovalRelay, ApprovalWaiters, console_seat
+from .classifiers.handoff import HandoffRouter
 from .classifiers.jev_client import JevClient
 from .classifiers.severity import SeverityClassifier
-from .clients.mcp import McpToolClient, ToolCaller
+from .clients.mcp import McpToolClient, NoTools, ToolCaller, ToolCatalog
 from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
 from .conversations.scheduler import CompactionScheduler
@@ -49,6 +52,7 @@ from .operator.context import OperatorContext
 from .operator.desk import OperatorDesk
 from .operator.oncall import OnCallPager, OnCallRoster
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
+from .orchestrator.handoff import HandoffDesk
 from .orchestrator.policy import Policy
 from .rag.store import KnowledgeBase, LocalKnowledgeBase
 from .state.archive import FirestoreArchive, IncidentArchive, MemoryArchive, NullArchive
@@ -62,9 +66,13 @@ log = get_logger(__name__)
 _UNSET: Any = object()
 
 
-def known_tools(cfg: Settings) -> set[str]:
+def tool_tiers(cfg: Settings) -> dict[str, str]:
     tools = yaml.safe_load((cfg.policy_dir / "actions.yaml").read_text())["tools"]
-    return {name for name, spec in tools.items() if spec.get("tier") != "forbidden"}
+    return {name: str(spec.get("tier")) for name, spec in tools.items()}
+
+
+def known_tools(cfg: Settings) -> set[str]:
+    return {name for name, tier in tool_tiers(cfg).items() if tier != "forbidden"}
 
 
 class BackendApp:
@@ -83,6 +91,8 @@ class BackendApp:
         matcher: IssueMatcher | None = None,
         approvals: ApprovalGateway | None = None,
         conversations: ConversationStore | None = None,
+        executor_tools: ToolCatalog | None = None,
+        activity: ActivityLog | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -93,6 +103,7 @@ class BackendApp:
         self.matcher_override = matcher
         self.approvals_override = approvals
         self.conversations_override = conversations
+        self.executor_tools_override, self.activity_override = executor_tools, activity
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -155,6 +166,14 @@ class BackendApp:
             return RedisConversationStore(self.store.r, prefix=self.cfg.state.key_prefix)
         return MemoryConversationStore()
 
+    def _activity_log(self) -> ActivityLog:
+        if self.activity_override is not None:
+            return self.activity_override
+        keep = self.cfg.activity.keep
+        if isinstance(self.store, RedisStateStore):  # every backend instance streams the same feed
+            return RedisActivityLog(self.store.r, prefix=self.cfg.state.key_prefix, keep=keep)
+        return MemoryActivityLog(keep)
+
     def _llm(self, role: str, model: str) -> StructuredLLM | None:
         llms = self._overrides["llms"]
         if llms is not None:
@@ -197,6 +216,11 @@ class BackendApp:
         knowledge = self.knowledge_override or LocalKnowledgeBase.from_dir(cfg.agents.knowledge_dir)
         a = cfg.agents
 
+        # MIVA activity (the SRE console's live view) and the executor's approval waiters
+        self.activity = Activity(self._activity_log(), self.bus.publish)
+        self._closers.append(self.activity.log.close)
+        self.waiters = ApprovalWaiters()
+
         self.alerts = AlertNotifier(self.store, self.bus)
         self.meeting = MeetingManager(
             self.store,
@@ -218,6 +242,22 @@ class BackendApp:
         self.troubleshooting = TroubleshootingAgent(
             self.store, gatherer, known_tools(cfg), llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model)
         )
+        exec_tools = self.executor_tools_override
+        if exec_tools is None and self._overrides["tools"] is not None:
+            exec_tools = NoTools()  # tools are faked (tests): never reach a real MCP server from the executor
+        if exec_tools is None:
+            exec_client = McpToolClient(cfg.mcp_agent_url("executor"), cfg.tools.live_tool_timeout_s)
+            self._closers.append(exec_client.aclose)
+            exec_tools = exec_client
+        self.executor = ExecutorAgent(
+            self.store,
+            exec_tools,
+            waiters=self.waiters,
+            tiers=tool_tiers(cfg),
+            activity=self.activity,
+            llm=self._llm("executor", cfg.gemini_executor_model),
+            limits=ExecutorLimits(a.approval_wait_s, a.step_output_chars),
+        )
         self.summarizer = Summarizer(
             self.store, self._llm("summarizer", cfg.gemini_summarizer_model), max_chars=a.transcript_max_chars
         )
@@ -232,8 +272,23 @@ class BackendApp:
             summarizer=self.summarizer,
             incidents=self.incidents,
             budgets=Budgets(
-                a.alert_timeout_s, a.meeting_timeout_s, a.troubleshooting_timeout_s, a.summarizer_timeout_s
+                a.alert_timeout_s,
+                a.meeting_timeout_s,
+                a.troubleshooting_timeout_s,
+                a.summarizer_timeout_s,
+                a.executor_timeout_s,
             ),
+            executor=self.executor,
+            activity=self.activity,
+            execute_plans=a.execute_plans,
+            max_replans=a.max_replans,
+        )
+        self.handoff = HandoffDesk(
+            HandoffRouter(jev, yes=cfg.handoff.yes, no=cfg.handoff.no),
+            self.store,
+            self.controller,
+            self.troubleshooting,
+            self.activity,
         )
         self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor", cfg.gemini_rule_editor_model))
 
@@ -261,7 +316,7 @@ class BackendApp:
             )
             self._closers.append(internal.aclose)
             gateway = internal
-        self.approval_relay = ApprovalRelay(gateway, console_seat("console:sre", op.sre_console_role))
+        self.approval_relay = ApprovalRelay(gateway, console_seat("console:sre", op.sre_console_role), self.waiters)
 
         # console chat conversations: stored here, compacted by the compaction agent every 20 min and on close
         ch = cfg.chat
@@ -312,6 +367,7 @@ class BackendApp:
         for t in self._tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
+        self.waiters.cancel_all()
         await self.controller.drain()
         for close in reversed(self._closers):
             with contextlib.suppress(Exception):

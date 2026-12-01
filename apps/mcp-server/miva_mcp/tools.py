@@ -293,4 +293,43 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
     ) -> dict:
         return await call(t.TROUBLESHOOT, incident_id, {"text": text, "channel": channel})
 
+    @tool(
+        description="Report an issue as an incident (SRE console). MIVA's severity classifier rates it and the "
+        "incident flow starts (alert, bridge, troubleshooting plan, executor) exactly as for a detected anomaly; "
+        "if an incident is already open on the channel, the report joins it and it is re-assessed."
+    )
+    async def report_incident(
+        incident_id: IncidentId,
+        channel: ChannelArg,
+        issue: Annotated[str, Field(min_length=3, max_length=500)],
+        reported_by: SeatArg,
+        on_air: bool | None = None,
+        impact: Annotated[str | None, Field(max_length=300)] = None,
+        side: Side | None = None,
+    ) -> dict:
+        args = {
+            "channel": channel,
+            "issue": issue,
+            "on_air": on_air,
+            "impact": impact,
+            "side": side,
+            "reported_by": reported_by,
+        }
+        return await call(t.REPORT_INCIDENT, incident_id, args)
+
+    @tool(
+        description="Hand the person's request to another MIVA agent: a router picks the troubleshooting agent "
+        "(diagnose, plan) or the executor (run the incident's plan; every action still waits for approval). Pass "
+        "their request in their words, plus the channel or incident when known."
+    )
+    async def handoff(
+        incident_id: IncidentId,
+        text: Annotated[str, Field(min_length=3, max_length=1000)],
+        requested_by: SeatArg,
+        channel: Annotated[str | None, Field(pattern=CHANNEL_PATTERN)] = None,
+        incident: Annotated[str | None, Field(max_length=40, description="Incident id, e.g. INC-1234abcd.")] = None,
+    ) -> dict:
+        args = {"text": text, "channel": channel, "incident_id": incident, "requested_by": requested_by}
+        return await call(t.HANDOFF, incident_id, args)
+
     log.info("tools declared", extra={"agent": agent, "tools": sorted(allowed)})

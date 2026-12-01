@@ -3,6 +3,7 @@
  * adapters (mock or live HTTP/WS) are chosen once, in the composition root `adapters/index.ts`.
  */
 import type {
+  ActivityItem,
   ChatContext,
   ChatEvent,
   ChatTurn,
@@ -120,6 +121,17 @@ export interface ConversationStore {
   remove(conversationId: string): Promise<void>;
 }
 
+/**
+ * MIVA's live activity (backend WS /activity/stream): what each agent does, per incident, as it happens. The
+ * executor's actions wait for a person here: Approve / Reject goes to POST /sre/executor/approvals/{token} (only
+ * tokens the executor is waiting on; the approver comes from the console seat, never from this payload).
+ */
+export interface ActivityStream {
+  /** The backlog first (oldest first), then each new item. */
+  subscribe(onItem: (item: ActivityItem) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+  decide(token: string, approved: boolean): Promise<void>;
+}
+
 // ------------------------------------------------------------------ SRE console
 /** Read model for the SRE overview, plus approval decisions. */
 export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
@@ -178,6 +190,8 @@ export interface Adapters {
   /** Text chat with the console's MIVA (operator or SRE, chosen when a conversation opens). */
   chat: ChatLink;
   conversations: ConversationStore;
+  /** MIVA's live activity per incident (follows the voice source in sample mode, like chat). */
+  activity: ActivityStream;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
 }

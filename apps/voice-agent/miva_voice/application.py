@@ -35,7 +35,15 @@ from .console.conversations import ConversationBackend, HttpConversations
 from .console.session import ConsoleTransport, ConsoleVoiceSession
 from .console.state import Console, ConsoleSessions
 from .console.tools import RawToolbox
-from .conversation.context import ContextAssembler, KeyframeSource, RosterSource, TranscriptSource
+from .conversation.context import (
+    ContextAssembler,
+    HttpIncidentBriefs,
+    IncidentBriefs,
+    IncidentSource,
+    KeyframeSource,
+    RosterSource,
+    TranscriptSource,
+)
 from .conversation.controller import ConversationController
 from .conversation.responder import GeminiLiveResponder, Responder
 from .conversation.state import ConversationStateMachine
@@ -92,6 +100,7 @@ class Ports:
     console_toolbox: Callable[[Settings, str, str], RawToolbox] | None = None  # (cfg, agent, scope); None: MCP
     chat_model: ChatModel | None = None  # console chat; None: Gemini (gemini_chat_model)
     conversations: ConversationBackend | None = None  # None: the backend's /conversations
+    briefs: IncidentBriefs | None = None  # None: the backend's /incidents/{id}/brief (MIVA on a bridge)
 
     @classmethod
     def gemini(cls, cfg: Settings) -> Ports:
@@ -123,6 +132,7 @@ class VoiceAgentApplication:
         self.clock = self._clock or SystemClock()
         self.ports = self._ports or Ports.gemini(self.cfg)
         self.reporter: MeetingReporter = self.ports.reporter or HttpMeetingReporter(self.cfg)
+        self.briefs: IncidentBriefs | None = self.ports.briefs  # built on the first bridge with an incident
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miva-cpu")
         self.directory = PeopleDirectory.from_file(self.cfg.policy_dir / "people.yaml")
         self.selectors = PROFILES[self.cfg.meet.selector_profile]
@@ -177,6 +187,11 @@ class VoiceAgentApplication:
                 on_open=opened,
             ).run()
 
+    def _briefs(self) -> IncidentBriefs:
+        if self.briefs is None:
+            self.briefs = HttpIncidentBriefs(self.cfg)
+        return self.briefs
+
     async def __aexit__(
         self, et: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None
     ) -> None:
@@ -185,6 +200,9 @@ class VoiceAgentApplication:
         await self.console_backend.aclose()
         await self.conversations.aclose()
         aclose = getattr(self.reporter, "aclose", None)
+        if aclose is not None:
+            await aclose()
+        aclose = getattr(self.briefs, "aclose", None)
         if aclose is not None:
             await aclose()
         self.executor.shutdown(wait=False, cancel_futures=True)
@@ -266,14 +284,14 @@ class VoiceAgentApplication:
         # conversation
         buffer = RollingAudioBuffer(a.ring_buffer_s, a.sample_rate)
         state = ConversationStateMachine(clock, cv.engaged_window_s)
-        assembler = ContextAssembler(
-            [
-                TranscriptSource(ledger, cv.recent_transcript_s),
-                KeyframeSource(store, self.ports.redactor, k.send_latest_n),
-                RosterSource(roster),
-            ],
-            budget_ms=cv.context_budget_ms,
-        )
+        sources: list = [
+            TranscriptSource(ledger, cv.recent_transcript_s),
+            KeyframeSource(store, self.ports.redactor, k.send_latest_n),
+            RosterSource(roster),
+        ]
+        if req.incident_id:  # the live incident: plan, executor progress, approvals waiting
+            sources.append(IncidentSource(self._briefs(), req.incident_id))
+        assembler = ContextAssembler(sources, budget_ms=cv.context_budget_ms)
         bridge = self._bridge_factory(cfg, bus, clock)
         tool_scope = req.incident_id or session_id  # what every tool call is filed under (MCP audit + limits)
         if not cv.tools_enabled:

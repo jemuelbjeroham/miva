@@ -6,6 +6,7 @@ import {
   useApprovalDecider,
   useConversation,
   useConversationList,
+  useMivaActivity,
   useLayout,
   useNow,
   useSnapshot,
@@ -74,6 +75,7 @@ export function SrePage() {
     }
   }, [chat, chats]);
   const voiceApprovals = useVoiceApprovals();
+  const activity = useMivaActivity();
 
   const decide = useApprovalDecider(adapters.sre);
   const alerts = useAlerts();
@@ -137,7 +139,7 @@ export function SrePage() {
       chat.forget(id);
     },
   };
-  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps } : null;
+  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps, activity } : null;
   const head = data ? headline(data) : null;
   const sev1 = data?.incidents.find((i) => i.severity === "SEV1" && i.status !== "closed");
   const suggestions = [

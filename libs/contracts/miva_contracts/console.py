@@ -66,14 +66,24 @@ class Bridge(_Wire):
 
 
 class ActivityItem(_Wire):
+    """One thing MIVA did (WS /activity/stream, GET /activity): the SRE console's live MIVA activity, per incident.
+
+    `summary` and `detail` are built by code from ids and facts; `detail` may quote tool output (UNTRUSTED).
+    An executor action waiting for a person carries its `approval` card; the item that settles it names it in
+    `resolves`, so the console stops offering Approve / Reject.
+    """
+
     id: str
     ts: datetime
     incident_id: str | None = None
     agent: str
     summary: str
     tool: str | None = None
-    outcome: Literal["ok", "failed", "pending_approval", "denied", "info"]
+    outcome: Literal["ok", "failed", "pending_approval", "denied", "rejected", "running", "info"]
     detail: str | None = None
+    step: int | None = None  # executor: the plan step this is about
+    approval: PendingApproval | None = None  # executor: the action waiting for Approve / Reject
+    resolves: str | None = None  # id of the pending item this one settles
 
 
 class ChannelHealth(_Wire):
@@ -104,6 +114,9 @@ class PendingApproval(PendingAction):
 
     model_config = ConfigDict(extra="forbid")
     risk_tier: RiskTier
+
+
+ActivityItem.model_rebuild()  # it names PendingApproval, defined after it
 
 
 class SreSnapshot(_Wire):

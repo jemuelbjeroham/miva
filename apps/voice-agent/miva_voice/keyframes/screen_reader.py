@@ -7,7 +7,7 @@ from typing import Protocol
 from google.genai import types
 from miva_config import Settings
 
-from ..genai import genai_client
+from ..genai import generate
 from ..prompts import load_prompt
 
 
@@ -24,7 +24,8 @@ class GeminiScreenReader:
         self.cfg = cfg
 
     async def read(self, jpeg: bytes, *, mode: str, focus: str | None) -> str:
-        resp = await genai_client(self.cfg).aio.models.generate_content(
+        resp = await generate(
+            self.cfg,
             model=self.cfg.gemini_screen_model,
             contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), screen_prompt(mode, focus)],
         )

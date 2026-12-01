@@ -23,6 +23,15 @@ Operator desk (MCP operator tools and the voice agent's console session; bearer 
 - GET  /channels/{channel}/logs         -> recent log lines from the detector window (UNTRUSTED messages)
 - POST /sre/approvals/{token}           <- Approve / Reject on the SRE console (HITL) -> MCP /internal/approvals
 
+Remediation, handoff and the live view (SRE console):
+- POST /sre/reports                     <- report_incident (SRE voice / chat) -> Jev severity -> incident flow
+- POST /handoff                         <- handoff tool: Jev router -> troubleshooting agent | executor
+- GET  /incidents/{id}/brief            -> IncidentLiveBrief: plan + execution progress for MIVA on the bridge
+- GET  /activity?limit=&incident_id=    -> MIVA activity, newest first
+- WS   /activity/stream                 -> backlog (oldest first), then each new ActivityItem as it happens
+- POST /sre/executor/approvals/{token}  <- Approve / Reject an executor action from the console's live view
+                                           (only tokens the executor is waiting on; approver = the console seat)
+
 Console chat conversations (the voice agent's chat session writes; the consoles list, rename, delete and close):
 - POST   /conversations                      <- chat started (service token): new conversation id
 - POST   /conversations/{id}/turns           <- turns of the chat (service token)
@@ -62,7 +71,13 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from miva_config import settings
 from miva_contracts import ActionResult, LogEvent
-from miva_contracts.console import ApprovalDecision, CloseIncidentRequest, SummaryDecision, SummaryForReview
+from miva_contracts.console import (
+    ActivityItem,
+    ApprovalDecision,
+    CloseIncidentRequest,
+    SummaryDecision,
+    SummaryForReview,
+)
 from miva_contracts.conversations import (
     CONVERSATION_ID_PATTERN,
     ConsoleKind,
@@ -73,8 +88,12 @@ from miva_contracts.conversations import (
     NewConversation,
     RenameConversation,
 )
+from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import (
     AlertSection,
+    IncidentLiveBrief,
+    IncidentReport,
+    IncidentReportOutcome,
     IncidentState,
     MeetingTranscript,
     RuleChangeProposal,
@@ -102,6 +121,7 @@ from .application import BackendApp
 from .conversations.service import UnknownConversation
 from .detector.rule_editor import RuleEditorUnavailable
 from .orchestrator.controller import CloseRefused
+from .state.brief import incident_brief
 from .state.store import UnknownIncident
 
 log = get_logger(__name__)
@@ -345,6 +365,61 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             return await be(request).conversations.close(conversation_id)
         except UnknownConversation:
             raise _missing() from None
+
+    # ------------------------------------------------------------------ remediation, handoff, live view
+    @app.post("/sre/reports", dependencies=[Depends(service_token)])
+    async def sre_report(body: IncidentReport, request: Request) -> IncidentReportOutcome:
+        log.info("SRE report received", extra={"channel": body.channel})
+        return await be(request).operator_desk.report_incident(body)
+
+    @app.post("/handoff", dependencies=[Depends(service_token)])
+    async def handoff(body: HandoffRequest, request: Request) -> HandoffResult:
+        log.info("handoff received", extra={"channel": body.channel, "incident": body.incident_id})
+        return await be(request).handoff.handle(body)
+
+    @app.get("/incidents/{incident_id}/brief", dependencies=[Depends(service_token)])
+    async def brief(incident_id: str, request: Request) -> IncidentLiveBrief:
+        st = await be(request).store.get(incident_id)
+        if st is None:
+            raise HTTPException(404, "unknown incident")
+        b = incident_brief(st)
+        log.info(
+            "incident brief served",
+            extra={"incident_id": incident_id, "execution": b.execution, "waiting": len(b.waiting_for_approval)},
+        )
+        return b
+
+    @app.get("/activity")
+    async def activity(
+        request: Request,
+        limit: Annotated[int, Query(ge=1, le=200)] = 60,
+        incident_id: Annotated[str | None, Query(max_length=40)] = None,
+    ) -> list[ActivityItem]:
+        return await be(request).activity.log.recent(limit, incident_id)
+
+    @app.post("/sre/executor/approvals/{token}")
+    async def executor_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:
+        backend = be(request)
+        if not backend.waiters.known(token):  # the browser may only decide what the executor is waiting on
+            raise HTTPException(404, "no executor action is waiting on that approval")
+        log.info("executor approval decision received", extra={"approved": body.approved})
+        return await backend.approval_relay.decide(token, body.approved)
+
+    @app.websocket("/activity/stream")
+    async def activity_stream(ws: WebSocket) -> None:
+        await ws.accept()
+        backend: BackendApp = ws.app.state.backend
+        log.info("activity socket opened", extra={"client": ws.client.host if ws.client else None})
+        follow = backend.activity.log.follow()
+        try:
+            for item in reversed(await backend.activity.log.recent(backend.cfg.activity.backlog)):
+                await ws.send_text(item.model_dump_json())
+            async for item in follow:
+                await ws.send_text(item.model_dump_json())
+        except WebSocketDisconnect:
+            log.info("activity socket closed")
+        finally:
+            await follow.aclose()
 
     @app.websocket("/events")
     async def events(ws: WebSocket) -> None:

@@ -92,7 +92,7 @@ async def test_runbooks_are_found_by_rule_and_only_when_approved():
     kb = LocalKnowledgeBase.from_dir(CFG.agents.knowledge_dir)
     hits = await kb.search("feed lost", rule_id="source_feed_loss", fault_domain="source", k=3)
     assert [d.id for d in hits][0] == "RB-SOURCE-001" and all(d.approved for d in kb.docs)
-    assert len(hits[0].steps()) == 5
+    assert len(hits[0].steps()) == 6
 
 
 async def test_troubleshooting_plan_is_checked_by_code():

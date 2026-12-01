@@ -23,6 +23,7 @@ class LevelPolicy:
     meet_bridge: bool
     alert: AlertLevel | None
     troubleshoot: bool
+    execute: bool = False
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Actions:
     alert: AlertLevel | None
     bridge: bool
     troubleshoot: bool
+    execute: bool = False  # the executor runs the plan (reads at once; actions wait for a person)
 
     def branches(self) -> list[str]:
         return [
@@ -65,6 +67,7 @@ class Policy:
                 meet_bridge=bool(v.get("meet_bridge")),
                 alert=None if v.get("alert", "none") == "none" else v["alert"],
                 troubleshoot=bool(v.get("troubleshoot", True)),
+                execute=bool(v.get("execute", False)),
             )
             for k, v in sev.items()
         }
@@ -83,7 +86,7 @@ class Policy:
 
     def actions(self, severity: Severity) -> Actions:
         lv = self.levels[severity]
-        return Actions(alert=lv.alert, bridge=lv.meet_bridge, troubleshoot=lv.troubleshoot)
+        return Actions(alert=lv.alert, bridge=lv.meet_bridge, troubleshoot=lv.troubleshoot, execute=lv.execute)
 
     def team_for(self, domain: FaultDomain | None) -> Team:
         return self.domain_team.get(domain, self.fallback_team) if domain else self.fallback_team
