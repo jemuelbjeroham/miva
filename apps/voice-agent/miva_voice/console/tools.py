@@ -1,6 +1,8 @@
 """The tools Gemini Live gets on a console session, and the code-side checks around them.
 
 Model-facing tools:
+- ticket_from_alarm   (local) the fault is an alarm on the console: code fills the form from that alarm (picked
+                      by code from the context frame) and returns the readback to confirm. No questions asked.
 - ticket_form_update  (local) record what the operator said; code validates and says what to ask next.
                       Touches nothing outside this session: it is conversation state, not an action.
 - create_ticket       (local front, MCP behind) arms the confirmation; the ticket is sent by code only after the
@@ -38,17 +40,36 @@ from .intake import TicketIntake
 log = get_logger(__name__)
 
 FORM_UPDATE, CREATE_TICKET, CANCEL_TICKET = "ticket_form_update", "create_ticket", "cancel_ticket"
+FROM_ALARM = "ticket_from_alarm"
 CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE = "call_oncall_sre", "check_logs_of_channel", "create_bridge"
-HANDLED = {FORM_UPDATE, CREATE_TICKET, CANCEL_TICKET, CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE}
+HANDLED = {FORM_UPDATE, FROM_ALARM, CREATE_TICKET, CANCEL_TICKET, CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE}
+FORM_TOOLS = (FORM_UPDATE, FROM_ALARM, CANCEL_TICKET)  # local form tools: offered when create_ticket is
 SEAT_ARGS = ("reported_by", "requested_by")  # transport identity: filled by code, never shown to the model
 CHANNEL_CHECKED = {CALL_ONCALL, CHECK_LOGS, CREATE_BRIDGE, "report_incident", "handoff"}
 
 _CHANNEL = {"type": "string", "pattern": CHANNEL_PATTERN, "description": "Channel id, e.g. CH-04."}
 LOCAL_SPECS = {
+    FROM_ALARM: ToolSpec(
+        FROM_ALARM,
+        "Fill the fault ticket from an alarm on this console (what you can already see, e.g. the lip-sync alarm on "
+        "the selected source). Use it whenever the person asks for a ticket about a fault the console shows: do NOT "
+        "ask them for details the alarm gives. Leave the arguments out to mean the selected source's alarm, or name "
+        "the source / channel / alarm kind they mean. Returns the readback to confirm, or which alarms to choose "
+        "between, or the one field the alarm cannot tell.",
+        {
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string", "description": "Source with the alarm, e.g. CH-04-A."},
+                "channel": _CHANNEL,
+                "kind": {"type": "string", "description": "Alarm kind, e.g. lipsync, black, freeze, silence."},
+            },
+        },
+    ),
     FORM_UPDATE: ToolSpec(
         FORM_UPDATE,
-        "Record what the operator told you for the fault ticket. Pass only the fields they actually gave (their "
-        "words, lightly tidied). Returns the next question to ask, or the readback once the form is complete.",
+        "Record what the operator told you for the fault ticket, or a correction to it. Pass only the fields they "
+        "actually gave (their words, lightly tidied). Returns the next question to ask, or the readback once the "
+        "form is complete. For a fault the console already shows as an alarm, use ticket_from_alarm first.",
         {
             "type": "object",
             "properties": {
@@ -94,8 +115,9 @@ LOCAL_SPECS = {
     ),
     CREATE_BRIDGE: ToolSpec(
         CREATE_BRIDGE,
-        "Open a Meet bridge for the incident open on a channel (the owning team is invited, MIVA joins). "
-        "Returns the existing bridge if there is one; needs an open incident (raise a ticket first).",
+        "Open a Meet bridge for the incident open on a channel (the owning team is invited, MIVA joins). Waits "
+        "for the result: ready (with the link), exists, creating (still working), failed (with the reason) or "
+        "no_incident (raise a ticket first). Say exactly that status; never say a failed bridge is on its way.",
         {"type": "object", "properties": {"channel": _CHANNEL}, "required": ["channel"]},
     ),
 }
@@ -161,7 +183,7 @@ class ConsoleToolbox:
         if self._specs is None:
             remote = await self.mcp.specs()
             names = {s.name for s in remote}
-            local = [s for n, s in LOCAL_SPECS.items() if n in (FORM_UPDATE, CANCEL_TICKET) or n in names]
+            local = [s for n, s in LOCAL_SPECS.items() if n in names or (n in FORM_TOOLS and CREATE_TICKET in names)]
             self._specs = local + [self._hide_seat(s) for s in remote if s.name not in HANDLED]
             log.info("console tools", extra={"tools": [s.name for s in self._specs]})
         return self._specs
@@ -199,6 +221,8 @@ class ConsoleToolbox:
                 extra={"fields": sorted(a), "missing": out.get("missing"), "rejected": sorted(out.get("rejected", {}))},
             )
             return out
+        if call.name == FROM_ALARM:
+            return await self._from_alarm(a)
         if call.name == CREATE_TICKET:
             return await self._create_ticket()
         if call.name == CANCEL_TICKET:
@@ -253,6 +277,29 @@ class ConsoleToolbox:
     def _declined(self) -> None:
         self.intake.status = "filling"  # they said no: ask what to change
         log.info("operator declined the ticket readback")
+
+    async def _from_alarm(self, a: dict[str, Any]) -> dict[str, Any]:
+        """Code picks the alarm from the console's own list; the model only says which one the person means."""
+        alarm, choices = self.intake.pick_alarm(a.get("source_id"), a.get("channel"), a.get("kind"))
+        if alarm is None:
+            log.info("ticket from alarm: no single alarm", extra={"choices": len(choices)})
+            if not choices:
+                return {
+                    "ok": False,
+                    "error": "no alarm on this console matches",
+                    "next": "Ask what they see and fill the form with ticket_form_update.",
+                }
+            listed = [f"{c.kind} on {c.source_id} ({c.severity})" for c in choices]
+            return {"ok": False, "status": "choose", "alarms": listed, "next": "Ask which one they mean."}
+        out = self.intake.from_alarm(alarm)
+        if self.intake.status == "confirming":
+            self.arm_ticket()
+        await self._hooks.form_changed()
+        log.info(
+            "ticket form filled from an alarm",
+            extra={"kind": alarm.kind[:40], "missing": out.get("missing"), "status": self.intake.status},
+        )
+        return out
 
     async def _create_ticket(self) -> dict[str, Any]:
         st = self.intake.status

@@ -34,6 +34,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
     };
   }
   const feed = new MockSourceFeed();
+  // The operator wall follows the real multiviewer (backend /operator/*) unless VITE_OPERATOR_SOURCE=mock.
+  const liveWall = cfg.operatorSource === "live";
   // Talk and chat reach the real MIVA (voice agent + backend) unless VITE_VOICE_SOURCE=mock: chat follows voice.
   const liveMiva = cfg.voiceSource === "live";
   const sampleChat = new MockChatLink({ sre: new MockChat(), operator: new MockOperatorChat(feed) });
@@ -42,8 +44,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
     // Sample-data demo of the critical alert: open #/sre?demo=alert (raised 4 s after load).
     sre: new MockSreData(Date.now, 150, 25_000, window.location.hash.includes("demo=alert") ? 4000 : 0),
     layout,
-    operator: new MockOperatorData(feed),
-    sources: feed,
+    operator: liveWall ? new HttpOperatorData(cfg.backendUrl, undefined, undefined, log) : new MockOperatorData(feed),
+    sources: liveWall ? new HttpSourceFeed(cfg.backendUrl, undefined, undefined, log) : feed,
     voice: liveMiva ? new WsVoice(cfg.voiceUrl, session, cfg.micSampleRate, cfg.speakerSampleRate) : new MockVoice(),
     chat: liveMiva ? new WsChat(cfg.voiceUrl, log) : sampleChat,
     conversations: liveMiva ? new HttpConversations(cfg.backendUrl, undefined, log) : sampleChat.store,

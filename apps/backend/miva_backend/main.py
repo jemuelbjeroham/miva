@@ -23,6 +23,12 @@ Operator desk (MCP operator tools and the voice agent's console session; bearer 
 - GET  /channels/{channel}/logs         -> recent log lines from the detector window (UNTRUSTED messages)
 - POST /sre/approvals/{token}           <- Approve / Reject on the SRE console (HITL) -> MCP /internal/approvals
 
+Operator wall (the operator console; the multiviewer's sources joined with MIVA's incidents and logs):
+- GET  /operator/overview?layout=        -> OperatorSnapshot: seat, multiviewer link, layout(s), live bridges
+- GET  /operator/sources                 -> SourceState list (alarms carry the open incident on their channel)
+- GET  /operator/sources/{id}            -> SourceDetail: lip-sync / loudness history, the channel's recent log lines
+- WS   /operator/sources/stream          -> SourceStreamFrame every multiviewer tick
+
 Remediation, handoff and the live view (SRE console):
 - POST /sre/reports                     <- report_incident (SRE voice / chat) -> Jev severity -> incident flow
 - POST /handoff                         <- handoff tool: Jev router -> troubleshooting agent | executor
@@ -75,6 +81,10 @@ from miva_contracts.console import (
     ActivityItem,
     ApprovalDecision,
     CloseIncidentRequest,
+    OperatorSnapshot,
+    SourceDetail,
+    SourceState,
+    SourceStreamFrame,
     SummaryDecision,
     SummaryForReview,
 )
@@ -303,6 +313,37 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         limit: Annotated[int, Query(ge=1, le=200)] = 40,
     ) -> ChannelLogs:
         return be(request).operator_context.channel_logs(channel, minutes, limit)
+
+    # ------------------------------------------------------------------ operator wall (the multiviewer + MIVA)
+    @app.get("/operator/overview")
+    async def operator_overview(request: Request, layout: str | None = None) -> OperatorSnapshot:
+        return await be(request).wall.snapshot(layout)
+
+    @app.get("/operator/sources")
+    async def operator_sources(request: Request) -> list[SourceState]:
+        return await be(request).wall.sources()
+
+    @app.get("/operator/sources/{source_id}")
+    async def operator_source(request: Request, source_id: Annotated[str, Path(max_length=64)]) -> SourceDetail:
+        detail = await be(request).wall.detail(source_id)
+        if detail is None:
+            raise HTTPException(404, "unknown source")
+        return detail
+
+    @app.websocket("/operator/sources/stream")
+    async def operator_sources_stream(ws: WebSocket) -> None:
+        await ws.accept()
+        backend: BackendApp = ws.app.state.backend
+        q = backend.multiviewer.subscribe()
+        log.info("wall socket opened", extra={"client": ws.client.host if ws.client else None})
+        try:
+            while True:
+                frame = SourceStreamFrame(type="sources", sources=await backend.wall.annotate(await q.get()))
+                await ws.send_text(frame.model_dump_json())
+        except (WebSocketDisconnect, RuntimeError):
+            log.info("wall socket closed")
+        finally:
+            backend.multiviewer.unsubscribe(q)
 
     @app.post("/sre/approvals/{token}", dependencies=[Depends(service_token)])
     async def sre_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:

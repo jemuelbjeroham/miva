@@ -21,7 +21,7 @@
 ## Component boundaries
 | From → To | Channel | Carries |
 |---|---|---|
-| simulator → backend | HTTP `POST /ingest/batch` (Pub/Sub push later) | `LogEvent` |
+| simulator → backend | HTTP `POST /ingest/batch` every 2 s (Pub/Sub push later) | `LogEvent`: per-component logs (source, playout, frame_sync, audio, encoder, probe, link) + one-off lines when something breaks or an alarm raises |
 | backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
 | backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
 | backend → Firestore | Firestore API | incident history (`IncidentState`, again on close with summary + closure) |
@@ -32,8 +32,9 @@
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
 | backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
 | UI → backend | HTTP `/sre/overview`, `/sre/approvals/{token}`, `/conversations` | `SreSnapshot`; approval decision (approver = signed-in seat); conversations list / rename / delete / close |
-| UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`, `/operator/approvals/{token}`; WS `/operator/sources/stream` | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
-| multiviewer / probes → backend | backend adapters (simulated) | wall layout + per-source alarms and metrics → `SourceState` |
+| UI → backend (operator) | HTTP `/operator/overview`, `/operator/sources[/{id}]`; WS `/operator/sources/stream` (live by default; `VITE_OPERATOR_SOURCE=mock` for sample data) | `OperatorSnapshot`, `SourceState` (multiviewer + probe sources: alarms, meters, tally), `SourceDetail`; chat with `ChatContext` (which source "this" is) |
+| simulator multiviewer → backend | HTTP `GET /multiviewer`, then WS `/multiviewer/stream` every tick (`multiviewer/feed.py`, reconnects) | `MultiviewerSnapshot`, `SourceState` (probe alarms + meters + `stream_url`); the backend adds the open incident per channel (`multiviewer/wall.py`) |
+| UI → simulator | HTTP HLS `GET /live/{source}/index.m3u8` (hls.js; read-only, CORS) | the source's live low-res picture + sound; the selected tile is audible |
 | UI → backend (live view) | WS `/activity/stream`, HTTP `GET /activity`, `POST /sre/executor/approvals/{token}` | `ActivityItem` (per incident; an executor action carries its approval card); Approve / Reject (approver = the console seat) |
 | MCP server → backend | HTTP `/sre/reports`, `/handoff` + `MEET_BOT_TOKEN` | `IncidentReport` → `IncidentReportOutcome`; `HandoffRequest` → `HandoffResult` |
 | voice agent → backend | HTTP `GET /incidents/{id}/brief` + `MEET_BOT_TOKEN` | `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge, every wake) |
@@ -46,7 +47,7 @@
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, executor, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
-| MCP server → simulator | HTTP | adapter calls |
+| MCP server → simulator | HTTP `GET /pods`, `POST /pods/restart` | `ComponentStatus`, `RestartResult` (`check_pod_status`, `restart_pod`: the fix for a broken component) |
 | MCP server → voice agent | HTTP `/meet/*` + `MEET_BOT_TOKEN` | in-call actions: chat send/read, screen-as-text, invite, end (`MeetActionResult`) |
 | MCP server → Tavily, Google Calendar | HTTPS | `web_search*`; `meeting_create` (Calendar event + Meet link, invites emailed) |
 
@@ -60,14 +61,19 @@ keyframe capture (pHash + colour + text-change, settle, rate limit). Gemini Live
 
 Console push-to-talk (`miva_voice/console/`): the operator or SRE presses talk; Gemini Live opens on the first
 speech with that console's prompt and its agent's tools, plus a brief of what is on screen (fenced alarms) and
-backend facts. It closes after 20 s without speech.
+backend facts. It closes after 20 s without speech. Barge-in: speaking over MIVA makes Live's VAD send
+`interrupted`; the session forwards an `interrupted` frame and the browser stops the reply audio it already queued
+(Live streams faster than real time, so most of a reply sits in the browser's playback queue).
 
 ## Operator console voice: report → ticket
 ```
-operator: "CH-04 looks wrong, raise a ticket"
+operator: "raise a ticket for this lip-sync" (an alarm MIVA can see)       "CH-05 sounds odd, raise a ticket" (not on screen)
   voice agent: ticket intake (code) ── prefilled from the console (channel, side, alarms)
-    MIVA asks one question at a time ──▶ ticket_form_update (code validates, says what to ask next) ──▶ form card
-    complete ──▶ readback ──▶ operator's own "yes" (input transcription) or Send tap ──▶ ConfirmGate (code)
+    alarm on the console ──▶ ticket_from_alarm: code picks the alarm from the context frame and fills channel,
+        side, symptom, since, on air (source tally), viewer impact, tried = nothing yet ──▶ readback straight away
+    nothing on screen ──▶ MIVA asks one question at a time ──▶ ticket_form_update (code validates, next question)
+    complete ──▶ readback ("is that right?"; corrections via ticket_form_update) ──▶ form card
+           ──▶ operator's own "yes" (input transcription) or Send tap ──▶ ConfirmGate (code)
   MCP create_ticket (agent operator) ──▶ backend POST /operator/reports
     report ──▶ Signal(detector=operator_report, floor SEV4) ──▶ controller: open, or join the channel's incident
            ──▶ Jev severity (re-assessed when joined; never lowered) ──▶ policy actions (alert / bridge / plan)
@@ -79,7 +85,9 @@ operator: "CH-04 looks wrong, raise a ticket"
 ```
 `call_oncall_sre` pages the primary on call (`policies/oncall.yaml`) of the incident's owning team (else the
 routing fallback), once per channel per 10 min, after the operator confirms. `create_bridge` runs the meeting
-manager for the channel's open incident, never a second bridge. `check_logs_of_channel` reads the detector window.
+manager for the channel's open incident, never a second bridge, and waits up to `operator.bridge_wait_s` for the
+real outcome: `ready` (Meet link), `failed` (the reason, e.g. Google Calendar not set up) or, still working,
+`creating`. A failed bridge is never reported as on its way. `check_logs_of_channel` reads the detector window.
 
 ## SRE console voice: maximum access, human in the loop
 The SRE console's talk button connects as agent `sre`: every MIVA tool (look: `check_pod_status`,
@@ -141,6 +149,15 @@ an open incident the report joins it and re-triages it.
 Nouls (wants a plan? wants the plan run?), a routing table in code picks the troubleshooting agent (advice, or the
 incident's posted plan) or the executor (`controller.start_execution`: one remediation per incident at a time;
 plans first if there is no plan). Keyword rules decide when Jev is unsettled or unavailable.
+
+## Simulated estate (sim/broadcast-simulator, see its README)
+6 channels × A/B paths (source → playout → frame_sync → audio → encoder, probe on the output), a shared satellite
+link, a studio. Each of the 14 multiviewer sources is a real low-res stream (ffmpeg, open-licence clips) whose
+picture and sound the chaos scenarios really break (`make chaos-encoder|playout|monitoring|lipsync|mute`). Probes
+measure the media and raise alarms on the operator wall. The detector has no rules yet for the five demo faults,
+so the first time one happens MIVA does not auto-detect it: the operator sees the alarm and raises a ticket with
+MIVA, and the SRE fixes it on the bridge with `restart_pod`. The learning loop then turns the reviewed incident into
+a rule.
 
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine

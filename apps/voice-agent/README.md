@@ -108,12 +108,12 @@ session (`operator.session_ttl_s`).
 
 | Module | Job |
 |---|---|
-| `session.py` | Socket ↔ Gemini Live. Live opens on the first speech (energy VAD) with the console's prompt and tools, closes after `transcriber_idle_close_s` without speech. Sends state / transcript / form / ticket frames |
+| `session.py` | Socket ↔ Gemini Live. Live opens on the first speech (energy VAD) with the console's prompt and tools, closes after `transcriber_idle_close_s` without speech. Sends state / transcript / form / ticket frames, and `interrupted` when the person speaks over MIVA (the browser drops the queued reply audio) |
 | `state.py` | Profiles (operator → agent `operator`, prompt `operator_console`; SRE → agent `sre`, `sre_console`) and per-session state |
 | `context.py` | Brief for Live: what the console shows (selected source, wall channels, alarms) + backend facts (`GET /operator/voice-context`), all fenced |
-| `intake.py` | The ticket form, held and validated by code: prefill from the console, next question, readback, report |
+| `intake.py` | The ticket form, held and validated by code: prefill from the console, filled from an alarm on screen (`from_alarm`: no questions, straight to the readback) or by asking one question at a time, readback, report |
 | `confirm.py` | `classify_reply` (clear yes / no only) and `ConfirmGate`: one action waits for the operator's own yes or tap |
-| `tools.py` | Tools Live gets: `ticket_form_update`, `create_ticket`, `cancel_ticket` (local front) + the agent's MCP tools, with channel and confirmation checks; the seat is filled in by code |
+| `tools.py` | Tools Live gets: `ticket_from_alarm`, `ticket_form_update`, `create_ticket`, `cancel_ticket` (local front) + the agent's MCP tools, with channel and confirmation checks; the seat is filled in by code |
 
 - **A ticket or a page goes out only after the operator's own "yes" (input transcription) or a tap on Send.**
   `create_ticket` from the model only arms the confirmation; there is no tool that confirms. Hedged answers
@@ -121,7 +121,10 @@ session (`operator.session_ttl_s`).
 - Channels are limited to those on the operator's console; the form's values, alarms and backend text reach Live
   fenced as untrusted data.
 - The seat is `console:unverified` until console seats sign in; identity never comes from a frame.
-- Logs: `console session started/ended`, `console live opened/closed`, `ticket form updated` (field names),
+- `ticket_from_alarm` picks the alarm in code from the console's context frame (the model only says which source,
+  channel or kind the person means); what the person already said is never overwritten by the alarm.
+- Logs: `console session started/ended`, `console live opened/closed`, `miva interrupted`, `ticket form updated`
+  (field names), `ticket form filled from an alarm` (kind),
   `waiting for the operator to confirm`, `operator decided`, `ticket sent` (ids), never what anyone said.
 - Offline eval: `make eval-voice` includes the intake suite (`datasets/operator_intake.yaml`): reply accuracy,
   scripted intakes, `unsafe_sends` = 0.

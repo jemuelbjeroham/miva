@@ -179,11 +179,11 @@ class IncidentController:
         log.info("incident re-assessed", extra={"incident_id": incident_id, "detector": signal.detector})
         self._start(incident_id, signal)
 
-    def start_bridge(self, incident_id: str, *, requested_by: str) -> bool:
+    def start_bridge(self, incident_id: str, *, requested_by: str) -> asyncio.Task | None:
         """Someone asked for a bridge (console): run the meeting manager now, in the background, recorded like
-        any agent run. False when there is no meeting manager."""
+        any agent run. Returns its task (the caller may wait on it), or None when there is no meeting manager."""
         if self.meeting is None:
-            return False
+            return None
         meeting = self.meeting
         budget = self.budgets.meeting_s
 
@@ -195,7 +195,7 @@ class IncidentController:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         log.info("bridge started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
-        return True
+        return task
 
     async def start_execution(self, incident_id: str, *, requested_by: str) -> str:
         """A handoff asked the executor to run the incident's plan. Returns started | running | closed |

@@ -1,163 +1,178 @@
-"""Fault catalogue + the estate's state. Each fault maps to one fault domain so routing can be evaluated.
+"""Faults on components: inject, list, clear, and what a restart clears.
 
-Deliberately tiny (to be grown later): an `Estate` of channels with A/B sides and a set of active faults that
-change what `readings()` reports. The emitter turns readings into logs; `/health` serves health samples.
+A fault sits on ONE component (encoder-ch04-a, link-1, probe-ch02-a). What it does to the picture and the sound
+of every source downstream is model.py's job; what the probes then report is probes.py's.
+
+The earlier catalogue (per channel: asset_truncated_side_b, source_feed_loss, ...) still works through
+`LEGACY`, so detector rules, scenario evals and old scripts keep their names.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import StrEnum
+import itertools
+from collections.abc import Callable
+from datetime import UTC, datetime
 
-from miva_contracts import HealthSample, LogEvent, Side
+from miva_contracts.estate import Fault, FaultKind, FaultRequest, RestartResult
 
+from .estate import Estate, component_id
 
-class FaultType(StrEnum):
-    ASSET_TRUNCATED_SIDE_B = "asset_truncated_side_b"  # playout
-    ASSET_CORRUPT_BOTH = "asset_corrupt_both"  # playout, escalation path
-    SOURCE_FEED_LOSS = "source_feed_loss"  # source
-    SOURCE_AUDIO_SILENCE = "source_audio_silence"  # source
-    PROBE_FALSE_BLACK = "probe_false_black"  # monitoring (probe reports black, feed is fine)
-    PROBE_OFFLINE = "probe_offline"  # monitoring
-
-
-FAULT_DOMAIN = {
-    FaultType.ASSET_TRUNCATED_SIDE_B: "playout",
-    FaultType.ASSET_CORRUPT_BOTH: "playout",
-    FaultType.SOURCE_FEED_LOSS: "source",
-    FaultType.SOURCE_AUDIO_SILENCE: "source",
-    FaultType.PROBE_FALSE_BLACK: "monitoring",
-    FaultType.PROBE_OFFLINE: "monitoring",
+# kind -> the component type it breaks
+SYSTEM_OF: dict[str, str] = {
+    "encoder_degraded": "encoder",
+    "encoder_crash": "encoder",
+    "playout_black": "playout",
+    "lipsync_drift": "frame_sync",
+    "audio_mute": "audio",
+    "probe_false_freeze": "probe",
+    "asset_truncated": "playout",
+    "asset_corrupt": "playout",
+    "source_feed_loss": "source",
+    "source_silence": "source",
+    "probe_false_black": "probe",
+    "probe_offline": "probe",
+    "link_loss": "link",
+    "loud_ad": "playout",
 }
 
-CHANNELS = ["CH-01", "CH-02", "CH-04", "CH-07"]
+# fault domain (policies/routing.yaml): which team owns the broken thing
+DOMAIN: dict[str, str] = {
+    "source": "source",
+    "link": "source",
+    "playout": "playout",
+    "frame_sync": "playout",
+    "audio": "playout",
+    "encoder": "playout",
+    "probe": "monitoring",
+}
 
-# Simulated pods: one per (system, channel, side). A restart clears the faults of that system's domain.
-POD_SYSTEMS = {"playout": "playout", "source": "source", "probe": "monitoring", "encoder": "source"}
+DEFAULT_PARAMS: dict[str, dict[str, float]] = {
+    "lipsync_drift": {"target_ms": 160.0, "ramp_s": 40.0},
+    "loud_ad": {"gain_db": 12.0},
+}
+
+ALWAYS_BOTH_SIDES = {"asset_corrupt"}
+
+# the earlier per-channel catalogue -> (kind, side)
+LEGACY: dict[str, tuple[FaultKind, str | None]] = {
+    "asset_truncated_side_b": ("asset_truncated", "B"),
+    "asset_corrupt_both": ("asset_corrupt", None),
+    "source_feed_loss": ("source_feed_loss", "A"),
+    "source_audio_silence": ("source_silence", "A"),
+    "probe_false_black": ("probe_false_black", "A"),
+    "probe_offline": ("probe_offline", "A"),
+}
 
 
-@dataclass
-class Estate:
-    channels: list[str] = field(default_factory=lambda: list(CHANNELS))
-    faults: dict[str, set[FaultType]] = field(default_factory=dict)
-    restarts: dict[str, int] = field(default_factory=dict)
+class FaultError(ValueError):
+    pass
 
-    def inject(self, fault: FaultType, channel: str) -> dict:
-        if channel not in self.channels:
-            raise KeyError(channel)
-        self.faults.setdefault(channel, set()).add(fault)
-        return {"injected": fault, "channel": channel, "domain": FAULT_DOMAIN[fault]}
 
-    def clear(self, channel: str | None = None) -> None:
-        if channel is None:
-            self.faults.clear()
+class FaultBook:
+    def __init__(self, estate: Estate, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self.estate, self.clock = estate, clock
+        self.active: dict[str, Fault] = {}
+        self.restarts: dict[str, int] = {}
+        self._ids = itertools.count(1)
+
+    # ------------------------------------------------------------------ inject / clear
+    def targets(self, req: FaultRequest) -> list[str]:
+        system = SYSTEM_OF[req.kind]
+        est = self.estate
+        if req.channel in est.contributions:  # LINK-1 (a link) or STU-1 (a studio source): one component + a probe
+            own = "link" if est.contributions[req.channel] == "contribution" else "source"
+            if system == "probe":
+                return [component_id("probe", req.channel, None)]
+            if system not in ("link", "source"):
+                raise FaultError(f"{req.kind} breaks a channel path; {req.channel} is a contribution source")
+            return [component_id(own, req.channel, None)]
+        if req.channel not in est.channels:
+            raise FaultError(f"unknown channel {req.channel}")
+        if system == "link":
+            link = est.inputs.get(req.channel)
+            if not link:
+                raise FaultError(f"{req.channel} takes no contribution link")
+            return [component_id("link", link, None)]
+        sides = ("A", "B") if req.side is None or req.kind in ALWAYS_BOTH_SIDES else (req.side,)
+        return [component_id(system, req.channel, s) for s in sides]
+
+    def inject(self, req: FaultRequest) -> list[Fault]:
+        out = []
+        params = {**DEFAULT_PARAMS.get(req.kind, {}), **req.params}
+        for cid in self.targets(req):
+            comp = self.estate.components[cid]
+            for fid, f in list(self.active.items()):  # one fault of a kind per component: the new one replaces it
+                if f.component_id == cid and f.kind == req.kind:
+                    del self.active[fid]
+            f = Fault(
+                id=f"F-{next(self._ids):04d}",
+                kind=req.kind,
+                component_id=cid,
+                system=comp.system,  # type: ignore[arg-type]
+                channel=comp.channel,
+                side=comp.side,  # type: ignore[arg-type]
+                params=params,
+                started_at=self.clock(),
+                note=req.note,
+            )
+            self.active[f.id] = f
+            out.append(f)
+        return out
+
+    def inject_legacy(self, name: str, channel: str) -> list[Fault]:
+        if name not in LEGACY:
+            raise FaultError(f"unknown fault {name}")
+        kind, side = LEGACY[name]
+        return self.inject(FaultRequest(kind=kind, channel=channel, side=side, note=f"legacy {name}"))
+
+    def clear(self, channel: str | None = None) -> list[Fault]:
+        gone = [f for f in self.active.values() if channel is None or f.channel == channel]
+        for f in gone:
+            del self.active[f.id]
+        return gone
+
+    def remove(self, fault_id: str) -> Fault | None:
+        return self.active.pop(fault_id, None)
+
+    # ------------------------------------------------------------------ queries
+    def on(self, component: str) -> list[Fault]:
+        return [f for f in self.active.values() if f.component_id == component]
+
+    def kinds_on(self, components: tuple[str, ...] | list[str]) -> dict[str, Fault]:
+        """kind -> fault, over a set of components (a tile's chain)."""
+        out: dict[str, Fault] = {}
+        for f in self.active.values():
+            if f.component_id in components:
+                out.setdefault(f.kind, f)
+        return out
+
+    # ------------------------------------------------------------------ restart (the fix)
+    def restart(self, channel: str, system: str, side: str | None = None) -> RestartResult:
+        """Restart a system's components on a channel (both sides unless `side`): clears their faults."""
+        est = self.estate
+        if channel in est.contributions:
+            own = "link" if est.contributions[channel] == "contribution" else "source"
+            comps = est.components_of(channel, own if system in ("source", "link") else system)
         else:
-            self.faults.pop(channel, None)
-
-    def readings(self) -> list[LogEvent]:
-        """One round of logs: playout, source and probe per channel and side. Side A is on air."""
-        out: list[LogEvent] = []
-        for ch in self.channels:
-            f = self.faults.get(ch, set())
-            for side in (Side.A, Side.B):
-                on_air = side == Side.A
-                truncated = (FaultType.ASSET_TRUNCATED_SIDE_B in f and side == Side.B) or (
-                    FaultType.ASSET_CORRUPT_BOTH in f
-                )
-                out.append(
-                    LogEvent(
-                        system="playout",
-                        channel=ch,
-                        side=side,
-                        level="ERROR" if truncated and FaultType.ASSET_CORRUPT_BOTH in f else "INFO",
-                        message="next asset cued" if not truncated else "next asset duration below slot",
-                        attrs={"on_air": on_air, "duration_delta_s": 1080 if truncated else 0, "next_in_min": 25},
-                    )
-                )
-                lost = FaultType.SOURCE_FEED_LOSS in f and on_air
-                silent = FaultType.SOURCE_AUDIO_SILENCE in f and on_air
-                out.append(
-                    LogEvent(
-                        system="source",
-                        channel=ch,
-                        side=side,
-                        level="ERROR" if lost else ("WARN" if silent else "INFO"),
-                        message="input signal lost" if lost else "input ok",
-                        attrs={
-                            "on_air": on_air,
-                            "signal": "lost" if lost else "ok",
-                            "audio_dbfs": -90 if silent or lost else -18,
-                        },
-                    )
-                )
-                if FaultType.PROBE_OFFLINE in f and on_air:
-                    continue
-                black = (FaultType.PROBE_FALSE_BLACK in f or lost) and on_air
-                out.append(
-                    LogEvent(
-                        system="probe",
-                        channel=ch,
-                        side=side,
-                        level="WARN" if black else "INFO",
-                        message="black detected" if black else "picture ok",
-                        attrs={"on_air": on_air, "black": black},
-                    )
-                )
-        return out
-
-    def pods(self, channel: str | None = None, system: str | None = None) -> list[dict]:
-        """Simulated pods with a status derived from the active faults (and a restart counter)."""
-        out = []
-        for ch in self.channels:
-            if channel and ch != channel:
-                continue
-            domains = {FAULT_DOMAIN[f] for f in self.faults.get(ch, set())}
-            for sys_name, domain in POD_SYSTEMS.items():
-                if system and sys_name != system:
-                    continue
-                for side in (Side.A, Side.B):
-                    name = f"{sys_name}-{ch.lower()}-{side.value.lower()}"
-                    out.append(
-                        {
-                            "pod": name,
-                            "channel": ch,
-                            "system": sys_name,
-                            "side": side.value,
-                            "on_air": side == Side.A,
-                            "status": "degraded" if domain in domains else "running",
-                            "restarts": self.restarts.get(name, 0),
-                        }
-                    )
-        return out
-
-    def restart(self, channel: str, system: str) -> dict:
-        """Restart a system's pods on a channel: clears that domain's faults on the channel."""
-        if channel not in self.channels:
-            raise KeyError(channel)
-        if system not in POD_SYSTEMS:
-            raise ValueError(system)
-        domain = POD_SYSTEMS[system]
-        active = self.faults.get(channel, set())
-        cleared = sorted(f.value for f in active if FAULT_DOMAIN[f] == domain)
-        self.faults[channel] = {f for f in active if FAULT_DOMAIN[f] != domain}
-        for side in ("a", "b"):
-            name = f"{system}-{channel.lower()}-{side}"
-            self.restarts[name] = self.restarts.get(name, 0) + 1
-        return {"channel": channel, "system": system, "restarted": True, "cleared_faults": cleared}
-
-    def health(self) -> list[HealthSample]:
-        out = []
-        for ch in self.channels:
-            f = self.faults.get(ch, set())
-            for side in (Side.A, Side.B):
-                down = FaultType.SOURCE_FEED_LOSS in f and side == Side.A
-                out.append(
-                    HealthSample(
-                        system="encoder",
-                        channel=ch,
-                        side=side,
-                        status="down" if down else "ok",
-                        metrics={"bitrate_mbps": 0.0 if down else 12.0, "on_air": side == Side.A},
-                    )
-                )
-        return out
+            if channel not in est.channels:
+                raise FaultError(f"unknown channel {channel}")
+            if system == "link":
+                link = est.inputs.get(channel)
+                comps = est.components_of(link, "link") if link else []
+            else:
+                comps = est.components_of(channel, system, side)
+        if not comps:
+            raise FaultError(f"no {system} on {channel}")
+        cleared: list[FaultKind] = []
+        for c in comps:
+            for f in self.on(c.id):
+                del self.active[f.id]
+                cleared.append(f.kind)
+            self.restarts[c.id] = self.restarts.get(c.id, 0) + 1
+        return RestartResult(
+            channel=channel,
+            system=comps[0].system,  # type: ignore[arg-type]
+            side=side,  # type: ignore[arg-type]
+            restarted=True,
+            cleared_faults=sorted(set(cleared)),  # type: ignore[arg-type]
+        )

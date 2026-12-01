@@ -47,6 +47,8 @@ from .events.bus import EventBus
 from .ingest.health_poller import HealthPoller
 from .ingest.window import EventWindow, health_to_event, utcnow
 from .learning.memory import IncidentMemory, LocalIncidentMemory
+from .multiviewer.feed import MultiviewerFeed, SimulatorMultiviewer
+from .multiviewer.wall import OperatorWall
 from .notify.alerts import AlertNotifier
 from .operator.context import OperatorContext
 from .operator.desk import OperatorDesk
@@ -93,6 +95,7 @@ class BackendApp:
         conversations: ConversationStore | None = None,
         executor_tools: ToolCatalog | None = None,
         activity: ActivityLog | None = None,
+        multiviewer: MultiviewerFeed | None = None,
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -104,6 +107,7 @@ class BackendApp:
         self.approvals_override = approvals
         self.conversations_override = conversations
         self.executor_tools_override, self.activity_override = executor_tools, activity
+        self.multiviewer_override = multiviewer
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -297,7 +301,13 @@ class BackendApp:
         self.matcher = self._matcher()
         await self.matcher.warm()  # cross-encoder weights into memory now, never on a ticket's critical path
         self.ticket_desk = TicketDesk(self.store, TicketGateway(tools), self.matcher)
-        self.operator_desk = OperatorDesk(self.store, self.controller, self.ticket_desk, triage_wait_s=op.triage_wait_s)
+        self.operator_desk = OperatorDesk(
+            self.store,
+            self.controller,
+            self.ticket_desk,
+            triage_wait_s=op.triage_wait_s,
+            bridge_wait_s=op.bridge_wait_s,
+        )
         self.oncall = OnCallPager(
             self.store,
             self.policy,
@@ -307,6 +317,10 @@ class BackendApp:
             clock=self.clock,
         )
         self.operator_context = OperatorContext(self.store, self.window, max_lines=op.logs_max_lines)
+        # the operator console's wall: the multiviewer's sources + MIVA's incidents and logs
+        self.multiviewer = self.multiviewer_override or SimulatorMultiviewer(cfg.simulator_url)
+        self._closers.append(self.multiviewer.aclose)
+        self.wall = OperatorWall(self.multiviewer, self.store, self.window)
 
         # human in the loop: console Approve / Reject -> MCP /internal/approvals (approver = the console seat)
         gateway = self.approvals_override
@@ -341,6 +355,8 @@ class BackendApp:
             self._spawn(self.compaction.run(), "chat-compaction")
             self._spawn(self._tick_loop(), "detector-tick")
             self._spawn(self._relay_changes(), "state-relay")
+            if cfg.operator.multiviewer_enabled:
+                self._spawn(self.multiviewer.run(), "multiviewer")
             if cfg.detector.health_poll_enabled:
                 poller = HealthPoller(cfg.simulator_url, self.ingest_health, cfg.detector.health_poll_s)
                 self._closers.append(poller.aclose)

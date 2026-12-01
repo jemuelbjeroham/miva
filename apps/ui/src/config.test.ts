@@ -10,4 +10,9 @@ describe("readConfig", () => {
   it("uses the scripted voice only when asked for", () => {
     expect(readConfig({ VITE_VOICE_SOURCE: "mock" }).voiceSource).toBe("mock");
   });
+
+  it("the operator wall follows the real multiviewer unless sample data is asked for", () => {
+    expect(readConfig({}).operatorSource).toBe("live");
+    expect(readConfig({ VITE_OPERATOR_SOURCE: "mock" }).operatorSource).toBe("mock");
+  });
 });

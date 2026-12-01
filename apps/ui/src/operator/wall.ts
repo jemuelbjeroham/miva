@@ -25,6 +25,7 @@ const PHRASE: Record<AlarmKind, string> = {
   silence: "is silent",
   subtitles: "has no subtitles",
   no_signal: "has no signal",
+  macroblocking: "is breaking up into blocks",
 };
 
 export const ALARM_NAME: Record<AlarmKind, string> = {
@@ -35,6 +36,7 @@ export const ALARM_NAME: Record<AlarmKind, string> = {
   silence: "silence",
   subtitles: "no subtitles",
   no_signal: "no signal",
+  macroblocking: "macroblocking",
 };
 
 /** Short badge on the tile, e.g. "LIP-SYNC +180 ms", "BLACK 0:12". */
@@ -55,6 +57,8 @@ export function alarmBadge(a: SourceAlarm, now: number): string {
       return "NO SUBTITLES";
     case "no_signal":
       return "NO SIGNAL";
+    case "macroblocking":
+      return `BLOCKY ${dur}`;
   }
 }
 

@@ -2,6 +2,26 @@
 name = "miva-workspace"
 version = "0.1.0"
 requires-python = ">=3.12"
+# The root depends on every member, so a plain `uv sync` installs the whole workspace. Without this it is an exact
+# sync of an empty root and uninstalls every app (uv run --package only ever adds, so the run targets are fine).
+dependencies = [
+    "miva-contracts",
+    "miva-config",
+    "miva-observability",
+    "miva-backend",
+    "miva-voice-agent",
+    "miva-mcp-server",
+    "miva-simulator",
+]
+
+[tool.uv.sources]
+miva-contracts = { workspace = true }
+miva-config = { workspace = true }
+miva-observability = { workspace = true }
+miva-backend = { workspace = true }
+miva-voice-agent = { workspace = true }
+miva-mcp-server = { workspace = true }
+miva-simulator = { workspace = true }
 
 [tool.uv.workspace]
 members = [

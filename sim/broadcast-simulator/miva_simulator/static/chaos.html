@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estate chaos panel</title>
+<style>
+  :root { color-scheme: dark; --bg:#101317; --panel:#181d23; --line:#2a313a; --ink:#e8ecf1; --muted:#9aa5b1; --red:#ff5d5d; --amber:#ffb547; --green:#4cd38a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, sans-serif; padding:24px max(4vw,16px); }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.lead { color:var(--muted); margin:0 0 20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:8px; min-width:0; }
+  .card h2 { font-size:16px; margin:0; display:flex; gap:8px; align-items:baseline; }
+  .card h2 .tag { font:600 11px ui-monospace, monospace; color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+  .card p { margin:0; color:var(--muted); font-size:13px; }
+  .card .fix { font-size:12px; color:#7f8b97; }
+  .row { display:flex; gap:8px; align-items:center; }
+  select, button { font:inherit; color:var(--ink); background:#222831; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; }
+  button.break { background:#3a1717; border-color:#6b2626; font-weight:600; }
+  button.break:hover { background:#4a1c1c; }
+  button.clear { background:#14301f; border-color:#22553a; }
+  .demo { border-color:#6b2626; }
+  section { margin-top:24px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .mono { font-family: ui-monospace, monospace; }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  .wrap { overflow-x:auto; }
+  #msg { min-height:20px; color:var(--amber); margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>Estate chaos panel</h1>
+<p class="lead">Breaks the simulated estate for a demo. The consoles only see what the probes measure. Red cards are the five-step demo.</p>
+<div class="grid" id="cards"></div>
+<div id="msg" role="status"></div>
+<section>
+  <div class="row" style="justify-content:space-between">
+    <h2 style="font-size:16px;margin:0">Broken right now</h2>
+    <button class="clear" id="clearAll" type="button">Clear everything</button>
+  </div>
+  <p class="lead" id="summary" style="margin-top:6px"></p>
+  <div class="wrap"><table><thead><tr><th>Fault</th><th>Kind</th><th>Component</th><th>Since</th><th></th></tr></thead><tbody id="faults"></tbody></table></div>
+</section>
+<script>
+const DEMO = ["encoder", "playout", "monitoring", "lipsync", "mute"];
+const CHANNELS = ["CH-01", "CH-02", "CH-04", "CH-07", "CH-09", "CH-11"];
+const $ = (s) => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const say = (t) => { $("#msg").textContent = t; };
+
+async function call(method, path) {
+  const r = await fetch(path, { method });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || r.statusText);
+  return body;
+}
+
+async function cards() {
+  const list = await call("GET", "/chaos/scenarios");
+  list.sort((a, b) => (DEMO.indexOf(a.name) + 1 || 99) - (DEMO.indexOf(b.name) + 1 || 99));
+  for (const s of list) {
+    const chans = s.channel.startsWith("LINK") || s.channel.startsWith("STU") ? [s.channel] : CHANNELS;
+    const sel = el("select", { "aria-label": `Channel for ${s.title}` }, ...chans.map((c) => el("option", { value: c, selected: c === s.channel, textContent: c })));
+    const side = el("select", { "aria-label": "Side" }, ...["A", "B", "both"].map((v) => el("option", { value: v, textContent: `side ${v}`, selected: v === (s.side ?? "both") })));
+    if (!s.side) side.disabled = true;
+    const btn = el("button", { className: "break", type: "button", textContent: "Break it" });
+    btn.onclick = async () => {
+      try {
+        const q = new URLSearchParams({ channel: sel.value, ...(s.side ? { side: side.value } : {}) });
+        const out = await call("POST", `/chaos/${s.name}?${q}`);
+        say(`${s.title}: injected ${out.faults.map((f) => f.component_id).join(", ")}`);
+        refresh();
+      } catch (e) { say(e.message); }
+    };
+    $("#cards").append(el("div", { className: `card ${DEMO.includes(s.name) ? "demo" : ""}` },
+      el("h2", {}, el("span", { textContent: s.title }), el("span", { className: "tag", textContent: s.name })),
+      el("p", { textContent: s.description }),
+      el("div", { className: "row" }, sel, side, btn),
+      el("span", { className: "fix", textContent: `Fix: ${s.fix}` })));
+  }
+}
+
+async function refresh() {
+  try {
+    const st = await call("GET", "/status");
+    $("#summary").textContent = `Picture: ${st.media} · renderers ${st.renderers_running}/${st.sources} · on air: ` +
+      Object.entries(st.on_air).map(([c, s]) => `${c} ${s}`).join(", ");
+    const body = $("#faults");
+    body.replaceChildren();
+    if (!st.faults.length) body.append(el("tr", {}, el("td", { colSpan: 5, className: "ok", textContent: "Nothing broken." })));
+    for (const f of st.faults) {
+      const b = el("button", { type: "button", className: "clear", textContent: "Clear" });
+      b.onclick = async () => { await call("DELETE", `/faults/${f.id}`); refresh(); };
+      body.append(el("tr", {},
+        el("td", { className: "mono", textContent: f.id }), el("td", { className: "bad", textContent: f.kind }),
+        el("td", { className: "mono", textContent: f.component_id }),
+        el("td", { textContent: new Date(f.started_at).toLocaleTimeString() }), el("td", {}, b)));
+    }
+  } catch (e) { say(`Simulator unreachable: ${e.message}`); }
+}
+
+$("#clearAll").onclick = async () => { const r = await call("DELETE", "/faults"); say(`Cleared ${r.cleared.length} fault(s).`); refresh(); };
+cards().then(refresh);
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

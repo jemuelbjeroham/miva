@@ -1,4 +1,5 @@
 import type { SourceState } from "../contracts";
+import { LiveVideo } from "./LiveVideo";
 import { alarmBadge, meterPct, meterTone, sourceLabel } from "./wall";
 
 interface Props {
@@ -10,7 +11,7 @@ interface Props {
   style?: React.CSSProperties;
 }
 
-/** One multiviewer tile: thumbnail, label (UMD), tally, alarm, timecode and audio meters. */
+/** One multiviewer tile: live picture (or a still), label (UMD), tally, alarm, timecode and audio meters. */
 export function SourceTile({ source: s, now, selected, big, onSelect, style }: Props) {
   const alarm = s.alarms[0];
   const audio = s.metrics.audio_dbfs;
@@ -26,7 +27,13 @@ export function SourceTile({ source: s, now, selected, big, onSelect, style }: P
   const label = `${sourceLabel(s)}${s.on_air ? ", on air" : ""}${alarm ? `, alarm: ${alarmBadge(alarm, now)}` : ""}`;
   return (
     <button type="button" className={cls} style={style} aria-label={label} aria-pressed={!!selected} onClick={() => onSelect?.(s.id)}>
-      {s.thumbnail_url ? <img className="tile-img" src={s.thumbnail_url} alt="" draggable={false} /> : <span className="tile-img tile-noimg" />}
+      {s.stream_url && s.status !== "idle" ? (
+        <LiveVideo src={s.stream_url} audible={!!selected} />
+      ) : s.thumbnail_url ? (
+        <img className="tile-img" src={s.thumbnail_url} alt="" draggable={false} />
+      ) : (
+        <span className="tile-img tile-noimg" />
+      )}
       <span className="umd">
         <span className="mono">{s.channel ?? s.id}</span>
         <span className="umd-name">{s.name}</span>

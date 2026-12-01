@@ -13,7 +13,7 @@ from ..state.store import StateStore
 from .lookup import open_incidents
 
 log = get_logger(__name__)
-HEALTH_SYSTEMS = ("playout", "source", "probe", "encoder")
+HEALTH_SYSTEMS = ("source", "playout", "frame_sync", "audio", "encoder", "probe")
 
 
 class OperatorContext:

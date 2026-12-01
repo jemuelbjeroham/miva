@@ -5,7 +5,8 @@
  *   browser -> agent  binary: PCM16 LE mono at micSampleRate (16 kHz), ~20 ms frames
  *                     text:   VoiceOutFrame: context (first frame, and on every change), stop, confirm, form_edit
  *   agent -> browser  binary: PCM16 LE mono at speakerSampleRate (24 kHz), MIVA's voice
- *                     text:   VoiceInFrame: state, transcript, form (the ticket form filling in), ticket (result)
+ *                     text:   VoiceInFrame: state, transcript, form (the ticket form filling in), ticket (result),
+ *                             interrupted (the person spoke over MIVA: drop the audio still queued; barge-in)
  * The seat identity comes from the transport on the upgrade request, never from a frame.
  * Send / Cancel on the form card works with the mic off too: a short control-only socket carries the tap.
  */
@@ -52,6 +53,7 @@ export class WsVoice implements VoiceLink {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private playAt = 0;
+  private playing = new Set<AudioBufferSourceNode>(); // scheduled, not finished: stopped on barge-in
   private context: VoiceContext | null = null;
 
   constructor(
@@ -187,6 +189,7 @@ export class WsVoice implements VoiceLink {
     }
     try {
       const msg = JSON.parse(String(data)) as VoiceInFrame;
+      if (msg.type === "interrupted") this.stopPlayback();
       if (msg.type === "state" && ["listening", "thinking", "speaking"].includes(msg.state)) this.emit(msg.state);
       if (msg.type === "transcript" && typeof msg.text === "string")
         this.transcriptCbs.forEach((cb) => cb({ role: msg.role === "miva" ? "miva" : "user", text: msg.text }, !!msg.final));
@@ -210,9 +213,24 @@ export class WsVoice implements VoiceLink {
     const src = this.ctx.createBufferSource();
     src.buffer = audio;
     src.connect(this.ctx.destination);
+    this.playing.add(src);
+    src.onended = () => this.playing.delete(src);
     this.playAt = Math.max(this.playAt, this.ctx.currentTime);
     src.start(this.playAt);
     this.playAt += audio.duration;
+  }
+
+  /** Barge-in: Live streams faster than real time, so most of a reply is already queued here. Drop all of it. */
+  private stopPlayback(): void {
+    for (const src of this.playing) {
+      try {
+        src.stop();
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.playing.clear();
+    this.playAt = this.ctx?.currentTime ?? 0;
   }
 
   private teardown(state: VoiceState, detail?: string) {
@@ -224,6 +242,7 @@ export class WsVoice implements VoiceLink {
     }
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
+    this.stopPlayback();
     void this.ctx?.close();
     this.ctx = null;
     this.playAt = 0;

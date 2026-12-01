@@ -278,7 +278,7 @@ export type ChatEvent =
 export type SourceRole = "playout" | "backup" | "contribution" | "studio";
 
 /** Alarms a multiviewer / probe raises on a source. */
-export type AlarmKind = "black" | "freeze" | "silence" | "loudness" | "lipsync" | "subtitles" | "no_signal";
+export type AlarmKind = "black" | "freeze" | "silence" | "loudness" | "lipsync" | "subtitles" | "no_signal" | "macroblocking";
 
 export interface SourceAlarm {
   kind: AlarmKind;
@@ -314,6 +314,7 @@ export interface SourceState {
   alarms: SourceAlarm[];
   metrics: SourceMetrics;
   thumbnail_url: string | null; // low-rate still from the multiviewer tile
+  stream_url?: string | null; // live low-res picture + sound (HLS) from the multiviewer, when it has one
   updated_at: string;
 }
 
@@ -422,6 +423,7 @@ export interface ConsoleAlarm {
   severity: "warning" | "critical";
   since?: string | null;
   value?: string | null;
+  on_air?: boolean | null; // the source's tally (what viewers see)
 }
 
 /** browser -> voice agent: what the person is looking at. Pointers and on-screen alarms; never grants anything. */
@@ -468,6 +470,7 @@ export type VoiceOutFrame =
 /** voice agent -> browser frames besides audio. */
 export type VoiceInFrame =
   | { type: "state"; state: "listening" | "thinking" | "speaking" }
+  | { type: "interrupted" }
   | { type: "transcript"; role: "user" | "miva"; text: string; final: boolean }
   | { type: "form"; form: TicketFormView }
   | { type: "ticket"; outcome: ReportOutcome }

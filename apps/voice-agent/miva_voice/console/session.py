@@ -4,6 +4,7 @@
     context frame ──────────────────▶ intake.prefill, refresh Live's context ───▶ (text, no reply)
     PCM16 16 kHz (speech) ──────────▶ open Live on first speech: prompt + tools + brief ─▶ audio in
     ◀── PCM16 24 kHz, state, transcript ◀── audio / transcripts / tool calls ◀──────
+    ◀── interrupted ◀────────────────── the person spoke over MIVA (Live's VAD) ◀── interrupted
     ◀── form frame  ◀── ticket_form_update (code-checked)
     confirm / form_edit frames ─────▶ ConfirmGate / intake (the operator's tap counts as a confirmation)
     operator's own "yes" (input transcription) ─▶ ConfirmGate ─▶ ticket sent by code ─▶ ticket frame + Live says it
@@ -29,6 +30,7 @@ from miva_contracts.voice import (
     VoiceApprovalResultFrame,
     VoiceContextFrame,
     VoiceFormFrame,
+    VoiceInterruptedFrame,
     VoiceStateFrame,
     VoiceStopFrame,
     VoiceTicketFrame,
@@ -76,6 +78,7 @@ class ConsoleVoiceSession:
         self._last_activity = clock()
         self._ui_state: str | None = None
         self.live_opens = 0
+        self.interruptions = 0
         self.controls = ConsoleControls(state, self, self._spawn, self._note_live)
 
     # ------------------------------------------------------------------ main loop
@@ -236,7 +239,13 @@ class ConsoleVoiceSession:
                 elif ev.kind == "tool_call":
                     await self._state("thinking")
                     self._spawn(self._run_tools(live, ev.calls), "console-tools")
-                elif ev.kind in ("interrupted", "turn_complete"):
+                elif ev.kind == "interrupted":  # they spoke over MIVA: the browser drops what it still has queued
+                    await self._send(VoiceInterruptedFrame())
+                    await flush_miva(final=False)
+                    await self._state("listening")
+                    self.interruptions += 1
+                    log.info("miva interrupted", extra={"interruptions": self.interruptions})
+                elif ev.kind == "turn_complete":
                     await flush_miva()
                     await self._state("listening")
         except asyncio.CancelledError:

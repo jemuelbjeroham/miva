@@ -24,7 +24,8 @@
       "kind": "lipsync",
       "severity": "critical",
       "since": "2026-11-29T21:41:00.000Z",
-      "value": "+180 ms"
+      "value": "+180 ms",
+      "on_air": true
     },
     {
       "source_id": "LINK-1",
@@ -33,7 +34,8 @@
       "kind": "black",
       "severity": "critical",
       "since": "2026-11-29T22:03:48.000Z",
-      "value": null
+      "value": null,
+      "on_air": false
     },
     {
       "source_id": "CH-02-A",
@@ -42,7 +44,8 @@
       "kind": "loudness",
       "severity": "warning",
       "since": "2026-11-29T21:58:00.000Z",
-      "value": "-14 LUFS"
+      "value": "-14 LUFS",
+      "on_air": true
     },
     {
       "source_id": "CH-11-A",
@@ -51,7 +54,8 @@
       "kind": "subtitles",
       "severity": "warning",
       "since": "2026-11-29T22:00:00.000Z",
-      "value": null
+      "value": null,
+      "on_air": true
     }
   ]
 }

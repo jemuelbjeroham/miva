@@ -1,0 +1,54 @@
+# The simulated broadcast estate (fictional names). Loaded by estate.py.
+#
+# Each channel has two identical paths, A (main) and B (backup), in signal order:
+#   source -> playout -> frame_sync -> audio -> encoder        and a probe on the encoder output.
+# A channel with `input:` takes its picture from a contribution link instead of its playout server's playlist
+# (the link is shared: when it fails, every channel it feeds fails).
+# `playlist` names assets from media/library/library.json (`make sim-media`). The ad break plays between items.
+version: 1
+multiviewer_id: MV-1
+ad_break: ad_normal
+
+channels:
+  - { id: CH-01, name: Cinema One, playlist: [sintel_01, charge_01, sintel_02] }
+  - { id: CH-02, name: Kids Planet, playlist: [big_buck_bunny_01, coffee_run_01, big_buck_bunny_02] }
+  - { id: CH-04, name: Drama Four, playlist: [tears_of_steel_01, tears_of_steel_02] }
+  - { id: CH-07, name: Arts Seven, playlist: [elephants_dream_01, spring_01, elephants_dream_02] }
+  - { id: CH-09, name: Science Live, input: LINK-1 }
+  - { id: CH-11, name: Shorts Eleven, playlist: [coffee_run_01, charge_01, spring_01] }
+
+contribution:
+  - { id: LINK-1, name: Launch feed (satellite), role: contribution, playlist: [artemis1_launch_01, atlantis_sts129_01] }
+  - { id: STU-1, name: Studio 1, role: studio, playlist: [testcard_counter] }
+
+layouts:
+  - id: main-4x4
+    name: Main wall (A and B)
+    columns: 4
+    rows: 4
+    cells:  # source ids in reading order; `w`/`h` for bigger tiles
+      - CH-01-A
+      - CH-01-B
+      - CH-02-A
+      - CH-02-B
+      - CH-04-A
+      - CH-04-B
+      - CH-07-A
+      - CH-07-B
+      - CH-09-A
+      - CH-09-B
+      - CH-11-A
+      - CH-11-B
+      - LINK-1
+      - STU-1
+  - id: onair-3x3
+    name: On air (main paths)
+    columns: 3
+    rows: 3
+    cells:
+      - { id: CH-04-A, w: 2, h: 2 }
+      - CH-01-A
+      - CH-02-A
+      - CH-07-A
+      - CH-09-A
+      - CH-11-A

@@ -207,6 +207,7 @@ class OperatorSettings(BaseModel):
     """Operator desk (backend /operator/*) and the console voice session (voice agent WS /voice)."""
 
     triage_wait_s: float = 8.0  # a report waits this long for severity before the ticket is raised without it
+    bridge_wait_s: float = 20.0  # a console bridge request waits this long for the real outcome (< desk_timeout_s)
     page_dedupe_s: float = 600.0  # one on-call page per channel in this window
     logs_default_minutes: float = 10.0
     logs_max_lines: int = 60
@@ -215,6 +216,8 @@ class OperatorSettings(BaseModel):
     session_ttl_s: float = 1800.0  # a console's ticket form survives mic off / on for this long
     # The SRE console seat's role for approvals until console seats sign in (must be in policies/roles.yaml).
     sre_console_role: str = "playout_sre"
+    # The operator wall follows the (simulated) multiviewer at `simulator_url` (GET /multiviewer + WS stream).
+    multiviewer_enabled: bool = True
 
 
 class ChatSettings(BaseModel):

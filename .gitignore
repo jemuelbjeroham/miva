@@ -15,3 +15,8 @@ evals/reports/
 !.env.example
 .miva/
 logs/
+
+# simulator video library: downloaded and built by `make sim-media` (see sim/broadcast-simulator/media/manifest.yaml)
+sim/broadcast-simulator/media/.cache/
+sim/broadcast-simulator/media/library/
+sim/broadcast-simulator/media/.live/

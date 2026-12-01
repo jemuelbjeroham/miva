@@ -48,16 +48,18 @@ rules:
 
   - id: probe_disagreement
     kind: disagreement
-    description: Probe reports black while the source says the feed is healthy
+    # The playout server's own report of its output (not the input): a playout that really plays black says so,
+    # so only a probe that disagrees with a healthy playout output is a monitoring fault.
+    description: Probe reports black while the playout server says its output is fine
     claim_system: probe
     claim: { black: true }
-    contradiction_system: source
-    contradiction: { signal: ok }
+    contradiction_system: playout
+    contradiction: { output: ok }
     fault_domain: monitoring
     min_severity: SEV4
     window_s: 15
     cooldown_s: 600
-    summary: "{channel}: probe reports black but the source is healthy"
+    summary: "{channel}: probe reports black but the playout output is fine"
 
   - id: probe_offline
     kind: absence

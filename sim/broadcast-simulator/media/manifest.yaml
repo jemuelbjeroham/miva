@@ -1,0 +1,151 @@
+# Video library for the simulated estate. Only openly licensed or public-domain clips (checked on Wikimedia
+# Commons, the file's licence fields) plus test signals we generate ourselves.
+#
+# The video files are NOT in git: `make sim-media` downloads the low-resolution Commons transcode, checks its
+# SHA-256, cuts the segments below and transcodes them to 426x240 H.264 + AAC at -23 LUFS (EBU R128).
+# CREDITS.md is generated from this file; keep it committed and keep the credit visible in the UI.
+#
+# Rules from the licences:
+# - CC BY: credit title, author, licence (with link) and say we modified it (cut + transcoded).
+# - NASA (public domain): credit NASA anyway; never suggest NASA endorses MIVA; no NASA insignia as branding.
+# - Do not add CC BY-SA / NC / ND clips, Pexels or Pixabay files (share-alike or no-redistribution terms).
+version: 1
+user_agent: "miva-sim-media/0.1 (+https://github.com/jemuelbjeroham/miva; fetches openly licensed test clips)"  # Wikimedia User-Agent policy: identify + contact
+output:
+  width: 426
+  height: 240
+  fps: 25
+  video_kbps: 400
+  audio_kbps: 64
+  loudness_lufs: -23
+
+clips:
+  - id: tears_of_steel
+    title: Tears of Steel
+    author: Blender Foundation
+    licence: CC BY 3.0
+    licence_url: https://creativecommons.org/licenses/by/3.0/
+    commons: "File:Tears of Steel in 4k - Official Blender Foundation release.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/1/10/Tears_of_Steel_in_4k_-_Official_Blender_Foundation_release.webm/Tears_of_Steel_in_4k_-_Official_Blender_Foundation_release.webm.240p.vp9.webm
+    sha256: d88b4fb958c4dab8484908d6154293fe6a11b652393b9b001a2911bf4897023d
+    genre: drama  # live actors with dialogue: the lip-sync clip
+    segments:
+      - { start_s: 20, end_s: 260, label: "bridge, dialogue" }
+      - { start_s: 300, end_s: 570, label: "close-up dialogue" }
+
+  - id: elephants_dream
+    title: Elephants Dream
+    author: Orange Open Movie Team
+    licence: CC BY 2.5
+    licence_url: https://creativecommons.org/licenses/by/2.5/
+    commons: "File:Elephants Dream (2006).webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/a/a2/Elephants_Dream_%282006%29.webm/Elephants_Dream_%282006%29.webm.240p.vp9.webm
+    sha256: e494c39afad715ca9d6ddc18b06bad6876218a155309ed0a6c3c1a99a409b2a0
+    genre: arts
+    segments:
+      - { start_s: 20, end_s: 280, label: "machine world, dialogue" }
+      - { start_s: 280, end_s: 550, label: "close-ups, dialogue" }
+
+  - id: sintel
+    title: Sintel
+    author: Blender Foundation (Durian Open Movie project)
+    licence: CC BY 3.0
+    licence_url: https://creativecommons.org/licenses/by/3.0/
+    commons: "File:Sintel movie 4K.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/f/f1/Sintel_movie_4K.webm/Sintel_movie_4K.webm.240p.vp9.webm
+    sha256: d2b8356aee46ade169b7ceb86468adc744ec245581466015f795d3439b21c1d2
+    genre: movies
+    segments:
+      - { start_s: 20, end_s: 280, label: "snow, village" }
+      - { start_s: 280, end_s: 470, label: "desert, mountains" }
+
+  - id: big_buck_bunny
+    title: Big Buck Bunny
+    author: Blender Foundation
+    licence: CC BY 3.0
+    licence_url: https://creativecommons.org/licenses/by/3.0/
+    commons: "File:Big Buck Bunny 4K.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/c/c0/Big_Buck_Bunny_4K.webm/Big_Buck_Bunny_4K.webm.240p.vp9.webm
+    sha256: 855a499daf249c529618f1a9a31b3bb4c474ddc4f2a119187304b5ea553c393b
+    genre: kids
+    segments:
+      - { start_s: 20, end_s: 260, label: "meadow" }
+      - { start_s: 260, end_s: 490, label: "the chase" }
+
+  - id: spring
+    title: Spring
+    author: Andy Goralczyk / Blender Foundation
+    licence: CC BY 4.0
+    licence_url: https://creativecommons.org/licenses/by/4.0/
+    commons: "File:Spring - Blender Open Movie.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/a/a5/Spring_-_Blender_Open_Movie.webm/Spring_-_Blender_Open_Movie.webm.240p.vp9.webm
+    sha256: 6ca3c688cece8ec54b566d8d19373e830ca52c249aca56132f6febe925491687
+    genre: shorts
+    segments:
+      - { start_s: 10, end_s: 410, label: "forest, mountains" }
+
+  - id: coffee_run
+    title: Coffee Run
+    author: Blender Foundation
+    licence: CC BY 4.0
+    licence_url: https://creativecommons.org/licenses/by/4.0/
+    commons: "File:Coffee Run - Blender Open Movie-full movie.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/3/3f/Coffee_Run_-_Blender_Open_Movie-full_movie.webm/Coffee_Run_-_Blender_Open_Movie-full_movie.webm.240p.vp9.webm
+    sha256: 7545b687588bdf975274297c9931fe78e7c081d2c7bbaea009c93a2d862f9239
+    genre: shorts
+    segments:
+      - { start_s: 0, end_s: 158, label: "full short" }
+
+  - id: charge
+    title: Charge
+    author: Blender Studio
+    licence: CC BY 4.0
+    licence_url: https://creativecommons.org/licenses/by/4.0/
+    commons: "File:Charge - Blender Open Movie-full movie.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/7/7a/Charge_-_Blender_Open_Movie-full_movie.webm/Charge_-_Blender_Open_Movie-full_movie.webm.240p.vp9.webm
+    sha256: ef92b938e0d561880c676a153ac092c5d229e3eeb9763057e512ab62c18d9239
+    genre: action
+    segments:
+      - { start_s: 0, end_s: 178, label: "full short, dark scenes" }
+
+  - id: atlantis_sts129
+    title: Launch of Space Shuttle Atlantis STS-129
+    author: NASA
+    licence: Public domain
+    licence_url: https://www.nasa.gov/nasa-brand-center/images-and-media/
+    commons: "File:Launch of Space Shuttle Atlantis STS-129.webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/8/89/Launch_of_Space_Shuttle_Atlantis_STS-129.webm/Launch_of_Space_Shuttle_Atlantis_STS-129.webm.240p.vp9.webm
+    sha256: bac9d7761c5c3c06827352fb185efe78503b89c3a040723a124ba05565fd124a
+    genre: live_event
+    segments:
+      - { start_s: 0, end_s: 210, label: "countdown, launch, ascent" }
+
+  - id: artemis1_launch
+    title: Artemis I Isolated Launch Views
+    author: NASA
+    licence: Public domain
+    licence_url: https://www.nasa.gov/nasa-brand-center/images-and-media/
+    commons: "File:Artemis I Isolated Launch Views (KSC-20221116-MH-AJN01-0001-Artemis I Isolated Launch Views-3314595).webm"
+    url: https://upload.wikimedia.org/wikipedia/commons/transcoded/b/b8/Artemis_I_Isolated_Launch_Views_%28KSC-20221116-MH-AJN01-0001-Artemis_I_Isolated_Launch_Views-3314595%29.webm/Artemis_I_Isolated_Launch_Views_%28KSC-20221116-MH-AJN01-0001-Artemis_I_Isolated_Launch_Views-3314595%29.webm.240p.vp9.webm
+    sha256: 2070e75a2b14fada8014cbf90ddfef266dd7ec4161cbdfcac164c5635c441554
+    genre: live_event
+    segments:
+      - { start_s: 40, end_s: 215, label: "night launch, crowd, countdown" }
+      - { start_s: 820, end_s: 1020, label: "pad cameras" }
+
+# Test signals made by ffmpeg (lavfi): no licence questions. Durations in seconds.
+generated:
+  - id: bars_tone
+    kind: bars_tone  # SMPTE HD bars + 1 kHz line-up tone at -18 dBFS (EBU)
+    duration_s: 60
+  - id: testcard_counter
+    kind: testcard  # moving test card with a frame counter: backup / standby source
+    duration_s: 60
+  - id: ad_normal
+    kind: ad  # colour gradients + a chord, normalised to the house level (-23 LUFS)
+    duration_s: 30
+    loudness_lufs: -23
+  - id: ad_loud
+    kind: ad  # same, 9 LU hot: the loudness-breach ad
+    duration_s: 30
+    loudness_lufs: -14

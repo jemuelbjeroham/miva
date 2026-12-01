@@ -29,7 +29,8 @@ operator desk (MIVA on the operator console, via the MCP operator tools):
 POST /operator/reports ─▶ report_to_signal ─▶ controller (open / join + re-assess) ─▶ wait for severity
   ─▶ ticket desk: reuse the incident's ticket / an open ticket for the same issue, or raise one linking the others
 POST /operator/oncall ─▶ owning team's primary on call (oncall.yaml), once per channel per window ─▶ MCP page_team
-POST /operator/bridge ─▶ meeting manager for the channel's open incident (never a second bridge)
+POST /operator/bridge ─▶ meeting manager for the channel's open incident (never a second bridge); waits up to
+                         operator.bridge_wait_s for the real outcome
 ```
 
 ## Components (one file each; concrete classes are picked only in `application.py`)
@@ -38,6 +39,8 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 |---|---|---|
 | `ingest/window.py` | Per-channel sliding window. Last report per system and side, for heartbeat rules | none |
 | `ingest/health_poller.py` | Polls `GET {simulator_url}/health` and folds the samples into the window as events | none |
+| `multiviewer/feed.py` | Follows the (simulated) multiviewer: `GET /multiviewer`, then its WS stream; keeps 15 min of lip-sync / loudness per source; fans frames out to the consoles; reconnects (link `live` / `stale` / `offline`) | none |
+| `multiviewer/wall.py` | The operator wall: overview (seat, layouts, live bridges), sources with the channel's open incident on their alarms, per-source detail (history + the channel's recent log lines) | none |
 | `detector/rules.py` | The 5 rule evaluators: threshold, match, rate, absence, disagreement | none |
 | `detector/engine.py` | Rules → `Signal`, with cooldown per (rule, channel), code-known facts and a dry run | none |
 | `detector/rule_editor.py` | A chat or voice request becomes a `RuleChangeProposal` (code checks + dry run). `apply()` is the approval hook | Gemini drafts |
@@ -122,6 +125,7 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | Redis | In-memory state, logged as an error (single process only) |
 | Firestore | No history saved |
 | MCP server | Bridge `failed` and the agent marked `failed` |
+| Multiviewer (simulator) | The wall keeps its last frame and shows the link `stale`, then `offline`; the feed retries with backoff |
 
 ## Run
 ```bash
@@ -163,7 +167,10 @@ curl localhost:8000/incidents
 | `GET /operator/voice-context?channel=CH-04&channel=…` | `OperatorVoiceContext` (open incidents with ticket and bridge, latest health) |
 | `POST /operator/reports` | `OperatorReport` → `ReportOutcome` (incident, severity, ticket, reused?, related); 502 if no ticket could be raised |
 | `POST /operator/oncall` | `OnCallPageRequest` → `OnCallPageResult` (paged / deduped, team, person) |
-| `POST /operator/bridge` | `BridgeRequest` → `BridgeResult` (`creating` / `exists` / `no_incident`) |
+| `POST /operator/bridge` | `BridgeRequest` → `BridgeResult` (`ready` / `creating` / `exists` / `failed` with the reason / `no_incident`) |
+| `GET /operator/overview?layout=` | `OperatorSnapshot`: seat, multiviewer link, the layout (or a waiting wall), layouts, live bridges |
+| `GET /operator/sources` · `WS /operator/sources/stream` | `SourceState[]` / `SourceStreamFrame` every multiviewer tick; alarms carry the open incident on their channel |
+| `GET /operator/sources/{id}` | `SourceDetail`: pair, open incident, lip-sync / loudness history, the channel's recent log lines (untrusted) |
 | `GET /channels/{channel}/logs?minutes=&limit=` | `ChannelLogs` from the detector window (messages are untrusted) |
 | `POST /sre/approvals/{token}` | `ApprovalDecision` → `ActionResult`: the SRE console's Approve / Reject (HITL), relayed to MCP `/internal/approvals` with the console seat as approver (`approvals.py`, `clients/mcp_internal.py`) |
 | `POST /sre/reports` | `IncidentReport` (SRE voice / chat via MCP `report_incident`) → `IncidentReportOutcome` (incident, merged?, severity, agents started) |

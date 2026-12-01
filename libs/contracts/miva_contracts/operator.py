@@ -36,6 +36,7 @@ class ConsoleAlarm(_Strict):
     severity: Literal["warning", "critical"]
     since: datetime | None = None
     value: Annotated[str | None, Field(max_length=60)] = None
+    on_air: bool | None = None  # the source's tally: what viewers see (None: the console did not say)
 
 
 class OperatorReport(_Strict):

@@ -58,13 +58,13 @@ def test_match_needs_min_count_and_reports_the_healthy_other_side():
 def test_disagreement_only_against_the_same_side():
     c = Clock()
     e = engine(c)
-    # Real outage on A (source lost) while B's source is fine: not a probe disagreement.
-    e.ingest(event(c, "source", side=Side.B, signal="ok"))
-    e.ingest(event(c, "source", side=Side.A, signal="lost"))
+    # Real outage on A (playout output black) while B's playout is fine: not a probe disagreement.
+    e.ingest(event(c, "playout", side=Side.B, output="ok"))
+    e.ingest(event(c, "playout", side=Side.A, output="black"))
     assert "probe_disagreement" not in [s.detector for s in e.ingest(event(c, "probe", side=Side.A, black=True))]
     c2 = Clock()
     e2 = engine(c2)
-    e2.ingest(event(c2, "source", side=Side.A, signal="ok"))
+    e2.ingest(event(c2, "playout", side=Side.A, output="ok"))
     assert [s.detector for s in e2.ingest(event(c2, "probe", side=Side.A, black=True))] == ["probe_disagreement"]
 
 
@@ -109,13 +109,13 @@ def test_dry_run_replays_the_window_with_cooldowns():
 
 
 def test_a_stale_ok_before_an_outage_is_not_a_probe_disagreement():
-    # Found in the live run: source A said "ok" a few seconds before it lost the feed; the probe then (rightly)
-    # reported black. Only the source's LATEST state on that side may contradict the probe.
+    # Found in the live run: playout A said "ok" a few seconds before it went black; the probe then (rightly)
+    # reported black. Only the playout's LATEST state on that side may contradict the probe.
     c = Clock()
     e = engine(c)
-    e.ingest(event(c, "source", signal="ok"))
+    e.ingest(event(c, "playout", output="ok"))
     c.advance(2)
-    e.ingest(event(c, "source", level="ERROR", signal="lost"))
+    e.ingest(event(c, "playout", level="WARN", output="black"))
     assert "probe_disagreement" not in [s.detector for s in e.ingest(event(c, "probe", black=True))]
 
 

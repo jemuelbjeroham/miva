@@ -72,6 +72,12 @@ class VoiceStateFrame(_Wire):
     state: Literal["listening", "thinking", "speaking"]
 
 
+class VoiceInterruptedFrame(_Wire):
+    """The person spoke over MIVA: drop the audio still queued for playback (barge-in)."""
+
+    type: Literal["interrupted"] = "interrupted"
+
+
 class VoiceTranscriptFrame(_Wire):
     type: Literal["transcript"] = "transcript"
     role: Literal["user", "miva"]
@@ -128,6 +134,7 @@ __all__ = [
     "VoiceContextFrame",
     "VoiceFormEditFrame",
     "VoiceFormFrame",
+    "VoiceInterruptedFrame",
     "VoiceStateFrame",
     "VoiceStopFrame",
     "VoiceTicketFrame",

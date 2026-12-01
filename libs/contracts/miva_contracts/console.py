@@ -259,7 +259,7 @@ ChatEvent = Annotated[ChatText | ChatWidget | ChatError | ChatDone, Field(discri
 
 # ================================================================== operator console
 
-AlarmKind = Literal["black", "freeze", "silence", "loudness", "lipsync", "subtitles", "no_signal"]
+AlarmKind = Literal["black", "freeze", "silence", "loudness", "lipsync", "subtitles", "no_signal", "macroblocking"]
 
 
 class SourceAlarm(_Wire):
@@ -294,6 +294,7 @@ class SourceState(_Wire):
     alarms: list[SourceAlarm]
     metrics: SourceMetrics
     thumbnail_url: str | None = None
+    stream_url: str | None = None  # live low-res picture + sound (HLS) from the multiviewer, when it has one
     updated_at: datetime
 
 

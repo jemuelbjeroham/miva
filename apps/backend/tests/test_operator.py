@@ -8,7 +8,7 @@ from miva_backend.main import create_app
 from miva_backend.operator.reports import DETECTOR, report_to_signal
 from miva_backend.testing import FakeJev, FakeTicketSystem, FakeTools, event, meeting_ok
 from miva_backend.tickets.matcher import CrossEncoderMatcher, LexicalMatcher
-from miva_contracts import Severity, Side
+from miva_contracts import ActionResult, Severity, Side
 from miva_contracts.operator import BridgeRequest, ConsoleAlarm, OnCallPageRequest, OperatorReport
 
 
@@ -172,8 +172,42 @@ async def test_bridge_needs_an_incident_and_is_never_doubled(make):
         await be.controller.drain()
         again = await be.operator_desk.open_bridge(BridgeRequest(channel="CH-04", requested_by="seat"))
         st = await be.store.get(out.incident_id)
-    assert made.status == "creating" and again.status == "exists" and again.meet_url
+    assert made.status == "ready" and made.meet_url, "the request waits for the real outcome"
+    assert again.status == "exists" and again.meet_url
     assert st.bridge.status == "ready" and st.agents["meeting_manager"].status == "done"
+
+
+async def test_bridge_failure_is_reported_not_promised(make_backend, tickets):
+    calendar_off = ActionResult(ok=False, tool="meeting_create", error="Google Calendar is not set up")
+    tools = FakeTools({"meeting_create": calendar_off, **tickets.results()})
+    async with make_backend(tools=tools, jev=FakeJev({"redundancy_lost": 0.9}), matcher=LexicalMatcher(0.5)) as be:
+        await be.operator_desk.submit(report(on_air=False, viewer_impact="none yet"))
+        await be.controller.drain()
+        failed = await be.operator_desk.open_bridge(BridgeRequest(channel="CH-04", requested_by="seat"))
+        await be.controller.drain()
+        retry = await be.operator_desk.open_bridge(BridgeRequest(channel="CH-04", requested_by="seat"))
+    assert failed.status == "failed" and "Calendar is not set up" in failed.detail and failed.meet_url is None
+    assert retry.status == "failed", "a failed bridge can be asked for again (it is not 'exists')"
+
+
+async def test_bridge_still_working_is_creating(make, monkeypatch):
+    async with make(jev=FakeJev({"redundancy_lost": 0.9})) as be:
+        await be.operator_desk.submit(report(on_air=False, viewer_impact="none yet"))
+        await be.controller.drain()
+        gate = asyncio.Event()
+        run = be.controller.meeting.run
+
+        async def slow(incident_id):
+            await gate.wait()
+            return await run(incident_id)
+
+        monkeypatch.setattr(be.controller.meeting, "run", slow)
+        be.operator_desk.bridge_wait_s = 0.05
+        out = await be.operator_desk.open_bridge(BridgeRequest(channel="CH-04", requested_by="seat"))
+        gate.set()
+        await be.controller.drain()
+        st = await be.store.get(out.incident_id)
+    assert out.status == "creating" and st.bridge.status == "ready", "it carries on after the answer"
 
 
 # ------------------------------------------------------------------ HTTP

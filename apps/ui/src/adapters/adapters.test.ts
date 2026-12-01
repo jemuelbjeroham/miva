@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { readConfig, toWs } from "../config";
 import type { ChatEvent, ConsoleFrame } from "../contracts";
 import { createAdapters } from ".";
-import { HttpConversations, HttpError, HttpSreData, parseSse } from "./live/httpAdapters";
+import { HttpConversations, HttpError, HttpOperatorData, HttpSourceFeed, HttpSreData, parseSse } from "./live/httpAdapters";
 import { WsChat } from "./live/wsChat";
 import { MockChatLink } from "./mock/mockChat";
 import { LocalLayoutStore } from "./localLayout";
 import { MockChat, MockSreData } from "./mock/mockAdapters";
+import { MockOperatorData, MockSourceFeed } from "./mock/mockOperator";
 import { DEFAULT_LAYOUT } from "../sre/layout";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
@@ -17,6 +18,16 @@ describe("config + composition root", () => {
     expect(c).toMatchObject({ dataSource: "mock", backendUrl: "http://localhost:8000", voiceUrl: "http://localhost:8010" });
     expect(readConfig({ VITE_DATA_SOURCE: "live", VITE_BACKEND_URL: "https://b.example/" }).backendUrl).toBe("https://b.example");
     expect(toWs("https://b.example")).toBe("wss://b.example");
+  });
+
+  it("the operator wall is live on sample data too (the SRE console stays on samples)", () => {
+    const a = createAdapters(readConfig({}));
+    expect(a.sources).toBeInstanceOf(HttpSourceFeed);
+    expect(a.operator).toBeInstanceOf(HttpOperatorData);
+    expect(a.sre).toBeInstanceOf(MockSreData);
+    const sample = createAdapters(readConfig({ VITE_OPERATOR_SOURCE: "mock" }));
+    expect(sample.sources).toBeInstanceOf(MockSourceFeed);
+    expect(sample.operator).toBeInstanceOf(MockOperatorData);
   });
 
   it("picks live adapters only when asked", () => {

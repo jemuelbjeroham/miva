@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -32,8 +32,17 @@ voice:
 	uv run --package miva-voice-agent uvicorn miva_voice.main:app --reload --port 8010
 mcp:
 	uv run --package miva-mcp-server uvicorn miva_mcp.main:app --reload --port 8020
+sim-media:  ## download + build the simulator video library (needs ffmpeg; see sim/broadcast-simulator/media/manifest.yaml)
+	uv run --package miva-simulator python -m miva_simulator.media_fetch
 sim:
 	uv run --package miva-simulator uvicorn miva_simulator.main:app --reload --port 8001
+# Demo chaos (the simulator must be running): `make chaos` lists scenarios and what is broken;
+# `make chaos-lipsync` breaks it (CH=CH-07 SIDE=A|B|both to aim elsewhere); `make chaos-clear [CH=..]` restores.
+# The same buttons: http://localhost:8001/chaos
+chaos:
+	uv run python -m miva_simulator.chaos list
+chaos-%:
+	uv run python -m miva_simulator.chaos $* $(if $(CH),--channel $(CH)) $(if $(SIDE),--side $(SIDE))
 ui:
 	cd apps/ui && npm run dev
 ui-test:

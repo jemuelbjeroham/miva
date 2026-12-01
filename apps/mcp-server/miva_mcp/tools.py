@@ -28,6 +28,7 @@ from .dispatcher import Dispatcher
 log = get_logger(__name__)
 IncidentId = Annotated[str, Field(description="Incident or meeting session id; set by the client.")]
 ChannelArg = Annotated[str, Field(pattern=CHANNEL_PATTERN, description="Channel id, e.g. CH-04.")]
+SYSTEM_PATTERN = "^(source|playout|frame_sync|audio|encoder|probe|link)$"  # estate component types (simulator)
 SeatArg = Annotated[str, Field(min_length=1, max_length=120, description="Console seat; set by the client.")]
 
 
@@ -263,22 +264,26 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
         return await call(t.CREATE_BRIDGE, incident_id, {"channel": channel, "requested_by": requested_by})
 
     # ------------------------------------------------------------------------------- estate + agents (SRE)
-    @tool(description="Status of the estate's pods (simulated): per channel, system and side. Read-only.")
+    @tool(
+        description="Status of the estate's components (simulated pods): per channel, system and side, with any "
+        "fault they report. Systems in signal order: source, playout, frame_sync (frame synchroniser), audio (audio "
+        "processor), encoder, probe (output monitoring); link = a contribution receiver (LINK-1). Read-only."
+    )
     async def check_pod_status(
         incident_id: IncidentId,
         channel: Annotated[str | None, Field(pattern=CHANNEL_PATTERN)] = None,
-        system: Annotated[str | None, Field(pattern="^(playout|source|probe|encoder)$")] = None,
+        system: Annotated[str | None, Field(pattern=SYSTEM_PATTERN)] = None,
     ) -> dict:
         return await call(t.CHECK_POD_STATUS, incident_id, {"channel": channel, "system": system})
 
     @tool(
-        description="Restart a system's pods on a channel (simulated estate). Needs a person's approval on the "
-        "console before it runs."
+        description="Restart a system's components on a channel, both sides (simulated estate): source, playout, "
+        "frame_sync, audio, encoder, probe, or link. Needs a person's approval on the console before it runs."
     )
     async def restart_pod(
         incident_id: IncidentId,
         channel: ChannelArg,
-        system: Annotated[str, Field(pattern="^(playout|source|probe|encoder)$")],
+        system: Annotated[str, Field(pattern=SYSTEM_PATTERN)],
     ) -> dict:
         return await call(t.RESTART_POD, incident_id, {"channel": channel, "system": system})
 

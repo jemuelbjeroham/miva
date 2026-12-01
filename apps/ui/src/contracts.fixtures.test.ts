@@ -93,6 +93,7 @@ async function payloads(): Promise<Record<string, unknown>> {
     "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },
     "voice_form_frame.json": await voiceFrame("form"),
     "voice_ticket_frame.json": await voiceFrame("ticket"),
+    "voice_interrupted_frame.json": { type: "interrupted" },
     "voice_approval_frame.json": {
       type: "approval",
       approval: {

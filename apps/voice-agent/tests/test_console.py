@@ -168,6 +168,65 @@ async def test_gate_runs_only_on_the_operators_clear_yes_and_expires():
     assert await gate.heard("yes") is None and ran == [1], "an old readback cannot be confirmed"
 
 
+# ------------------------------------------------------------------ ticket from an alarm on the console
+LIPSYNC = {
+    "source_id": "CH-04-A",
+    "channel": "CH-04",
+    "side": "A",
+    "kind": "lipsync",
+    "severity": "critical",
+    "since": "2026-12-01T10:02:00Z",
+    "value": "+120 ms",
+    "on_air": True,
+}
+
+
+def test_intake_fills_the_form_from_an_alarm_and_goes_straight_to_the_readback():
+    intake = TicketIntake()
+    intake.prefill(frame(alarms=[LIPSYNC, CTX["alarms"][1]]))
+    alarm, choices = intake.pick_alarm()
+    assert alarm is not None and alarm.kind == "lipsync" and not choices, "the selected source's alarm"
+    out = intake.from_alarm(alarm)
+    assert intake.status == "confirming" and out["complete"] and out["from_alarm"] == "lipsync on CH-04-A"
+    assert out["readback"] == (
+        "CH-04 side A: lip-sync alarm: sound and picture out of sync (+120 ms), since 10:02 UTC, on air. "
+        "Viewers: sound out of sync with the picture. Tried: nothing yet."
+    )
+    report = intake.to_report(SEAT)
+    assert report.on_air and report.source_id == "CH-04-A" and [a.kind for a in report.alarms] == ["lipsync"]
+
+
+def test_from_alarm_keeps_what_the_person_said_and_asks_only_what_the_alarm_cannot_tell():
+    intake = TicketIntake()
+    bare = {k: v for k, v in LIPSYNC.items() if k not in ("since", "on_air")}
+    intake.prefill(frame(alarms=[bare]))
+    intake.update(tried="switched to the B side")
+    out = intake.from_alarm(intake.pick_alarm()[0])
+    assert intake.status == "filling" and out["missing"] == ["started", "on_air", "viewer_impact"]
+    assert out["ask"] == "When did it start?" and intake.values["tried"] == "switched to the B side"
+    off_air = {**LIPSYNC, "source_id": "CH-05-B", "channel": "CH-05", "side": "B", "on_air": False}
+    intake.prefill(frame(source_id=None, alarms=[LIPSYNC, off_air]))
+    assert intake.pick_alarm()[0] is None and len(intake.pick_alarm()[1]) == 2, "two alarms: ask which"
+    out = intake.from_alarm(intake.pick_alarm(channel="ch-05")[0])
+    assert intake.values["channel"] == "CH-05" and "tried" in out["filled_from_alarm"], "another fault: a fresh form"
+    assert "not on air. Viewers: none: the source is not on air" in out["readback"]
+
+
+async def test_ticket_from_alarm_tool_arms_the_confirmation_and_never_sends_on_its_own():
+    box, intake, gate, hooks = toolbox()
+    intake.prefill(frame(alarms=[LIPSYNC]))
+    out = await box.call(ToolCall("1", "ticket_from_alarm", {}))
+    assert out["complete"] and gate.waiting("ticket") and hooks.forms == 1 and not box.mcp.calls
+    await gate.heard("yes")
+    assert box.mcp.calls[0].name == "create_ticket" and box.mcp.calls[0].args["symptom"].startswith("lip-sync")
+    none = await box.call(ToolCall("2", "ticket_from_alarm", {"kind": "freeze"}))
+    assert not none["ok"] and "ticket_form_update" in none["next"], "nothing on screen: ask instead"
+    elsewhere = await box.call(ToolCall("3", "ticket_from_alarm", {"channel": "CH-77"}))
+    assert not elsewhere["ok"]
+    out = await box.call(ToolCall("4", "ticket_form_update", {"symptom": "no subtitles"}))
+    assert intake.status == "filling" and out["next_field"] == "started", "after a sent ticket: the next one"
+
+
 # ------------------------------------------------------------------ toolbox
 async def test_create_ticket_from_the_model_never_sends_without_the_operator():
     box, intake, gate, hooks = toolbox()
@@ -217,7 +276,7 @@ async def test_oncall_page_waits_for_a_yes_and_tools_stay_on_this_console():
 async def test_the_model_only_gets_tools_the_agents_endpoint_lists():
     box, *_ = toolbox(mcp(specs=[ToolSpec("check_logs_of_channel", "", {"type": "object"})]))
     names = {s.name for s in await box.specs()}
-    assert names == {"ticket_form_update", "cancel_ticket", "check_logs_of_channel"}
+    assert names == {"check_logs_of_channel"}, "no create_ticket on the endpoint: no ticket form either"
     out = await box.call(ToolCall("1", "create_ticket", {}))
     assert "unknown tool" in out["error"]
 
@@ -301,6 +360,28 @@ async def test_session_opens_live_on_speech_with_the_console_prompt_and_fills_th
     await tr.inbox.put(None)
     await task
     assert live.closed
+
+
+async def test_speaking_over_miva_tells_the_browser_to_drop_queued_audio():
+    s, st, tr, responder, _ = await _session()
+    task = asyncio.create_task(s.run())
+    await tr.inbox.put(json.dumps(CTX))
+    await tr.inbox.put(SPEECH)
+    await _settle()
+    live = responder.sessions[0]
+    await live.push(ResponderEvent("audio", pcm=b"\x00\x00" * 2400), ResponderEvent("transcript", text="The CH-04 "))
+    await _settle()
+    assert tr.frames("state")[-1]["state"] == "speaking"
+    await live.push(ResponderEvent("interrupted"), ResponderEvent("input_transcript", text="stop, wait"))
+    await _settle()
+    kinds = [f["type"] for f in tr.sent]
+    assert "interrupted" in kinds and tr.frames("state")[-1]["state"] == "listening"
+    assert kinds.index("interrupted") < kinds.index("transcript"), "the audio stops first"
+    cut = [f for f in tr.frames("transcript") if f["role"] == "miva"]
+    assert cut == [{"type": "transcript", "role": "miva", "text": "The CH-04", "final": False}], "cut off mid-sentence"
+    assert s.interruptions == 1
+    await tr.inbox.put(None)
+    await task
 
 
 async def test_tapping_send_confirms_and_cancel_drops_the_form():

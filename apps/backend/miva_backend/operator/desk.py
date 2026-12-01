@@ -10,12 +10,16 @@ report_incident(report):  (SRE console: no ticket; the SRE raises one separately
 open_bridge(channel):
     no open incident on the channel -> "no_incident" (raise a ticket first)
     it already has a bridge         -> "exists" (never a second bridge)
-    otherwise                       -> the controller starts the meeting manager in the background -> "creating"
+    otherwise                       -> the controller starts the meeting manager; wait up to `bridge_wait_s`
+                                       for it: "ready" (with the Meet link), "failed" (with the reason, e.g.
+                                       Calendar not set up) or, still working, "creating"
+    The caller is told what really happened: a bridge that failed is never reported as on its way.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 
 from miva_contracts.incident import IncidentReport, IncidentReportOutcome, IncidentState
@@ -39,10 +43,11 @@ class OperatorDesk:
         tickets: TicketDesk,
         *,
         triage_wait_s: float = 8.0,
+        bridge_wait_s: float = 20.0,
         poll_s: float = 0.1,
     ) -> None:
         self.store, self.controller, self.tickets = store, controller, tickets
-        self.triage_wait_s, self.poll_s = triage_wait_s, poll_s
+        self.triage_wait_s, self.bridge_wait_s, self.poll_s = triage_wait_s, bridge_wait_s, poll_s
 
     async def _triaged(self, incident_id: str) -> IncidentState | None:
         deadline = time.monotonic() + self.triage_wait_s
@@ -123,11 +128,27 @@ class OperatorDesk:
                 return BridgeResult(
                     status="exists", incident_id=st.incident_id, meet_url=st.bridge.meet_url, detail=st.bridge.status
                 )
-            started = self.controller.start_bridge(st.incident_id, requested_by=req.requested_by)
-            if not started:
+            task = self.controller.start_bridge(st.incident_id, requested_by=req.requested_by)
+            if task is None:
                 return BridgeResult(status="failed", incident_id=st.incident_id, detail="bridges are not available")
             await self.store.add_timeline(st.incident_id, "operator_desk", f"bridge requested by {req.requested_by}")
             log.info("bridge requested from the console")
-            return BridgeResult(
-                status="creating", incident_id=st.incident_id, detail="creating the bridge; MIVA will join"
-            )
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), self.bridge_wait_s)  # still running: it carries on
+            result = await self._bridge_result(st.incident_id)
+            log.info("bridge request answered", extra={"status": result.status})
+            return result
+
+    async def _bridge_result(self, incident_id: str) -> BridgeResult:
+        """What the meeting manager achieved, from the incident state (its `bridge` section and its agent run)."""
+        st = await self.store.get(incident_id)
+        bridge = st.bridge if st else None
+        run = st.agents.get("meeting_manager") if st else None
+        if bridge is not None and bridge.status == "ready":
+            return BridgeResult(status="ready", incident_id=incident_id, meet_url=bridge.meet_url, detail="MIVA joins")
+        if bridge is not None and bridge.status == "awaiting_approval":
+            return BridgeResult(status="creating", incident_id=incident_id, detail="the bridge waits for approval")
+        if (bridge is not None and bridge.status == "failed") or (run and run.status in ("failed", "timed_out")):
+            reason = (bridge.error if bridge and bridge.error else None) or (run.error if run else None) or "failed"
+            return BridgeResult(status="failed", incident_id=incident_id, detail=f"bridge not created: {reason}"[:300])
+        return BridgeResult(status="creating", incident_id=incident_id, detail="creating the bridge; MIVA will join")

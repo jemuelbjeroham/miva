@@ -29,7 +29,7 @@ export function voiceContext(selected: string | null, sources: SourceState[], on
   const alarms: ConsoleAlarm[] = [...shown]
     .sort((a, b) => rank(a) - rank(b))
     .flatMap((s) =>
-      s.alarms.map((a) => ({ source_id: s.id, channel: s.channel, side: s.side, kind: a.kind, severity: a.severity, since: a.since, value: a.value })),
+      s.alarms.map((a) => ({ source_id: s.id, channel: s.channel, side: s.side, kind: a.kind, severity: a.severity, since: a.since, value: a.value, on_air: s.on_air })),
     )
     .slice(0, MAX_VOICE_ALARMS);
   return { console: "operator", ...(selected ? { source_id: selected } : {}), channels, alarms };
@@ -70,7 +70,7 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
   const layout = snap.data?.layout ?? null;
   const onWall = useMemo(() => new Set(layout?.cells.map((c) => c.source_id) ?? []), [layout]);
   const voiceCtx = useMemo(() => voiceContext(selected, sources, onWall), [selected, sources, onWall]);
-  const voiceKey = JSON.stringify([voiceCtx.source_id, voiceCtx.channels, voiceCtx.alarms?.map((a) => [a.source_id, a.kind, a.severity])]);
+  const voiceKey = JSON.stringify([voiceCtx.source_id, voiceCtx.channels, voiceCtx.alarms?.map((a) => [a.source_id, a.kind, a.severity, a.on_air])]);
   // what is on screen (selection, channels, alarms), not every meter tick: the same context for voice and chat
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const screen = useMemo(() => voiceCtx, [voiceKey]);
@@ -167,7 +167,7 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
             {!tiles.length && <p className="empty wall-empty">{view === "alarms" ? "No alarms." : "No tiles yet."}</p>}
           </section>
           <p className="faint small">
-            Tiles mirror the multiviewer layout and its alarms. Pictures are low-rate thumbnails.
+            Tiles mirror the multiviewer layout and its alarms. Select a tile to hear it.
             {sel && (
               <>
                 {" "}

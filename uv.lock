@@ -1556,6 +1556,7 @@ dependencies = [
     { name = "google-cloud-pubsub" },
     { name = "httpx" },
     { name = "miva-contracts" },
+    { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -1565,6 +1566,7 @@ requires-dist = [
     { name = "google-cloud-pubsub", specifier = ">=2.21" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "miva-contracts", editable = "libs/contracts" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 
@@ -1615,6 +1617,15 @@ requires-dist = [
 name = "miva-workspace"
 version = "0.1.0"
 source = { virtual = "." }
+dependencies = [
+    { name = "miva-backend" },
+    { name = "miva-config" },
+    { name = "miva-contracts" },
+    { name = "miva-mcp-server" },
+    { name = "miva-observability" },
+    { name = "miva-simulator" },
+    { name = "miva-voice-agent" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1627,6 +1638,15 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [
+    { name = "miva-backend", editable = "apps/backend" },
+    { name = "miva-config", editable = "libs/config" },
+    { name = "miva-contracts", editable = "libs/contracts" },
+    { name = "miva-mcp-server", editable = "apps/mcp-server" },
+    { name = "miva-observability", editable = "libs/observability" },
+    { name = "miva-simulator", editable = "sim/broadcast-simulator" },
+    { name = "miva-voice-agent", editable = "apps/voice-agent" },
+]
 
 [package.metadata.requires-dev]
 dev = [
