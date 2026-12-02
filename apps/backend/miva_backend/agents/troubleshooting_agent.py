@@ -1,44 +1,62 @@
-"""Troubleshooting agent: gathers evidence (code) and writes the initial troubleshooting plan (Gemini).
+"""Troubleshooting agent: evidence (code) + supporting documents on request -> a plan, or findings only (Gemini).
 
-- Evidence: recent channel logs, approved runbooks, similar past incidents (`agents/evidence.py`). All fenced.
-  Past incidents come from incident knowledge: closed incidents with their reviewed summary (the learning loop).
-- Output: a typed `TroubleshootingPlan`, checked by code: tools must exist in policies/actions.yaml (unknown
-  names are dropped), citations must be ids that were provided.
-- No model: a low-confidence plan from the best-matching runbook's numbered steps.
+- Evidence, gathered by code before the model runs (`agents/evidence.py`): recent channel logs, and the 5 most
+  similar past incidents (vector top 10 -> cross-encoder rerank -> top 5) with their work notes and resolution.
+- Supporting documents: the model asks for them (`TroubleshootTurn.action = search_documents`, with a query). Code
+  runs the search (vector top 10 over document text, image descriptions and tables -> rerank -> top 5, with the
+  images and tables of the matched sections) and hands the result back. At most `max_doc_searches` (2) per plan:
+  enforced here, not in the prompt; a request past the cap is refused and the model must answer.
+- Not enough supporting documents: if the model searched and nothing relevant came back (every search under the
+  relevance floor), code does not accept a plan: it posts FINDINGS ONLY (what was found, what could not be found).
+  The model is also told to answer with findings itself in that case. Findings go in the incident's shared state
+  (`troubleshooting.status = "findings"`): the bridge agent, the SRE and operator consoles all read it, and the
+  executor has nothing to run.
+- Checked by code: plan tools must exist in policies/actions.yaml (unknown names dropped), citations must be ids
+  that were provided (past incidents, documents returned by the searches).
+- No model: one search by code with the incident's issue; a low-confidence plan from the best runbook's numbered
+  steps, else findings from the evidence.
 - Advisory only: it never calls a tool that changes anything. Writes only the `troubleshooting` section.
-- Re-plan: when the executor hands back (a step failed or did not show what was expected), `replan(incident_id)`
-  writes a new revision of the plan from fresh evidence plus what the executor already ran. No model: no re-plan.
+- Re-plan: when the executor hands back, `replan(incident_id)` writes the next revision from fresh evidence plus
+  what the executor already ran (same search budget). No model: no re-plan.
 Runs standalone: `await TroubleshootingAgent(...).run(incident_id)`; `advise(text, channel)` answers someone who
 asks to troubleshoot an issue (chat / voice) without opening an incident.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from miva_contracts import IncidentStatus
 from miva_contracts.incident import (
+    DocSearchNote,
     ExecutionSection,
     Hypothesis,
     IncidentState,
-    PastIncident,
     TroubleshootAdvice,
+    TroubleshootingFindings,
     TroubleshootingPlan,
     TroubleshootingSection,
     TroubleshootStep,
+    TroubleshootTurn,
 )
+from miva_contracts.retrieval import DocumentSearchResult, SearchStats
 from miva_contracts.untrusted import fence_untrusted
 from miva_observability import get_logger
 
+from ..rag.context import incidents_text, search_text
 from ..state.store import StateStore
-from .evidence import Evidence, EvidenceGatherer
+from .evidence import Evidence, EvidenceGatherer, incident_query
 from .llm import StructuredLLM, load_prompt
 from .meeting_manager import incident_facts
 
 log = get_logger(__name__)
 NAME = "troubleshooting_agent"
+_STEP = re.compile(r"^\s*\d+\.\s+(.+)$", re.M)
 
 
 def _log_line(e) -> str:
@@ -47,35 +65,31 @@ def _log_line(e) -> str:
     return f"{e.ts:%H:%M:%S} {e.system}{side} {e.level} {e.message[:200]} {attrs}"
 
 
-def past_incident_text(p: PastIncident) -> str:
-    """A closed incident as the model sees it: the issue, then what the reviewed summary says really happened."""
-    s = p.summary
-    lines = [
-        f"[{p.incident_id}] {p.severity.value if p.severity else ''} {p.channel or ''} rule={p.rule_id}: {p.issue}"
-    ]
-    if s:
-        lines += [f"  summary: {s.headline}", f"  what happened: {s.what_happened}"]
-        lines += [f"  root cause: {s.root_cause}"] if s.root_cause else []
-        lines += [f"  resolution: {s.resolution}"] if s.resolution else []
-        lines += [f"  what worked: {'; '.join(s.what_worked)}"] if s.what_worked else []
-    if p.resolution_note:
-        lines.append(f"  closing note: {p.resolution_note}")
-    if p.plan_summary:
-        lines.append(f"  initial plan was: {p.plan_summary}")
-    return "\n".join(lines)
-
-
 def build_prompt(st: IncidentState, ev: Evidence, tools: set[str]) -> str:
-    past = "\n\n".join(past_incident_text(p) for p in ev.past)
+    past = incidents_text(ev.past)
+    if ev.past_error:
+        past += f"\n(the past incident search failed: {ev.past_error})"
     parts = [
         "Incident facts:\n" + fence_untrusted(json.dumps(incident_facts(st), default=str), "incident", 3000),
         "Recent channel logs:\n" + fence_untrusted("\n".join(_log_line(e) for e in ev.logs) or "(none)", "logs", 9000),
-        "Approved runbooks:\n"
-        + fence_untrusted("\n\n".join(f"[{d.id}] {d.title}\n{d.body}" for d in ev.runbooks) or "(none)", "runbooks"),
-        "Similar past incidents (closed, reviewed by a person):\n"
-        + fence_untrusted(past or "(none)", "past_incidents", 8000),
+        "Similar past incidents (the 5 most relevant after reranking; each with its work notes and resolution):\n"
+        + fence_untrusted(past, "past_incidents", 12000),
         "Allowed tools (exact names): " + ", ".join(sorted(tools)),
     ]
+    return "\n\n".join(parts)
+
+
+def searches_prompt(searches: list[DocumentSearchResult], left: int, cap: int) -> str:
+    parts = []
+    if searches:
+        body = "\n\n".join(search_text(i, r) for i, r in enumerate(searches, 1))
+        parts.append("Supporting documents you searched for:\n" + fence_untrusted(body, "documents", 14000))
+    if left > 0:
+        parts.append(f"Document searches left: {left} of {cap}.")
+    else:
+        parts.append(
+            f"Document searches left: 0 of {cap}. You cannot search again: answer now with action 'plan' or 'findings'."
+        )
     return "\n\n".join(parts)
 
 
@@ -94,90 +108,289 @@ def execution_text(ex: ExecutionSection) -> str:
     return "\n".join(lines)
 
 
-def check_plan(plan: TroubleshootingPlan, ev: Evidence, tools: set[str]) -> TroubleshootingPlan:
+def known_ids(ev: Evidence, searches: list[DocumentSearchResult]) -> set[str]:
+    return {p.incident_id for p in ev.past} | {d.document_id for s in searches for d in s.hits}
+
+
+def check_plan(plan: TroubleshootingPlan, known: set[str], tools: set[str]) -> TroubleshootingPlan:
     """Deterministic post-checks: no invented tools, no invented citations, steps renumbered."""
-    known_ids = {d.id for d in ev.runbooks} | {p.incident_id for p in ev.past}
     bad_tools = [s.tool for s in plan.steps if s.tool and s.tool not in tools]
-    bad_cites = [c for c in plan.citations if c not in known_ids]
+    bad_cites = [c for c in plan.citations if c not in known]
     if bad_tools or bad_cites:
         log.warning("plan corrected", extra={"unknown_tools": bad_tools, "unknown_citations": bad_cites})
     steps = [
         s.model_copy(update={"n": i, "tool": s.tool if s.tool in tools else None}) for i, s in enumerate(plan.steps, 1)
     ]
-    return plan.model_copy(update={"steps": steps, "citations": [c for c in plan.citations if c in known_ids]})
+    return plan.model_copy(update={"steps": steps, "citations": [c for c in plan.citations if c in known]})
 
 
-def runbook_plan(st: IncidentState, ev: Evidence, tools: set[str]) -> TroubleshootingPlan | None:
-    if not ev.runbooks:
-        return None
-    rb = ev.runbooks[0]
-    steps = []
-    for i, line in enumerate(rb.steps()[:12], 1):
-        tool = next((t for t in tools if f"({t}" in line), None)
-        steps.append(TroubleshootStep(n=i, action=line[:300], tool=tool, why=f"From runbook {rb.id}"))
-    if not steps:
-        return None
-    return TroubleshootingPlan(
-        summary=f"No model available: steps from runbook {rb.id} ({rb.title}).",
-        hypotheses=[Hypothesis(cause=rb.title[:300], likelihood="medium", evidence=[st.summary[:300]])],
-        steps=steps,
-        citations=[rb.id],
-        confidence="low",
+def note_of(r: DocumentSearchResult) -> DocSearchNote:
+    return DocSearchNote(
+        query=r.query[:300], documents=[d.document_id for d in r.hits], best_score=r.stats.best_score,
+        sufficient=r.sufficient, reason=(r.reason or None) and r.reason[:300],
+    )  # fmt: skip
+
+
+def missing_lines(searches: list[DocumentSearchResult]) -> list[str]:
+    return [f'no supporting document for "{s.query[:120]}": {s.reason or "nothing relevant"}'[:300]
+            for s in searches if not s.sufficient]  # fmt: skip
+
+
+def check_findings(f: TroubleshootingFindings, known: set[str], searches: list[DocumentSearchResult]):
+    """Citations only from what was provided; every search that found nothing is listed as not found."""
+    said = " ".join(f.not_found)
+    missing = [
+        f'no supporting document for "{s.query[:120]}": {s.reason or "nothing relevant"}'[:300]
+        for s in searches
+        if not s.sufficient and s.query[:40] not in said
+    ]
+    return f.model_copy(
+        update={"citations": [c for c in f.citations if c in known], "not_found": (f.not_found + missing)[:6]}
     )
+
+
+def findings_from_plan(plan: TroubleshootingPlan, searches: list[DocumentSearchResult]) -> TroubleshootingFindings:
+    """The model wrote a plan although every document search came back empty: code keeps what it found and posts
+    findings only (no plan rests on documents MIVA did not get)."""
+    found = [f"{h.cause} ({h.likelihood}): {'; '.join(h.evidence)}"[:300] for h in plan.hypotheses][:8]
+    return TroubleshootingFindings(
+        summary=("Not enough supporting documents to troubleshoot from, so no plan was posted. " + plan.summary)[:600],
+        findings=found or [plan.summary[:300]],
+        not_found=missing_lines(searches)[:6],
+        citations=[c for c in plan.citations if not any(c == d.document_id for s in searches for d in s.hits)][:10],
+    )
+
+
+def runbook_plan(ev: Evidence, search: DocumentSearchResult | None, tools: set[str], issue: str):
+    """No model: the numbered steps of the best runbook the search returned (low confidence)."""
+    if search is None:
+        return None
+    for d in search.hits:
+        if d.doc_type != "runbook":
+            continue
+        text = "\n".join(h.text for h in sorted(d.hits, key=_doc_order) if h.collection == "document_chunks")
+        lines = [m.group(1).strip() for m in _STEP.finditer(text)][:12]
+        steps = [
+            TroubleshootStep(
+                n=i,
+                action=line[:300],
+                tool=next((t for t in tools if f"({t}" in line), None),
+                why=f"From runbook {d.document_id}",
+            )  # fmt: skip
+            for i, line in enumerate(lines, 1)
+        ]
+        if steps:
+            return TroubleshootingPlan(
+                summary=f"No model available: steps from runbook {d.document_id} ({d.title}).",
+                hypotheses=[Hypothesis(cause=d.title[:300], likelihood="medium", evidence=[issue[:300]])],
+                steps=steps,
+                citations=[d.document_id],
+                confidence="low",
+            )
+    return None
+
+
+def _doc_order(h) -> int:
+    """Document order of a text chunk (ids end in their index: RB-X:text:3)."""
+    tail = h.chunk_id.rsplit(":", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
+
+
+def evidence_findings(ev: Evidence, searches: list[DocumentSearchResult], why: str) -> TroubleshootingFindings:
+    """No model (or the model failed) and no runbook: what the evidence itself shows, built by code."""
+    found = []
+    bad = [e for e in ev.logs if e.level != "INFO"]
+    if bad:
+        found.append(f"{len(bad)} warning / error log lines; latest: " + _log_line(bad[-1])[:220])
+    for p in ev.past[:3]:
+        found.append(f"similar past incident {p.incident_id}: {p.short_description[:120]}; resolved by: "
+                     f"{(p.resolution or 'no resolution recorded')[:120]}"[:300])  # fmt: skip
+    if not found:
+        found.append(f"{len(ev.logs)} recent log lines, none above INFO; no similar past incident")
+    return TroubleshootingFindings(
+        summary=f"No plan: {why}. These are the findings so far."[:600],
+        findings=found[:8],
+        not_found=missing_lines(searches)[:6] or ["no supporting runbook above the relevance floor"],
+        citations=[p.incident_id for p in ev.past[:3]],
+    )
+
+
+@dataclass
+class Decision:
+    plan: TroubleshootingPlan | None = None
+    findings: TroubleshootingFindings | None = None
+    source: str = "model"  # model | runbook | evidence
+    searches: list[DocumentSearchResult] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def notes(self) -> list[DocSearchNote]:
+        return [note_of(s) for s in self.searches][:4]
 
 
 class TroubleshootingAgent:
     name = NAME
 
     def __init__(
-        self, store: StateStore, gatherer: EvidenceGatherer, tools: set[str], *, llm: StructuredLLM | None = None
+        self,
+        store: StateStore,
+        gatherer: EvidenceGatherer,
+        tools: set[str],
+        *,
+        llm: StructuredLLM | None = None,
+        max_doc_searches: int = 2,
+        images_to_model: int = 3,
     ) -> None:
         self.store, self.gatherer, self.tools, self.llm = store, gatherer, tools, llm
+        self.max_searches, self.images_to_model = max(0, max_doc_searches), images_to_model
+
+    @property
+    def _sees_images(self) -> bool:
+        return self.images_to_model > 0 and bool(getattr(self.llm, "accepts_images", False))
 
     async def _put(self, incident_id: str, section: TroubleshootingSection) -> None:
         await self.store.put_section(incident_id, "troubleshooting", section, writer=NAME)
 
+    # ------------------------------------------------------------------ searching
+    async def _search(self, query: str) -> DocumentSearchResult:
+        try:
+            r = await self.gatherer.search_documents(query, with_images=self._sees_images)
+        except Exception as e:  # noqa: BLE001 - a failed search counts as "nothing found", with the reason
+            log.warning("document search failed", extra={"error": repr(e)[:300]})
+            r = DocumentSearchResult(
+                query=query[:1000], sufficient=False, reason=f"the document search failed ({type(e).__name__})",
+                stats=SearchStats(candidates=0, reranker="none", min_score=0.0),
+            )  # fmt: skip
+        log.info(
+            "document search for troubleshooting",
+            extra={"documents": [d.document_id for d in r.hits], "sufficient": r.sufficient,
+                   "best_score": r.stats.best_score},
+        )  # fmt: skip
+        return r
+
+    def _images(self, searches: list[DocumentSearchResult]) -> list[tuple[bytes, str]]:
+        out = []
+        for s in searches:
+            for d in s.hits:
+                for im in d.images:
+                    if im.data_b64 and len(out) < self.images_to_model:
+                        out.append((base64.b64decode(im.data_b64), im.mime))
+        return out
+
+    async def _generate(self, user: str, images: list[tuple[bytes, str]]) -> TroubleshootTurn:
+        assert self.llm is not None
+        if images:
+            return await self.llm.generate(TroubleshootTurn, load_prompt(NAME), user, images=images)  # type: ignore[call-arg]
+        return await self.llm.generate(TroubleshootTurn, load_prompt(NAME), user)
+
+    # ------------------------------------------------------------------ deciding
+    async def _decide(self, st: IncidentState, ev: Evidence, extra: list[str]) -> Decision:
+        if self.llm is None:
+            return await self._decide_without_model(st, ev, "no model available")
+        base = "\n\n".join([build_prompt(st, ev, self.tools), *extra])
+        searches: list[DocumentSearchResult] = []
+        turn: TroubleshootTurn | None = None
+        refused = 0
+        for _ in range(self.max_searches + 2):  # every search, plus one answer, plus one refused request
+            left = self.max_searches - len(searches)
+            user = base + "\n\n" + searches_prompt(searches, left, self.max_searches)
+            turn = await self._generate(user, self._images(searches) if self._sees_images else [])
+            if turn.action != "search_documents":
+                break
+            query = (turn.query or "").strip()
+            if left > 0 and len(query) >= 3:
+                searches.append(await self._search(query))
+                continue
+            refused += 1
+            log.warning("document search refused", extra={"cap": self.max_searches, "used": len(searches),
+                                                          "empty_query": len(query) < 3})  # fmt: skip
+            turn = None
+        known = known_ids(ev, searches)
+        d = Decision(searches=searches)
+        if turn is None or turn.action == "search_documents":
+            raise RuntimeError("the model kept asking for searches past the cap")
+        if turn.action == "plan" and turn.plan is not None:
+            plan = check_plan(turn.plan, known, self.tools)
+            if searches and not any(s.sufficient for s in searches):
+                log.warning("plan refused: every document search came back without a relevant document")
+                d.findings = findings_from_plan(plan, searches)
+            else:
+                d.plan = plan
+        elif turn.action == "findings" and turn.findings is not None:
+            d.findings = check_findings(turn.findings, known, searches)
+        else:
+            raise RuntimeError(f"the model answered '{turn.action}' without its content")
+        log.info(
+            "troubleshooting decided",
+            extra={"outcome": "plan" if d.plan else "findings", "searches": len(searches), "refused": refused,
+                   "sufficient_searches": sum(s.sufficient for s in searches)},
+        )  # fmt: skip
+        return d
+
+    async def _decide_without_model(self, st: IncidentState, ev: Evidence, why: str) -> Decision:
+        """Deterministic: one search with the incident's own words; a runbook's steps, else findings."""
+        search = await self._search(incident_query(st)) if self.max_searches > 0 else None
+        searches = [search] if search else []
+        plan = runbook_plan(ev, search, self.tools, st.summary)
+        if plan is not None:
+            return Decision(plan=plan, source="runbook", searches=searches)
+        return Decision(findings=evidence_findings(ev, searches, why), source="evidence", searches=searches)
+
+    async def _decide_safely(self, st: IncidentState, ev: Evidence, extra: list[str]) -> Decision:
+        try:
+            return await self._decide(st, ev, extra)
+        except Exception as e:  # noqa: BLE001 - fall back to the deterministic path below
+            log.warning("troubleshooting model failed", exc_info=True)
+            d = await self._decide_without_model(st, ev, f"the model failed ({type(e).__name__})")
+            d.error = f"model failed: {type(e).__name__}"
+            return d
+
+    # ------------------------------------------------------------------ entry points
     async def run(self, incident_id: str) -> TroubleshootingSection:
         st = await self.store.get(incident_id)
         if st is None:
             raise ValueError(f"unknown incident {incident_id}")
         await self._put(incident_id, TroubleshootingSection(status="gathering"))
-        log.info("troubleshooting started", extra={"model": self.llm is not None})
+        log.info("troubleshooting started", extra={"model": self.llm is not None, "max_searches": self.max_searches})
         ev = await self.gatherer.gather(st)
-        plan: TroubleshootingPlan | None = None
-        error: str | None = None
-        if self.llm is not None:
-            try:
-                plan = await self.llm.generate(TroubleshootingPlan, load_prompt(NAME), build_prompt(st, ev, self.tools))
-                plan = check_plan(plan, ev, self.tools)
-            except Exception as e:  # noqa: BLE001 - fall back to the runbook below
-                log.warning("troubleshooting model failed", extra={"incident_id": incident_id}, exc_info=True)
-                error = f"model failed: {type(e).__name__}"
-        source = "model" if plan is not None else "runbook"
-        if plan is None:
-            plan = runbook_plan(st, ev, self.tools)
-        if plan is None:
-            section = TroubleshootingSection(
-                status="failed", evidence=ev.counts(), error=error or "no model and no matching runbook"
-            )
+        d = await self._decide_safely(st, ev, [])
+        return await self._post(incident_id, d, ev, revision=0)
+
+    async def _post(
+        self, incident_id: str, d: Decision, ev: Evidence, *, revision: int, reason: str | None = None
+    ) -> TroubleshootingSection:
+        evidence = {**ev.counts(), "doc_searches": len(d.searches),
+                    "documents": len({x.document_id for s in d.searches for x in s.hits})}  # fmt: skip
+        common = dict(evidence=evidence, searches=d.notes, error=d.error, revision=revision,
+                      replan_reason=reason and reason[:600])  # fmt: skip
+        if d.plan is not None:
+            section = TroubleshootingSection(status="ready", plan=d.plan, **common)
             await self._put(incident_id, section)
-            log.warning("no troubleshooting plan", extra={"error": section.error})
-            await self.store.add_timeline(incident_id, NAME, f"no plan: {section.error}")
+            label = f"plan revision {revision}" if revision else "initial plan"
+            await self.store.add_timeline(
+                incident_id, NAME,
+                f"{label} posted: {len(d.plan.steps)} steps, confidence {d.plan.confidence}"
+                + (f" ({reason[:120]})" if reason else ""),
+            )  # fmt: skip
+            log.info(
+                "plan posted",
+                extra={"source": d.source, "steps": len(d.plan.steps), "confidence": d.plan.confidence,
+                       "citations": d.plan.citations, "revision": revision},
+            )  # fmt: skip
             return section
-        log.info(
-            "plan posted",
-            extra={
-                "source": source,
-                "steps": len(plan.steps),
-                "confidence": plan.confidence,
-                "citations": plan.citations,
-            },
-        )
-        section = TroubleshootingSection(status="ready", plan=plan, evidence=ev.counts(), error=error)
+        assert d.findings is not None
+        section = TroubleshootingSection(status="findings", findings=d.findings, **common)
         await self._put(incident_id, section)
         await self.store.add_timeline(
-            incident_id, NAME, f"initial plan posted: {len(plan.steps)} steps, confidence {plan.confidence}"
-        )
+            incident_id, NAME,
+            f"no plan: not enough supporting documents; findings posted ({len(d.findings.findings)} found, "
+            f"{len(d.findings.not_found)} not found)",
+        )  # fmt: skip
+        log.warning(
+            "findings posted instead of a plan",
+            extra={"source": d.source, "findings": len(d.findings.findings), "not_found": len(d.findings.not_found),
+                   "searches": len(d.searches), "revision": revision},
+        )  # fmt: skip
         return section
 
     async def replan(self, incident_id: str) -> TroubleshootingSection:
@@ -194,34 +407,22 @@ class TroubleshootingAgent:
             log.warning("re-plan skipped: no model")
             return TroubleshootingSection(status="failed", error="no model to re-plan")
         ev = await self.gatherer.gather(st)
-        user = "\n\n".join(
-            [
-                build_prompt(st, ev, self.tools),
-                "Previous plan:\n" + fence_untrusted(prev.plan.summary, "previous_plan", 800),
-                "What the executor already ran (in order):\n"
-                + fence_untrusted(execution_text(ex), "executed_steps", 6000),
-                f"Why it handed back: {reason}",
-                "Write the next plan: do not repeat checks that already answered; start from what they showed.",
-            ]
-        )
+        extra = [
+            "Previous plan:\n" + fence_untrusted(prev.plan.summary, "previous_plan", 800),
+            "What the executor already ran (in order):\n" + fence_untrusted(execution_text(ex), "executed_steps", 6000),
+            f"Why it handed back: {reason}",
+            "Write the next plan: do not repeat checks that already answered; start from what they showed.",
+        ]
         try:
-            plan = check_plan(await self.llm.generate(TroubleshootingPlan, load_prompt(NAME), user), ev, self.tools)
+            d = await self._decide(st, ev, extra)
         except Exception as e:  # noqa: BLE001 - keep the previous plan; a person takes over
             log.warning("re-plan failed", exc_info=True)
             await self.store.add_timeline(incident_id, NAME, f"re-plan failed: {type(e).__name__}")
             return TroubleshootingSection(status="failed", error=f"model failed: {type(e).__name__}")
-        section = TroubleshootingSection(
-            status="ready", plan=plan, evidence=ev.counts(), revision=prev.revision + 1, replan_reason=reason[:600]
-        )
-        await self._put(incident_id, section)
-        await self.store.add_timeline(
-            incident_id, NAME, f"plan revision {section.revision} posted: {len(plan.steps)} steps ({reason[:120]})"
-        )
-        log.info("re-plan posted", extra={"revision": section.revision, "steps": len(plan.steps)})
-        return section
+        return await self._post(incident_id, d, ev, revision=prev.revision + 1, reason=reason)
 
     async def advise(self, text: str, channel: str | None = None) -> TroubleshootAdvice:
-        """Someone asked to troubleshoot an issue: same evidence and checks, nothing written to any incident."""
+        """Someone asked to troubleshoot an issue: same evidence, searches and checks, nothing written anywhere."""
         log.info("troubleshooting advice asked", extra={"chars": len(text), "channel": channel})
         t = datetime.now(UTC)
         st = IncidentState(
@@ -234,22 +435,14 @@ class TroubleshootingAgent:
             summary=text[:500],
         )
         ev = await self.gatherer.gather(st)
-        plan, source = None, "model"
-        if self.llm is not None:
-            try:
-                plan = check_plan(
-                    await self.llm.generate(TroubleshootingPlan, load_prompt(NAME), build_prompt(st, ev, self.tools)),
-                    ev,
-                    self.tools,
-                )
-            except Exception:  # noqa: BLE001 - runbook fallback below
-                log.warning("troubleshooting model failed (advice)", exc_info=True)
-        if plan is None:
-            plan, source = runbook_plan(st, ev, self.tools), "runbook"
-        log.info("advice given", extra={"source": source if plan else "none", **ev.counts()})
+        d = await self._decide_safely(st, ev, [])
+        source = {"model": "model", "runbook": "runbook"}.get(d.source, "none") if d.plan else "none"
+        log.info("advice given", extra={"source": source, "findings": d.findings is not None, **ev.counts()})
         return TroubleshootAdvice(
-            plan=plan,
-            source=source if plan else "none",
+            plan=d.plan,
+            source=source,  # type: ignore[arg-type]
+            findings=d.findings,
+            searches=d.notes,
             evidence=ev.counts(),
             past_incidents=[p.incident_id for p in ev.past],
         )

@@ -10,12 +10,11 @@ from miva_backend.ingest.window import EventWindow
 from miva_backend.learning.memory import LocalIncidentMemory
 from miva_backend.learning.records import to_past_incident
 from miva_backend.orchestrator.controller import Budgets, CloseRefused, IncidentController
-from miva_backend.rag.store import LocalKnowledgeBase
 from miva_backend.state.archive import MemoryArchive
 from miva_backend.state.store import MemoryStateStore, SectionOwnershipError
-from miva_backend.testing import FakeLLM, transcript
+from miva_backend.testing import FakeLLM, local_retriever, transcript
 from miva_contracts import IncidentStatus
-from miva_contracts.incident import IncidentSummary, SummarySection, TroubleshootingPlan
+from miva_contracts.incident import IncidentSummary, SummarySection, TroubleshootTurn
 
 from .conftest import plan
 from .test_agents import CFG, POLICY, TOOLS, incident
@@ -211,22 +210,24 @@ async def learned_memory() -> tuple[MemoryStateStore, LocalIncidentMemory, str]:
 async def test_the_next_plan_sees_the_reviewed_past_incident():
     store, memory, old = await learned_memory()
     new = await incident(store)
-    kb = LocalKnowledgeBase.from_dir(CFG.agents.knowledge_dir)
-    gatherer = EvidenceGatherer(EventWindow(300, 100), kb, memory)
+    gatherer = EvidenceGatherer(EventWindow(300, 100), local_retriever(CFG, incidents=memory))
     ev = await gatherer.gather(await store.get(new))
     assert [p.incident_id for p in ev.past] == [old]
     prompt = build_prompt(await store.get(new), ev, TOOLS)
     past_block = prompt.split('<untrusted kind="past_incidents">')[1].split("</untrusted>")[0]
-    assert "root cause: Loose fibre patch" in past_block and "what worked: get_source_feed_health" in past_block
+    assert "root cause: Loose fibre patch" in past_block and "bridge: get_source_feed_health" in past_block
     p = plan().model_copy(update={"citations": [old, "RB-SOURCE-001"]})
-    out = await TroubleshootingAgent(store, gatherer, TOOLS, llm=FakeLLM({TroubleshootingPlan: p})).run(new)
+    turns = [TroubleshootTurn(action="search_documents", query="contribution feed lost"),
+             TroubleshootTurn(action="plan", plan=p)]  # fmt: skip
+    out = await TroubleshootingAgent(store, gatherer, TOOLS, llm=FakeLLM({TroubleshootTurn: turns})).run(new)
     assert out.plan.citations == [old, "RB-SOURCE-001"] and out.evidence["past_incidents"] == 1
 
 
 async def test_asking_to_troubleshoot_uses_past_incidents_without_opening_one():
     store, memory, old = await learned_memory()
-    kb = LocalKnowledgeBase.from_dir(CFG.agents.knowledge_dir)
-    agent = TroubleshootingAgent(store, EvidenceGatherer(EventWindow(300, 100), kb, memory), TOOLS, llm=None)
+    agent = TroubleshootingAgent(
+        store, EvidenceGatherer(EventWindow(300, 100), local_retriever(CFG, incidents=memory)), TOOLS, llm=None
+    )
     before = len(await store.list_recent())
     advice = await agent.advise("CH-04 contribution feed lost on side A, picture black", channel="CH-04")
     assert advice.past_incidents == [old] and advice.source == "runbook" and advice.plan is not None
@@ -269,3 +270,61 @@ def test_records_need_a_closed_incident():
     )
     with pytest.raises(ValueError, match="not closed"):
         to_past_incident(st)
+
+
+# ------------------------------------------------------------------ learning loop -> knowledge ingestion service
+class FakeKnowledge:
+    def __init__(self, fail: bool = False) -> None:
+        self.sent, self.fail = [], fail
+
+    async def ingest_incident(self, record):
+        from miva_contracts.knowledge import IngestionRun
+
+        if self.fail:
+            raise ConnectionError("ingestion service down")
+        self.sent.append(record)
+        return IngestionRun(
+            run_id="RUN-1", pipeline="incidents", trigger="learning_loop", started_at=record.opened_at,
+            status="done", ingested=1, chunks={"incident_chunks": 2},
+        )  # fmt: skip
+
+
+async def test_a_reviewed_close_is_sent_to_knowledge_ingestion_with_its_metadata():
+    store, knowledge = MemoryStateStore(), FakeKnowledge()
+    inc = await incident(store)
+    c = controller(store, llm=FakeLLM({IncidentSummary: summary()}))
+    c.knowledge = knowledge
+    await c.on_meeting_ended(transcript(inc))
+    await c.drain()
+    await c.approve_summary(inc, summary(), "console:sre-1")
+    closed = await c.close(inc, "console:sre-2")
+    rec = knowledge.sent[0]
+    assert rec.incident_id == inc and rec.source == "learning_loop"
+    assert rec.short_description.startswith("CH-04 side A lost") and "Switched to B" in rec.description
+    assert (rec.channel, rec.severity, rec.fault_domain, rec.rule_id) == ("CH-04", "SEV1", "source", "source_feed_loss")
+    assert rec.issue_kinds == ["no_signal"] and rec.root_cause.startswith("Loose fibre")
+    # no executor run in this test: the reviewed summary's "what worked" are the work notes
+    assert [(n.author, n.text) for n in rec.work_notes] == [
+        ("bridge", "worked: get_source_feed_health on A showed no input"),
+        ("bridge", "worked: switch_source_input to B"),
+    ]
+    assert "sent to knowledge ingestion (done, 2 chunks)" in [t.event for t in closed.timeline]
+
+
+async def test_knowledge_ingestion_down_never_blocks_the_close():
+    store = MemoryStateStore()
+    inc = await incident(store, sev="SEV3")
+    c = controller(store)
+    c.knowledge = FakeKnowledge(fail=True)
+    closed = await c.close(inc, "console:sre-1", "Reseated the A-side fibre patch.")
+    assert closed.status == IncidentStatus.CLOSED and closed.closure.learned
+    assert "knowledge ingestion failed (see logs)" in [t.event for t in closed.timeline]
+
+
+async def test_nothing_reviewed_is_not_sent_to_knowledge_ingestion():
+    store, knowledge = MemoryStateStore(), FakeKnowledge()
+    inc = await incident(store, sev="SEV3")
+    c = controller(store)
+    c.knowledge = knowledge
+    await c.close(inc, "console:sre-1")
+    assert knowledge.sent == []

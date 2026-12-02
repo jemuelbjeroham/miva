@@ -12,7 +12,7 @@
      ingest + detectors -> graph.py (LangGraph)          dispatcher: policy · approvals · kill switch
      Severity (Jev) -> Router (Jev) -> Planner             · limits · audit
        (Gemini + RAG) -> Executor (small Gemini)          adapters -> simulator / pager / Meet / chat
-     Scribe (learning loop) · RAG (Firestore vector)         |
+     Scribe (learning loop) · RAG (Neo4j vectors + graph)    |
      Meet REST (create bridge, transcripts)                  v
         ^                                   Broadcast simulator (sim/broadcast-simulator)
         +------------- Pub/Sub logs ------------------------+
@@ -25,7 +25,12 @@
 | backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
 | backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
 | backend → Firestore | Firestore API | incident history (`IncidentState`, again on close with summary + closure) |
-| backend → incident knowledge | `IncidentMemory` port (local JSONL now; RAG later) | `PastIncident`: issue + approved summary + metadata of closed, reviewed incidents |
+| backend → incident knowledge | `IncidentMemory` port (local JSONL; the fallback when no Neo4j) | `PastIncident`: issue + approved summary + metadata of closed, reviewed incidents |
+| backend → Neo4j (retrieval) | bolt (`libs/graph`), read transactions (`rag/neo4j_index.py`) | Cypher 25 vector `SEARCH` per collection with the access filter in the query; incidents + `WorkNote`s; `DocImage` / `DocTable` of matched sections |
+| MCP → backend (retrieval) | HTTP `POST /knowledge/search/incidents`, `/knowledge/search/documents` + `MEET_BOT_TOKEN` | `IncidentSearchRequest` / `DocumentSearchRequest` (`caller` = the MCP endpoint's agent) → `IncidentSearchResult` / `DocumentSearchResult` |
+| backend → ingestion | HTTP `POST /ingest/incidents?trigger=learning_loop` + `MEET_BOT_TOKEN` (best effort on close) | `IncidentRecord` → `IngestionRun` |
+| ingestion → Neo4j | bolt (`libs/graph`), one write transaction per source | graph + 4 vector collections: `incident_chunks`, `document_chunks`, `image_descriptions`, `table_chunks` |
+| ingestion → Gemini | google-genai | `gemini-embedding-2` (768-d) for every chunk; `gemini_image_description_model` reads document images into text |
 | voice agent → backend | HTTP `POST /meetings/transcript` + `MEET_BOT_TOKEN` | `MeetingTranscript` when MIVA leaves a bridge (names and roles, no addresses) |
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
@@ -159,6 +164,49 @@ so the first time one happens MIVA does not auto-detect it: the operator sees th
 MIVA, and the SRE fixes it on the bridge with `restart_pod`. The learning loop then turns the reviewed incident into
 a rule.
 
+## Knowledge ingestion (apps/ingestion, see its README)
+Two pipelines into one Neo4j graph:
+- **Past incidents:** only `short_description` and `description` are recursively chunked and embedded. Every other
+  detail is a property or relation of the Incident node.
+- **Documents:** each document is split into text (semantic chunks), images (raw bytes in the graph, Gemini's
+  description embedded) and tables (rows in the graph, row groups embedded).
+
+Deterministic tagging links every chunk to Channel, Issue, System and Incident nodes, which is how documents relate
+to incidents. Every chunk carries filter metadata and `labels` and `eval_split` for retrieval evals.
+
+The ingestion service is separate: people and scripts call it or its CLI, and the backend's learning loop calls it
+when a reviewed incident closes (with the incident's work notes: what the executor ran and saw, what the reviewed
+summary says worked). Every chunk, Document, image and table carries an `access_level` (front matter or a
+`<file>.meta.yaml` sidecar, else the default for its `doc_type`).
+
+## Knowledge retrieval (backend `rag/`)
+One retriever (`rag/retriever.py`), two searches, the same steps:
+
+    query ─▶ caller's access levels (policies/knowledge_access.yaml) ─▶ vector top 10 (access filter in the query)
+          ─▶ cross-encoder rerank (local, `rerank_model`; lexical fallback) ─▶ drop chunks under the relevance floor
+          ─▶ top 5 sources ─▶ gather by metadata: incidents' work notes + resolution | documents' section images + tables
+
+- **Past incidents** (`search_incidents`): the troubleshooting agent's evidence, gathered by code before the model
+  runs (`agents/evidence.py`). Context assembly (`rag/context.py`): issue, description, work notes in order, root
+  cause, resolution, documents it was resolved with.
+- **Documents** (`search_documents`): the troubleshooting agent asks for them itself (`TroubleshootTurn`), at most
+  `agents.max_doc_searches` (2) times per plan, enforced in code. Document text, image descriptions and table rows
+  are searched together. Each hit document comes back with the images and tables of the sections that matched
+  (the raw images go to the model too, up to `agents.doc_images_to_model`).
+- **Not enough supporting documents:** if the agent searched and nothing reached the relevance floor, code refuses a
+  plan and posts **findings only** (`troubleshooting.status = "findings"`: what it found, what it could not find).
+  The executor has nothing to run. The findings are in the shared incident state, so the bridge agent (incident
+  brief), the SRE and operator consoles (voice context) and their chat all see them.
+- **Access:** `caller` is set by code from the transport: `system` (MIVA's own workflow: every level), `sre` /
+  `operator` (the console's MCP endpoint). A signed-in seat's role narrows it further. Operators never receive
+  engineering documents (runbooks, vendor notes); only MIVA's own workflow reads `restricted`.
+- **Console tools:** `search_past_incidents` and `search_documents` (MCP, read-only), on both consoles, voice and
+  chat. The model never chooses the caller: it is not a tool argument.
+- **Index:** `Neo4jKnowledgeIndex` when Neo4j and Gemini are configured, else `LocalKnowledgeIndex` (runbook files +
+  local incident memory). `MemoryKnowledgeIndex` serves tests and the offline retrieval eval.
+- **Evals:** `evals/ranking.py` is the metrics adapter (recall@k, precision@k, nDCG@k, MRR, hit@k, graded relevance
+  from ids or the chunks' eval labels, TREC run / qrels export); `make eval COMPONENT=retrieval [MODE=live]`.
+
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine
    (`policies/detection_rules.yaml`, no LLM) → `Signal`. One signal per (rule, channel) per cooldown.
@@ -168,7 +216,8 @@ a rule.
    table in code picks SEV1–4; unsettled → Gemini → conservative label; never below the rule's floor.
 4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
    `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
-   (logs + runbooks + past incidents → checked `TroubleshootingPlan`).
+   (logs + the 5 most similar past incidents with work notes + up to 2 document searches → checked
+   `TroubleshootingPlan`, or findings only when no supporting document is relevant enough).
 5. **Plan → execute → re-plan:** the executor runs the plan step by step through its own MCP endpoint. Reads run
    at once; every action returns `pending_approval` and waits for Approve / Reject in the SRE console's live view
    (the backend relays it to MCP `/internal/approvals` with the console seat as approver). A failed step or one
@@ -179,8 +228,8 @@ a rule.
    metadata (rule, channel, severity, domain, team, duration, plan citations) into incident knowledge and archives
    the incident. The troubleshooting agent then finds it for the next similar incident, or when someone asks it
    to troubleshoot an issue (`POST /troubleshoot`), and cites what worked. Only reviewed material is learned.
-   Later: the scribe drafts runbook / alert rule / routing rule changes from the same summary; RAG replaces the
-   local incident knowledge behind the same `IncidentMemory` port.
+   With Neo4j, the closed incident is also sent to the ingestion service and retrieved from the graph next time.
+   Later: the scribe drafts runbook / alert rule / routing rule changes from the same summary.
    Detector rule changes from chat / voice are proposals with a dry run; applying one needs an approval.
 
 ## Safety model

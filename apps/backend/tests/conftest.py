@@ -6,7 +6,14 @@ from miva_backend.state.store import MemoryStateStore
 from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok
 from miva_config import Settings
 from miva_contracts import Severity
-from miva_contracts.incident import BridgeBrief, Hypothesis, IncidentSummary, TroubleshootingPlan, TroubleshootStep
+from miva_contracts.incident import (
+    BridgeBrief,
+    Hypothesis,
+    IncidentSummary,
+    TroubleshootingPlan,
+    TroubleshootStep,
+    TroubleshootTurn,
+)
 
 
 @pytest.fixture
@@ -16,6 +23,8 @@ def cfg() -> Settings:
     s.agents.incident_memory = "memory"  # never write the repo's .miva/knowledge from tests
     s.meet_bot_token = None
     s.ticketing.matcher = "lexical"  # never load the cross-encoder's weights in unit tests
+    s.knowledge.reranker = "lexical"  # ... nor the reranker's
+    s.knowledge.retrieval = "local"  # never reach a Neo4j from unit tests
     return s
 
 
@@ -37,7 +46,7 @@ def fake_llms() -> dict:
     return {
         "severity": FakeLLM({GeminiSeverity: GeminiSeverity(label="SEV2", reason="unclear")}),
         "meeting": FakeLLM({BridgeBrief: BridgeBrief(title="SEV1 CH-04: feed lost", description="d", impact="black")}),
-        "troubleshooting": FakeLLM({TroubleshootingPlan: plan()}),
+        "troubleshooting": FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())}),
         "rule_editor": FakeLLM(),
         "summarizer": FakeLLM(
             {
@@ -67,6 +76,7 @@ def make_backend(cfg):
             voice=FakeVoice(),
             clock=Clock(),
             background=False,
+            knowledge_ingestion=None,  # no HTTP to the ingestion service; test_learning passes a fake
         )
         return BackendApp(cfg, **(defaults | kw))
 

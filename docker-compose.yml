@@ -9,6 +9,13 @@ services:
     command: gcloud emulators pubsub start --host-port=0.0.0.0:8086
     ports: ["8086:8086"]
 
+  neo4j:                # knowledge graph + the four vector collections (apps/ingestion; retrieval later)
+    image: neo4j:2026.10.2
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
+    ports: ["7474:7474", "7687:7687"]   # browser UI, bolt
+    volumes: ["neo4j-data:/data"]
+
   redis:                # live incident state shared by the backend's agents (Memorystore in the cloud)
     image: redis:7-alpine
     ports: ["6379:6379"]
@@ -36,8 +43,16 @@ services:
       MCP_URL: http://mcp-server:8080
       SIMULATOR_URL: http://simulator:8080
       STATE__REDIS_URL: redis://redis:6379/0
+      KNOWLEDGE__INGESTION_URL: http://ingestion:8080
     ports: ["8000:8080"]
     depends_on: [firestore, pubsub, mcp-server, redis]
+
+  ingestion:            # MIVA knowledge ingestion: past incidents + documents -> Neo4j (graph + vectors)
+    build: { context: ., dockerfile: apps/ingestion/Dockerfile }
+    env_file: .env
+    environment: { KNOWLEDGE__NEO4J_URI: "bolt://neo4j:7687" }
+    ports: ["8030:8080"]
+    depends_on: [neo4j]
 
   voice-agent:          # MIVA voice agent: Gemini Live (console transport)
     build: { context: ., dockerfile: apps/voice-agent/Dockerfile }
@@ -55,3 +70,6 @@ services:
     ports: ["5173:5173"]
     depends_on: [backend, voice-agent]
   # The Meet transport runs outside compose: it needs a signed-in Google account and audio devices.
+
+volumes:
+  neo4j-data:

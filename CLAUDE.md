@@ -6,8 +6,11 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 ## Repo layout (uv workspace)
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph
   (remediation graph: plan → executor_agent via MCP, actions approved on the SRE console → re-plan), Jev handoff
-  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer), alerts, activity feed, RAG, learning loop (`learning/`: closed +
-  reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
+  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer), alerts, activity feed,
+  retrieval (`rag/`: past incidents + documents from Neo4j, vector top 10 → cross-encoder rerank → top 5 + work
+  notes / section images and tables; access levels per caller in `policies/knowledge_access.yaml`; the
+  troubleshooting agent searches documents at most twice and posts findings only when none is relevant), learning
+  loop (`learning/`: closed + reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
   bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
   conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).
   Composition root: `miva_backend/application.py`.
@@ -21,11 +24,17 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
+- `apps/ingestion` (`miva_ingestion`): knowledge ingestion, a separate service (:8030) + CLI. Past incidents (recursive
+  chunks of the descriptions) and documents (semantic text chunks, Gemini image descriptions, table row groups) into
+  Neo4j: graph + four vector collections, every chunk with filter metadata and eval labels. The backend's learning
+  loop calls it over HTTP. Composition root: `miva_ingestion/application.py`.
 - `sim/broadcast-simulator` (`miva_simulator`): simulated broadcast estate. Not MIVA; never import it from `apps/`.
 - `evals/` (outside the apps): each AI component evaluated on its own against `evals/golden/*.jsonl`
   (`make eval` offline, `make eval-live` real Jev/Gemini; thresholds in `evals/thresholds.yaml`).
   A new AI component or prompt change needs golden cases there.
 - `libs/contracts` (`miva_contracts`): shared Pydantic models + `untrusted.fence_untrusted`.
+- `libs/graph` (`miva_graph`): Neo4j client + the knowledge schema (collections, vector indexes) shared by
+  ingestion and retrieval.
 - `libs/config` (`miva_config`): **all** settings in `config.py` (`from miva_config import settings`).
 - `libs/observability` (`miva_observability`): logging root (JSON, rotation, trace ids) + tracing exporters
   (Langfuse / OTLP / console). Every service starts it once (`Observability("<service>")`).
@@ -35,7 +44,8 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
    `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
    only for severity and routing classification. Never add Anthropic or OpenAI SDKs to runtime code.
    (The `mcp` protocol SDK is allowed: it is a transport, not a model. One more exception: a local
-   cross-encoder (sentence-transformers, optional `matcher` extra) scores duplicate tickets; it runs offline.)
+   cross-encoder (sentence-transformers, optional `matcher` extra) scores duplicate tickets and reranks retrieved
+   knowledge; it runs offline.)
 2. **Every tool call goes through the MCP server's `apps/mcp-server/miva_mcp/dispatcher.py`.** Agents never call
    adapters directly. Approve / cancel / kill switch are internal HTTP routes, never MCP tools.
    Each agent (backend, meeting, operator, sre) connects to its own endpoint `/agents/<agent>/mcp`.

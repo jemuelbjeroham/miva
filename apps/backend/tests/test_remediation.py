@@ -23,6 +23,7 @@ from miva_contracts.incident import (
     IncidentState,
     TroubleshootingPlan,
     TroubleshootStep,
+    TroubleshootTurn,
 )
 
 from .conftest import fake_llms
@@ -82,7 +83,11 @@ def pending(token="tok-1", ttl_s=60.0):
 
 
 def llms(**extra):
-    return fake_llms() | {"troubleshooting": FakeLLM({TroubleshootingPlan: plan()})} | extra
+    return (
+        fake_llms()
+        | {"troubleshooting": FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())})}
+        | extra
+    )
 
 
 def sev1(clock):
@@ -171,7 +176,7 @@ async def test_a_rejected_action_stops_the_run_without_a_replan(make_backend):
     )
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": pending()})
     gw = FakeGateway()
-    troubleshooting = FakeLLM({TroubleshootingPlan: steps})
+    troubleshooting = FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=steps)})
     async with make_backend(llms=llms(troubleshooting=troubleshooting), executor_tools=tools, approvals=gw) as be:
         inc = await open_sev1(be)
         out = await decide_when_waiting(be, "tok-1", False)
@@ -198,7 +203,7 @@ async def test_an_approval_nobody_decides_expires_and_stops(make_backend, cfg):
 async def test_a_failed_step_hands_back_and_the_plan_is_revised_once(make_backend):
     fail = ActionResult(ok=False, tool="check_pod_status", error="estate unreachable")
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": fail, "restart_pod": pending()})
-    troubleshooting = FakeLLM({TroubleshootingPlan: plan()})
+    troubleshooting = FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())})
     async with make_backend(llms=llms(troubleshooting=troubleshooting), executor_tools=tools) as be:
         inc = await open_sev1(be)
         await be.controller.drain()
@@ -219,7 +224,10 @@ async def test_a_result_that_does_not_match_the_plan_hands_back(make_backend):
     executor = FakeLLM({StepCheck: StepCheck(matches=False, observation="side A playout is hung")})
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": pending()})
     async with make_backend(
-        llms=llms(troubleshooting=FakeLLM({TroubleshootingPlan: steps}), executor=executor), executor_tools=tools
+        llms=llms(
+            troubleshooting=FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=steps)}), executor=executor
+        ),
+        executor_tools=tools,
     ) as be:
         be.controller.max_replans = 0
         inc = await open_sev1(be)

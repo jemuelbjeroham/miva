@@ -148,8 +148,10 @@ class AgentSettings(BaseModel):
     meeting_timeout_s: float = 60.0
     troubleshooting_timeout_s: float = 90.0
     evidence_log_lines: int = 60  # recent channel logs given to the troubleshooting agent
-    knowledge_top_k: int = 3
-    past_incidents_top_k: int = 3
+    knowledge_top_k: int = 3  # local retrieval (no Neo4j): runbooks kept per document search
+    past_incidents_top_k: int = 3  # local retrieval (no Neo4j): past incidents kept
+    max_doc_searches: int = 2  # document searches the troubleshooting agent may make per plan (enforced in code)
+    doc_images_to_model: int = 3  # document images (raw) shown to the troubleshooting model, besides descriptions
     join_bridge: bool = True  # meeting manager asks the voice agent to join the new bridge
     knowledge_dir: Path = REPO_ROOT / "apps" / "backend" / "miva_backend" / "rag" / "seed"
     # learning loop: bridge transcript -> summarizer -> SRE review -> closed incident -> incident knowledge
@@ -218,6 +220,68 @@ class OperatorSettings(BaseModel):
     sre_console_role: str = "playout_sre"
     # The operator wall follows the (simulated) multiviewer at `simulator_url` (GET /multiviewer + WS stream).
     multiviewer_enabled: bool = True
+
+
+class KnowledgeSettings(BaseModel):
+    """Knowledge ingestion (apps/ingestion) into Neo4j: graph + the four vector collections. Password: .env only."""
+
+    store: Literal["neo4j", "memory"] = "neo4j"  # memory = tests, dry runs
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_database: str = "neo4j"
+    neo4j_timeout_s: float = 30.0
+    embedding_dim: int = 768  # gemini-embedding-2: 128-3072, 768 recommended (auto-normalised below 3072)
+    embed_batch_size: int = 16  # texts per embed_content call (each wrapped in its own Content)
+    embed_concurrency: int = 2
+    # past incidents: recursive chunking of short_description + description only
+    recursive_chunk_chars: int = 800
+    recursive_overlap_chars: int = 120
+    # documents: semantic chunking of the text (breaks where adjacent sentence groups drift apart)
+    semantic_breakpoint_percentile: float = 90.0
+    semantic_buffer: int = 1  # sentences on each side folded into a sentence's embedding
+    semantic_min_chars: int = 200
+    semantic_max_chars: int = 1600
+    table_rows_per_chunk: int = 15  # big tables are embedded in row groups, header repeated
+    table_max_cell_chars: int = 200
+    describe_images: bool = True  # images -> Gemini description -> image_descriptions collection
+    describe_concurrency: int = 3
+    image_min_px: int = 64  # smaller images (icons, bullets) are ignored
+    image_max_bytes: int = 4_000_000  # bigger raw images are stored downscaled
+    docs_root: Path = REPO_ROOT / "apps" / "ingestion" / "seed" / "documents"  # the API only reads under here
+    eval_test_fraction: float = 0.2  # share of sources labelled eval_split=test (stable hash of the source id)
+    pipeline_version: str = "1"
+    # the service, and the backend's learning loop calling it
+    ingestion_url: str = "http://localhost:8030"
+    ingest_on_close: bool = True  # backend: a closed, reviewed incident is sent to ingestion
+    request_timeout_s: float = 30.0
+    # access levels (policies/knowledge_access.yaml): a document's front matter `access_level` wins, else its type's
+    incident_access_level: str = "operations"
+    default_access_levels: dict[str, str] = {
+        "org": "general",
+        "handbook": "operations",
+        "guide": "operations",
+        "policy": "operations",
+        "runbook": "engineering",
+        "vendor_manual": "engineering",
+        "incident_report": "engineering",
+        "other": "operations",
+    }
+    # retrieval (backend rag/): vector top-`candidates` -> cross-encoder rerank -> top-`k` above the floor
+    retrieval: Literal["neo4j", "local"] = "neo4j"  # local = runbook files + incident memory (no Neo4j configured)
+    incident_candidates: int = 10
+    incident_k: int = 5
+    document_candidates: int = 10
+    document_k: int = 5
+    overfetch: int = 4  # the vector index returns candidates x overfetch, then the access filter, then candidates
+    reranker: Literal["cross_encoder", "lexical"] = "cross_encoder"  # cross_encoder needs the `matcher` extra
+    rerank_min_score: float = 0.30  # cross-encoder relevance (sigmoid) a document must reach to count
+    rerank_incident_min_score: float = 0.15  # past incidents: a looser floor (the work notes help the agent anyway)
+    lexical_min_score: float = 0.20  # the lexical fallback's floor (token overlap)
+    search_timeout_s: float = 20.0
+    max_section_images: int = 3  # images / tables attached per document hit (from the matched sections)
+    max_section_tables: int = 3
+    table_markdown_chars: int = 3000
+    image_data_max_bytes: int = 1_500_000  # bigger images go to the model as their description only
 
 
 class ChatSettings(BaseModel):
@@ -292,8 +356,11 @@ class Settings(BaseSettings):
     gemini_screen_model: str = "gemini-3.8-flash"  # reads a shared-screen keyframe into text for Meet chat
     gemini_chat_model: str = "gemini-3.8-flash"  # console chat (operator / SRE): text, with the console's tools
     gemini_compaction_model: str = "gemini-3.5-flash-lite"  # compaction agent: chat turns -> summary + description
+    gemini_image_description_model: str = "gemini-3.8-flash"  # ingestion: document image -> text for its collection
     # Local cross-encoder (no network at run time) scoring "same issue?" for duplicate tickets (ticketing.matcher)
     ticket_matcher_model: str = "cross-encoder/stsb-distilroberta-base"
+    # Local cross-encoder (no network at run time) reranking retrieved chunks for a query (knowledge.reranker)
+    rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     # ---------------------------------------------------------------- Jev (TypeSafe)
     typesafe_api_base: str = "https://api.typesafe.ai"
@@ -342,6 +409,7 @@ class Settings(BaseSettings):
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
+    knowledge: KnowledgeSettings = Field(default_factory=KnowledgeSettings)
 
     # ---------------------------------------------------------------- Local emulators
     # Google client libs read these from os.environ; compose sets them for containers.
@@ -363,6 +431,7 @@ class Settings(BaseSettings):
     google_calendar_refresh_token: SecretStr | None = None  # written by `make calendar-auth`
     jira_api_token: SecretStr | None = None  # ticketing.system = "jira"
     servicenow_password: SecretStr | None = None  # ticketing.system = "servicenow"
+    neo4j_password: SecretStr | None = None  # knowledge graph + vector store (NEO4J_PASSWORD)
 
     @field_validator(
         "google_api_key",
@@ -379,6 +448,7 @@ class Settings(BaseSettings):
         "google_calendar_refresh_token",
         "jira_api_token",
         "servicenow_password",
+        "neo4j_password",
         mode="before",
     )
     @classmethod

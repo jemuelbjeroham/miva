@@ -14,6 +14,12 @@ from miva_contracts.operator import (
     OperatorReport,
     ReportOutcome,
 )
+from miva_contracts.retrieval import (
+    DocumentSearchRequest,
+    DocumentSearchResult,
+    IncidentSearchRequest,
+    IncidentSearchResult,
+)
 from miva_contracts.tickets import Ticket, TicketDraft, TicketQuery, TicketStatus
 
 
@@ -85,6 +91,14 @@ class Troubleshooter(Protocol):
     """The backend's troubleshooting agent (advice only)."""
 
     async def troubleshoot(self, text: str, channel: str | None) -> TroubleshootAdvice: ...
+
+
+class KnowledgeSearch(Protocol):
+    """The backend's knowledge retrieval (past incidents, documents). `caller` in each request is set by the MCP
+    server from the agent's endpoint; the backend turns it into the access levels the caller may read."""
+
+    async def search_incidents(self, req: IncidentSearchRequest) -> IncidentSearchResult: ...
+    async def search_documents(self, req: DocumentSearchRequest) -> DocumentSearchResult: ...
 
 
 class OperatorDesk(Protocol):

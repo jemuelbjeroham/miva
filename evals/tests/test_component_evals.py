@@ -82,7 +82,11 @@ def test_every_prompt_file_has_a_component_eval_or_a_stated_reason():
     from evals.run import COMPONENTS, NOT_EVALUATED, PROMPTS
 
     root = Path(__file__).resolve().parents[2]
-    dirs = [root / "apps/backend/miva_backend/agents/prompts", root / "apps/voice-agent/miva_voice/prompts"]
+    dirs = [
+        root / "apps/backend/miva_backend/agents/prompts",
+        root / "apps/voice-agent/miva_voice/prompts",
+        root / "apps/ingestion/miva_ingestion/prompts",
+    ]
     prompts = {p.stem for d in dirs for p in d.glob("*.md")}
     missing = prompts - set(PROMPTS) - set(NOT_EVALUATED)
     assert not missing, f"prompt files without an eval: {sorted(missing)} (add to evals/run.py PROMPTS)"

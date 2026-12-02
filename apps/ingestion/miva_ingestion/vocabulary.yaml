@@ -1,0 +1,38 @@
+# Words that tie a chunk to things in the graph (deterministic: no model). Matching is case-insensitive on word
+# boundaries. Add a phrase here when a document or ticket uses a new name for a known thing.
+version: 1
+
+issues:  # issue kind -> phrases (the operator console's alarm kinds, plus file-level faults)
+  lipsync: [lip-sync, lip sync, lipsync, a/v sync, av sync, audio/video sync, audio delay, out of sync, audio late, audio drift]
+  black: [black screen, black picture, black detected, goes to black, went to black, black frames, playing black, black on air, reports black, shows black, alarms (black), plays black]
+  freeze: [frozen, freeze, freezes, frozen picture, frozen frame, stuck picture]
+  silence: [silence, silent, muted, mute, no audio, no sound, audio missing, audio lost]
+  loudness: [loudness, lufs, too loud, loud ad, hot commercial, r128, a/85]
+  macroblocking: [macroblocking, macroblocks, blocky, pixelation, pixelated, continuity error, continuity errors, cc error, cc errors, tr 101 290]
+  no_signal: [no signal, signal lost, loss of signal, feed loss, feed lost, loss of lock, carrier lost, input lost]
+  subtitles: [subtitles, captions, closed captions, teletext]
+  truncated_asset: [truncated, shorter than its slot, short asset, duration mismatch, corrupt asset, corrupt clip, clip not found]
+
+systems:  # component type -> phrases (the estate's systems, sim/broadcast-simulator)
+  source: [source, input router, contribution input, ingest]
+  playout: [playout, playout server, media server, playlist, automation]
+  frame_sync: [frame sync, framesync, frame synchroniser, frame synchronizer, synchroniser]
+  audio: [audio processor, audio embedder, embedder, audio console]
+  encoder: [encoder, encoders, transport stream, bitrate]
+  probe: [probe, probes, monitoring probe, multiviewer]
+  link: [satellite, satellite link, ird, receiver, downlink, contribution link]
+
+# system -> the team domain that owns it (policies/routing.yaml)
+domains:
+  source: source
+  link: source
+  playout: playout
+  frame_sync: playout
+  audio: playout
+  encoder: playout
+  probe: monitoring
+
+patterns:
+  channel: '\bCH-\d{2}\b'
+  incident: '\bINC-[A-Za-z0-9]{3,}(?:-[A-Za-z0-9]+)*\b'
+  side: '\b(?:side|path)\s+([AB])\b'

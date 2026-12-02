@@ -7,6 +7,7 @@ degrades to its deterministic fallback. Model ids come only from `miva_config` (
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import time
 from functools import cache
@@ -73,7 +74,10 @@ def gemini_available(cfg: Settings) -> bool:
 
 
 class GeminiStructured:
-    """One Gemini model with structured output. Created only when Gemini is configured."""
+    """One Gemini model with structured output. Created only when Gemini is configured. Can also be shown images
+    (`images=[(bytes, mime)]`, e.g. a diagram from a retrieved document) next to the text."""
+
+    accepts_images = True
 
     def __init__(self, model: str, cfg: Settings, temperature: float = 0.2, *, role: str | None = None) -> None:
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -101,13 +105,24 @@ class GeminiStructured:
         self._pacer = _pacer(model, caps.requests_per_minute)
         self._max_wait = caps.rate_limit_wait_s
 
-    async def generate(self, schema: type[T], system: str, user: str) -> T:
+    async def generate(
+        self, schema: type[T], system: str, user: str, *, images: list[tuple[bytes, str]] | None = None
+    ) -> T:
         from langchain_core.messages import HumanMessage, SystemMessage
 
         runnable = self._chat.with_structured_output(schema)
         started = time.perf_counter()
-        info = {"model": self.model, "schema": schema.__name__, "prompt_chars": len(system) + len(user)}
-        msgs = [SystemMessage(system), HumanMessage(user)]
+        info = {
+            "model": self.model, "schema": schema.__name__, "prompt_chars": len(system) + len(user),
+            "images": len(images or []),
+        }  # fmt: skip
+        content: str | list = user
+        if images:
+            content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}
+                for data, mime in images
+            ]
+        msgs = [SystemMessage(system), HumanMessage(content)]
         for attempt in (1, 2):
             await self._pacer.wait()
             try:

@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ingestion neo4j ingest-incidents ingest-docs knowledge-stats ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -36,6 +36,17 @@ sim-media:  ## download + build the simulator video library (needs ffmpeg; see s
 	uv run --package miva-simulator python -m miva_simulator.media_fetch
 sim:
 	uv run --package miva-simulator uvicorn miva_simulator.main:app --reload --port 8001
+# Knowledge ingestion (separate service + CLI): Neo4j holds the graph and the four vector collections.
+neo4j:  ## Neo4j in Docker (password: NEO4J_PASSWORD in .env); browser UI on http://localhost:7474
+	docker compose up -d neo4j
+ingestion:
+	uv run --package miva-ingestion uvicorn miva_ingestion.main:app --reload --port 8030
+ingest-incidents:  ## FILE=... (default: the seed past tickets); DRY=1 for a dry run (no Neo4j, no Gemini)
+	uv run python -m miva_ingestion incidents --file $(or $(FILE),apps/ingestion/seed/past_tickets.jsonl) $(if $(DRY),--dry-run) $(if $(FORCE),--force)
+ingest-docs:  ## DOCS=... (default: the seed documents + the backend's runbooks); DRY=1, FORCE=1
+	uv run python -m miva_ingestion documents $(or $(DOCS),apps/ingestion/seed/documents apps/backend/miva_backend/rag/seed) $(if $(DRY),--dry-run) $(if $(FORCE),--force)
+knowledge-stats:
+	uv run python -m miva_ingestion stats
 # Demo chaos (the simulator must be running): `make chaos` lists scenarios and what is broken;
 # `make chaos-lipsync` breaks it (CH=CH-07 SIDE=A|B|both to aim elsewhere); `make chaos-clear [CH=..]` restores.
 # The same buttons: http://localhost:8001/chaos

@@ -1,0 +1,5 @@
+# Sidecar metadata for the Word file (Word has no front matter). See miva_ingestion/parsing/__init__.py.
+id: DOC-MCR-HANDBOOK
+doc_type: handbook
+access_level: operations
+tags: [handbook, escalation, control_room]

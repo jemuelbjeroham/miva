@@ -206,10 +206,43 @@ class TroubleshootingPlan(_Strict):
     confidence: Literal["high", "medium", "low"]
 
 
+class TroubleshootingFindings(_Strict):
+    """No plan: the supporting documents were not there (or not relevant enough) to troubleshoot from. What MIVA
+    found so far and what it could not find. Shared on the incident so every agent (bridge, consoles) knows."""
+
+    summary: Annotated[str, Field(max_length=600)]  # what is known so far, and why there is no plan
+    findings: list[Annotated[str, Field(max_length=300)]] = Field(min_length=1, max_length=8)  # each with its evidence
+    not_found: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=6)
+    citations: list[str] = Field(default_factory=list, max_length=10)  # past incident / document ids used
+
+
+class TroubleshootTurn(_Strict):
+    """The troubleshooting model's answer on each turn: search the documents (code runs it, at most
+    `agents.max_doc_searches` times per plan), or answer with a plan, or with findings only."""
+
+    action: Literal["search_documents", "plan", "findings"]
+    query: Annotated[str | None, Field(max_length=300)] = None  # search_documents: what to look for
+    plan: TroubleshootingPlan | None = None  # action == plan
+    findings: TroubleshootingFindings | None = None  # action == findings
+
+
+class DocSearchNote(_Strict):
+    """One document search the troubleshooting agent made (built by code from the retrieval result)."""
+
+    query: Annotated[str, Field(max_length=300)]
+    documents: list[str] = Field(default_factory=list)  # ids of the documents returned (above the floor)
+    best_score: float = 0.0
+    sufficient: bool = False
+    reason: str | None = None
+
+
 class TroubleshootingSection(_Strict):
-    status: Literal["gathering", "ready", "failed"]
+    # findings: no plan to execute; what was found so far and what could not be found (not enough documents)
+    status: Literal["gathering", "ready", "findings", "failed"]
     plan: TroubleshootingPlan | None = None
-    evidence: dict[str, int] = Field(default_factory=dict)  # what was gathered: {"logs": 40, "runbooks": 2, ...}
+    findings: TroubleshootingFindings | None = None
+    searches: list[DocSearchNote] = Field(default_factory=list, max_length=4)  # documents it searched for
+    evidence: dict[str, int] = Field(default_factory=dict)  # what was gathered: {"logs": 40, "past_incidents": 5, ...}
     error: str | None = None
     revision: int = 0  # 0 = initial plan; n = the plan after the executor handed back n times
     replan_reason: Annotated[str | None, Field(max_length=600)] = None  # why the executor handed back (code-built)
@@ -364,6 +397,8 @@ class TroubleshootRequest(_Strict):
 class TroubleshootAdvice(_Strict):
     plan: TroubleshootingPlan | None
     source: Literal["model", "runbook", "incident", "none"]  # incident: the plan already posted on the incident
+    findings: TroubleshootingFindings | None = None  # no plan: what was found, and what could not be
+    searches: list[DocSearchNote] = Field(default_factory=list)
     evidence: dict[str, int] = Field(default_factory=dict)
     past_incidents: list[str] = Field(default_factory=list)  # ids of the closed incidents it learned from
 
@@ -408,6 +443,9 @@ class IncidentLiveBrief(_Strict):
     plan_summary: str | None = None
     plan_revision: int = 0
     plan_confidence: str | None = None
+    troubleshooting: str | None = None  # TroubleshootingSection.status: findings = no plan, only what was found
+    findings: list[str] = Field(default_factory=list)  # no plan: what MIVA found so far
+    not_found: list[str] = Field(default_factory=list)  # ...and what it could not find (documents, checks)
     execution: str | None = None  # ExecutionSection.status
     current_step: int | None = None
     steps: list[BriefStep] = Field(default_factory=list)
@@ -510,6 +548,9 @@ __all__ = [
     "TroubleshootRequest",
     "TicketSection",
     "TroubleshootAdvice",
+    "TroubleshootingFindings",
+    "TroubleshootTurn",
+    "DocSearchNote",
     "SummarySection",
     "PastIncident",
     "MeetingTranscript",

@@ -8,7 +8,10 @@ Endpoints
 - GET  /detector/rules                  -> current rule set
 - POST /detector/rules/proposals        <- rule change request from chat / voice -> pending proposal + dry run
 - GET  /detector/rules/proposals        -> proposals (applying one needs the approval pipeline: TODO)
-- POST /troubleshoot                     <- someone asks to troubleshoot an issue -> plan (uses past incidents)
+- POST /troubleshoot                     <- someone asks to troubleshoot an issue -> plan, or findings only
+- POST /knowledge/search/incidents       <- past incidents: vector top 10 -> rerank -> top 5 + work notes, resolution
+- POST /knowledge/search/documents       <- documents: vector top 10 -> rerank -> top 5 + their images and tables
+                                           (service token; `caller` = the MCP endpoint / "system", sets access levels)
 - POST /meetings/transcript             <- voice agent, when MIVA leaves a bridge -> summarizer (202)
 - GET  /sre/summaries                   -> meeting summaries waiting for review
 - POST /sre/summaries/{id}              <- SRE approves the summary (as drafted or edited)
@@ -121,6 +124,12 @@ from miva_contracts.operator import (
     OperatorReport,
     OperatorVoiceContext,
     ReportOutcome,
+)
+from miva_contracts.retrieval import (
+    DocumentSearchRequest,
+    DocumentSearchResult,
+    IncidentSearchRequest,
+    IncidentSearchResult,
 )
 from miva_contracts.tickets import CHANNEL_PATTERN
 from miva_observability import Observability, get_logger
@@ -244,6 +253,36 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.post("/troubleshoot")
     async def troubleshoot(body: TroubleshootRequest, request: Request) -> TroubleshootAdvice:
         return await be(request).troubleshooting.advise(body.text, body.channel)
+
+    def retriever(request: Request):
+        r = be(request).retriever
+        if r is None:
+            raise HTTPException(503, "knowledge retrieval is not configured")
+        return r
+
+    @app.post("/knowledge/search/incidents", dependencies=[Depends(service_token)])
+    async def search_incidents(body: IncidentSearchRequest, request: Request) -> IncidentSearchResult:
+        try:
+            return await retriever(request).search_incidents(body)
+        except TimeoutError:
+            raise HTTPException(504, "the knowledge search timed out") from None
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - Neo4j / embedding failure: the caller says it could not search
+            log.warning("incident search failed", exc_info=True)
+            raise HTTPException(502, "the knowledge search failed") from None
+
+    @app.post("/knowledge/search/documents", dependencies=[Depends(service_token)])
+    async def search_documents(body: DocumentSearchRequest, request: Request) -> DocumentSearchResult:
+        try:
+            return await retriever(request).search_documents(body)
+        except TimeoutError:
+            raise HTTPException(504, "the knowledge search timed out") from None
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001
+            log.warning("document search failed", exc_info=True)
+            raise HTTPException(502, "the knowledge search failed") from None
 
     @app.post("/meetings/transcript", status_code=202, dependencies=[Depends(service_token)])
     async def meeting_transcript(body: MeetingTranscript, request: Request) -> dict:

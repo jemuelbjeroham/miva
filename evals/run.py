@@ -40,6 +40,8 @@ COMPONENTS = [
     "operator_console",
     "bridge_voice",
     "screen_reader",
+    "ingestion",
+    "retrieval",
 ]
 
 # Components whose golden data lives in a shared file (the rest use evals/golden/<component>.jsonl).
@@ -70,6 +72,8 @@ PROMPTS = {
     "operator_console": ["operator_console"],
     "voice": ["bridge_voice"],
     "screen_text": ["screen_reader"],
+    # apps/ingestion/miva_ingestion/prompts
+    "image_description": ["ingestion"],
 }
 # Prompt files with no component eval yet, and why (kept visible so the gap is not forgotten).
 NOT_EVALUATED = {

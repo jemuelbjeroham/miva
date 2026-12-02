@@ -15,6 +15,7 @@ from miva_contracts.operator import (
     OnCallPageResult,
     ReportOutcome,
 )
+from miva_contracts.retrieval import DocumentSearchResult, IncidentSearchResult, SearchStats
 from miva_mcp import bindings as t
 from miva_mcp.adapters.pager import SimulatedPager
 from miva_mcp.adapters.ticketing import SimulatedTicketing
@@ -24,7 +25,10 @@ from miva_mcp.guardrails.policy_engine import PolicyEngine
 from miva_mcp.main import create_app
 
 POLICY_DIR = Settings(_env_file=None).policy_dir
-OPERATOR_TOOLS = {t.CHECK_LOGS_OF_CHANNEL, t.CREATE_TICKET, t.CALL_ONCALL_SRE, t.CREATE_BRIDGE}
+OPERATOR_TOOLS = {
+    t.CHECK_LOGS_OF_CHANNEL, t.CREATE_TICKET, t.CALL_ONCALL_SRE, t.CREATE_BRIDGE, t.SEARCH_PAST_INCIDENTS,
+    t.SEARCH_DOCUMENTS,
+}  # fmt: skip
 
 
 class FakeDesk:
@@ -64,9 +68,29 @@ def desk():
     return FakeDesk()
 
 
+class FakeKnowledge:
+    def __init__(self):
+        self.requests = []
+
+    async def search_incidents(self, req):
+        self.requests.append(req)
+        return IncidentSearchResult(query=req.query, sufficient=False, stats=SearchStats(candidates=0, reranker="x",
+                                                                                         min_score=0.3))  # fmt: skip
+
+    async def search_documents(self, req):
+        self.requests.append(req)
+        return DocumentSearchResult(query=req.query, sufficient=False, reason="nothing relevant enough",
+                                    stats=SearchStats(candidates=3, reranker="x", min_score=0.3))  # fmt: skip
+
+
 @pytest.fixture
-def app(desk):
-    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), desk=desk)
+def knowledge():
+    return FakeKnowledge()
+
+
+@pytest.fixture
+def app(desk, knowledge):
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), desk=desk, knowledge=knowledge)
     return create_app(Settings(_env_file=None), observability=False, adapters=adapters)
 
 
@@ -153,6 +177,20 @@ async def test_operator_tools_reach_the_desk_with_the_seat_from_the_client(app, 
         app, "operator", t.CREATE_BRIDGE, {"incident_id": "CON-1", "channel": "CH-04", "requested_by": "s"}
     )
     assert out["output"]["status"] == "creating"
+
+
+async def test_knowledge_searches_carry_the_endpoints_agent_as_caller_never_the_models(app, knowledge):
+    args = {"incident_id": "CON-1", "query": "lip sync drifting on CH-04"}
+    _, out = await _call(app, "operator", t.SEARCH_DOCUMENTS, args)
+    assert out["ok"] and out["output"]["enough_to_go_on"] is False and out["output"]["reason"]
+    _, out = await _call(app, "sre", t.SEARCH_PAST_INCIDENTS, args)
+    assert out["ok"] and out["output"]["found"] == 0
+    assert [r.caller for r in knowledge.requests] == ["operator", "sre"]
+    # a model cannot claim a wider caller: the argument does not exist on the tool
+    res, _ = await _call(app, "operator", t.SEARCH_DOCUMENTS, args | {"caller": "system"})
+    assert res.is_error or knowledge.requests[-1].caller == "operator"
+    assert all(r.caller != "system" for r in knowledge.requests)
+    assert t.SEARCH_DOCUMENTS not in await _tools(app, "executor")  # not granted: never declared
 
 
 async def test_operator_tools_validate_before_the_desk(app, desk):

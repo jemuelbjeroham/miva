@@ -55,3 +55,8 @@ tools:
   # executor then does is checked here again, step by step, and every action waits for a person on the console).
   report_incident:         { tier: low }
   handoff:                 { tier: read_only }
+
+  # ---- Knowledge retrieval (2026-12-03): RAG over past incidents and documents (backend rag/). Read-only. Which
+  # documents come back is decided by the backend from the calling agent's endpoint (policies/knowledge_access.yaml).
+  search_past_incidents:   { tier: read_only }
+  search_documents:        { tier: read_only }

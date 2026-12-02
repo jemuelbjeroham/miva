@@ -113,6 +113,8 @@ class IncidentBrief(_Strict):
     bridge_url: str | None = None
     opened_at: datetime
     progress: str | None = None  # what MIVA is doing on it, e.g. "plan rev 1: step 2 of 4 waiting for approval"
+    findings: list[str] = Field(default_factory=list)  # no plan (not enough documents): what MIVA found so far
+    not_found: list[str] = Field(default_factory=list)  # ...and what it could not find
 
 
 class ChannelFacts(_Strict):

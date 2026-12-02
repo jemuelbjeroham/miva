@@ -50,6 +50,7 @@ from ..agents.meeting_manager import MeetingManager
 from ..agents.summarizer import Summarizer
 from ..agents.troubleshooting_agent import TroubleshootingAgent
 from ..classifiers.severity import SeverityClassifier, worse
+from ..clients.knowledge import KnowledgeIngestion
 from ..graph import (
     AgentNodes,
     IncidentGraphState,
@@ -59,7 +60,7 @@ from ..graph import (
     build_remediation_graph,
 )
 from ..learning.memory import IncidentMemory
-from ..learning.records import to_past_incident
+from ..learning.records import to_incident_record, to_past_incident
 from ..notify.alerts import AlertNotifier
 from ..state.archive import IncidentArchive
 from ..state.store import StateStore, UnknownIncident
@@ -117,6 +118,7 @@ class IncidentController:
         archive: IncidentArchive,
         summarizer: Summarizer | None = None,
         incidents: IncidentMemory | None = None,
+        knowledge: KnowledgeIngestion | None = None,
         budgets: Budgets = Budgets(),
         executor: ExecutorAgent | None = None,
         activity: Activity | None = None,
@@ -126,7 +128,7 @@ class IncidentController:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
         self.archive, self.budgets = archive, budgets
-        self.summarizer, self.incidents = summarizer, incidents
+        self.summarizer, self.incidents, self.knowledge = summarizer, incidents, knowledge
         self.executor, self.activity = executor, activity or NullActivity()
         self.execute_plans, self.max_replans = execute_plans, max_replans
         self.graph = build_graph(self._nodes())
@@ -347,6 +349,20 @@ class IncidentController:
             log.info("incident closed", extra={"closed_by": closed_by, "note": note is not None})
             return await self._learn(st)
 
+    async def _send_to_knowledge(self, st: IncidentState) -> None:
+        """The knowledge ingestion service (graph + vector collections). Separate from the local memory above: a
+        failure here never stops the close, it is logged and shown on the timeline."""
+        assert self.knowledge is not None
+        try:
+            run = await self.knowledge.ingest_incident(to_incident_record(st))
+            chunks = sum(run.chunks.values())
+            await self.store.add_timeline(
+                st.incident_id, "controller", f"sent to knowledge ingestion ({run.status}, {chunks} chunks)"
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("knowledge ingestion failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+            await self.store.add_timeline(st.incident_id, "controller", "knowledge ingestion failed (see logs)")
+
     async def _learn(self, st: IncidentState) -> IncidentState:
         """Closed incident -> incident knowledge (only what a person reviewed) -> archive (database)."""
         assert st.closure is not None
@@ -371,6 +387,8 @@ class IncidentController:
             except Exception:  # noqa: BLE001 - the incident is closed either way; say it wasn't learned
                 log.exception("incident knowledge ingest failed")
                 await self.store.add_timeline(st.incident_id, "controller", "learning failed; see logs")
+        if reviewed and self.knowledge is not None:
+            await self._send_to_knowledge(st)
         final = await self.store.get(st.incident_id)
         assert final is not None
         try:

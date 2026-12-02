@@ -9,9 +9,11 @@ from miva_contracts import CreateMeetingRequest
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import IncidentReport
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
+from miva_contracts.retrieval import DocumentSearchRequest, IncidentSearchRequest
 from miva_contracts.tickets import TicketDraft, TicketList, TicketQuery
 
 from .adapters.interfaces import (
+    KnowledgeSearch,
     MeetingRoom,
     MeetingScheduler,
     OperatorDesk,
@@ -21,6 +23,7 @@ from .adapters.interfaces import (
     Troubleshooter,
     WebSearch,
 )
+from .adapters.knowledge import compact_documents, compact_incidents
 from .registry import ToolRegistry
 
 # Tool names, shared with tools.py (MCP declarations) and policies/actions.yaml.
@@ -45,6 +48,8 @@ RESTART_POD = "restart_pod"
 TROUBLESHOOT = "troubleshoot"
 REPORT_INCIDENT = "report_incident"
 HANDOFF = "handoff"
+SEARCH_PAST_INCIDENTS = "search_past_incidents"
+SEARCH_DOCUMENTS = "search_documents"
 
 
 @dataclass
@@ -57,6 +62,7 @@ class MivaAdapters:
     desk: OperatorDesk | None = None  # the backend's operator desk (operator / SRE console tools)
     pods: PodControl | None = None  # the simulated estate's pods
     troubleshooter: Troubleshooter | None = None  # the backend's troubleshooting agent
+    knowledge: KnowledgeSearch | None = None  # the backend's knowledge retrieval
 
 
 def _need(adapter, what: str):
@@ -141,6 +147,14 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         req = HandoffRequest.model_validate(kw)
         return (await _need(a.desk, "the operator desk").handoff(req)).model_dump(mode="json")
 
+    async def search_past_incidents(query: str, caller: str, k: int = 5) -> dict:
+        req = IncidentSearchRequest(query=query, k=k, caller=caller)  # type: ignore[arg-type]
+        return compact_incidents(await _need(a.knowledge, "knowledge retrieval").search_incidents(req))
+
+    async def search_documents(query: str, caller: str, doc_types: list[str] | None = None, k: int = 5) -> dict:
+        req = DocumentSearchRequest(query=query, k=k, doc_types=doc_types or [], caller=caller)  # type: ignore[arg-type]
+        return compact_documents(await _need(a.knowledge, "knowledge retrieval").search_documents(req))
+
     for name, fn in {
         WEB_SEARCH: web_search,
         WEB_SEARCH_WITH_CONTENT: web_search_with_content,
@@ -163,5 +177,7 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         TROUBLESHOOT: troubleshoot,
         REPORT_INCIDENT: report_incident,
         HANDOFF: handoff,
+        SEARCH_PAST_INCIDENTS: search_past_incidents,
+        SEARCH_DOCUMENTS: search_documents,
     }.items():
         registry.register(name, fn)

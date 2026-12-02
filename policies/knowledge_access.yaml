@@ -1,0 +1,22 @@
+# Who may retrieve which knowledge (documents and past incidents), by the chunk's `access_level`.
+# Enforced by the backend's retrieval (miva_backend/rag/access.py) INSIDE the store query, so a chunk above the
+# caller's levels never leaves the store. Deny by default: an unknown caller or role gets nothing.
+#
+# The caller is set by code from the transport, never by a model:
+#   - system:   MIVA's own troubleshooting workflow (the incident's plan, re-plans, "troubleshoot" advice)
+#   - sre / operator: the console agents (voice and chat), from the MCP endpoint they connected to
+# When a console seat signs in with a role, that role narrows the caller's levels further (intersection).
+# A document's level comes from its front matter `access_level`, else knowledge.default_access_levels by doc_type.
+levels: [general, operations, engineering, restricted]
+
+callers:
+  system: [general, operations, engineering, restricted]
+  sre: [general, operations, engineering]
+  operator: [general, operations]
+
+roles:
+  operator: [general, operations]
+  shift_lead: [general, operations, engineering]
+  playout_sre: [general, operations, engineering, restricted]
+  video_engineer: [general, operations, engineering]
+  monitoring_engineer: [general, operations, engineering]

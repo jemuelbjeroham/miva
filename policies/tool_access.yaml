@@ -21,7 +21,7 @@ agents:
       - ticket_search
   operator:
     description: "MIVA on the operator console's push-to-talk"
-    tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge]
+    tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge, search_past_incidents, search_documents]
   sre:
     description: "MIVA on the SRE console's push-to-talk: maximum access"
     # Human in the loop: every action (any tool above read_only) waits for a person to approve it on the SRE
@@ -31,6 +31,8 @@ agents:
       - check_logs_of_channel
       - check_pod_status
       - troubleshoot
+      - search_past_incidents
+      - search_documents
       - handoff
       - report_incident
       - ticket_search

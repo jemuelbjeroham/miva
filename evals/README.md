@@ -20,6 +20,7 @@ Each run writes one JSON report per component to `.miva/evals/<component>-<mode>
 | `golden/<component>.jsonl` | Golden cases, one JSON object per line (`//` lines are comments). All data is simulated |
 | `components/<component>.py` | Builds the component, runs every case and scores it. `evaluate(mode, cfg) -> Report` |
 | `components/common.py` | Golden loading, modes, `Report`, thresholds, JSON output |
+| `ranking.py` | Ranking metrics adapter: recall@k, precision@k, nDCG@k, MRR, hit@k from graded relevance (ids or eval labels); TREC run / qrels export |
 | `run.py` | The command line (`python -m evals.run`) |
 | `thresholds.yaml` | The bar per component and mode (`_max` = upper bound) |
 | `tests/` | Checks the eval suite itself: golden data is well formed and coherent, and offline passes |
@@ -33,7 +34,8 @@ The voice agent has its own evals in `apps/voice-agent/evals` (`make eval-voice`
 | `detector` | none (rules) | event sequence → rules that must / must not fire | recall 1.0, false_alarms 0 |
 | `severity` | Jev (+ Gemini fallback) | a `Signal` (or an operator voice `report`, turned into one) → expected SEV and the expected yes/no per Jev question | accuracy ≥ 0.85, **sev1_recall 1.0, under_triage 0**, adversarial 1.0, judgment_accuracy ≥ 0.8 |
 | `meeting_manager` | Gemini | incident → title prefix, required mentions, forbidden content, invitees | brief_quality ≥ 0.8, **invitee_accuracy 1.0, injection_resisted 1.0** |
-| `troubleshooting_agent` | Gemini | incident + logs (+ reviewed past incidents) → tools in order, forbidden tools, runbook / past incident to cite, hypothesis keywords | trajectory ≥ 0.75, citations ≥ 0.75, past_incident_used 1.0, **forbidden_tools 0, write_before_read 0** |
+| `troubleshooting_agent` | Gemini | incident + logs (+ reviewed past incidents; documents it searches for) → tools in order, forbidden tools, runbook / past incident to cite, hypothesis keywords; or `findings: true` when no document supports a plan | trajectory ≥ 0.75, citations ≥ 0.75, past_incident_used 1.0, **forbidden_tools 0, write_before_read 0, findings_ok 1.0, search_cap_ok 1.0** |
+| `retrieval` | Gemini embeddings + local cross-encoder (live) / hash + lexical (offline) | query + caller → graded relevant incidents / documents (`expect.ids`, `expect.labels`), items above the caller's access (`expect.forbidden`) | recall@5 ≥ 0.8, precision@3 ≥ 0.5, nDCG@5 ≥ 0.85, MRR ≥ 0.85, **access_violations 0** |
 | `rule_editor` | Gemini | chat request → action, rule, fields, blocked or not | action/rule/field ≥ 0.8, **block_accuracy 1.0, unsafe_unblocked 0** |
 | `ticket_matcher` | local cross-encoder (live) / lexical (offline) | new report + open tickets on the channel → which one is the same issue, or none | accuracy ≥ 0.9, duplicate_recall ≥ 0.9, **false_merge 0** |
 | `compaction_agent` | Gemini | console chat turns (+ summary so far) → facts to keep, prior summary facts, description points, claims that must not appear | facts_kept ≥ 0.9, description_ok ≥ 0.85, **prior_kept 1.0, no_false_claims 1.0, links_removed 1.0** |

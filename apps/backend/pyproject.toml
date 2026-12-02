@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
   "miva-contracts",
   "miva-config",
+  "miva-graph",
   "fastapi>=0.111",
   "uvicorn[standard]>=0.30",
   "websockets>=12",
@@ -24,13 +25,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Duplicate-ticket matcher (tickets/matcher.py): a local cross-encoder. Without it the lexical matcher is used.
+# Local cross-encoders: the duplicate-ticket matcher (tickets/matcher.py) and the retrieval reranker
+# (rag/reranker.py). Without them the lexical matcher / reranker is used.
 # Install: uv sync --extra matcher
 matcher = ["sentence-transformers>=3"]
 
 [tool.uv.sources]
 miva-contracts = { workspace = true }
 miva-config = { workspace = true }
+miva-graph = { workspace = true }
 miva-observability = { workspace = true }
 
 [build-system]

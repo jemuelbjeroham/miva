@@ -20,6 +20,8 @@ import yaml
 from miva_config import Settings, settings
 from miva_contracts import HealthSample, LogEvent
 from miva_contracts.console import ConsoleEvent
+from miva_graph.client import GraphClient
+from miva_graph.embedding import GeminiEmbedder
 from miva_observability import get_logger
 
 from .activity.feed import Activity, ActivityLog, MemoryActivityLog, RedisActivityLog
@@ -34,6 +36,7 @@ from .approvals import ApprovalRelay, ApprovalWaiters, console_seat
 from .classifiers.handoff import HandoffRouter
 from .classifiers.jev_client import JevClient
 from .classifiers.severity import SeverityClassifier
+from .clients.knowledge import KnowledgeIngestClient, KnowledgeIngestion
 from .clients.mcp import McpToolClient, NoTools, ToolCaller, ToolCatalog
 from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
@@ -56,6 +59,12 @@ from .operator.oncall import OnCallPager, OnCallRoster
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
 from .orchestrator.handoff import HandoffDesk
 from .orchestrator.policy import Policy
+from .rag.access import KnowledgeAccess
+from .rag.index import KnowledgeIndex
+from .rag.local_index import LocalKnowledgeIndex
+from .rag.neo4j_index import Neo4jKnowledgeIndex
+from .rag.reranker import CrossEncoderReranker, LexicalReranker, Reranker
+from .rag.retriever import KnowledgeRetriever
 from .rag.store import KnowledgeBase, LocalKnowledgeBase
 from .state.archive import FirestoreArchive, IncidentArchive, MemoryArchive, NullArchive
 from .state.redis_store import RedisStateStore
@@ -96,6 +105,8 @@ class BackendApp:
         executor_tools: ToolCatalog | None = None,
         activity: ActivityLog | None = None,
         multiviewer: MultiviewerFeed | None = None,
+        knowledge_ingestion: Any = _UNSET,
+        retriever: Any = _UNSET,  # KnowledgeRetriever | None (None: no retrieval at all)
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -108,6 +119,8 @@ class BackendApp:
         self.conversations_override = conversations
         self.executor_tools_override, self.activity_override = executor_tools, activity
         self.multiviewer_override = multiviewer
+        self.knowledge_ingestion_override = knowledge_ingestion
+        self.retriever_override = retriever
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -235,16 +248,22 @@ class BackendApp:
             join_bridge=a.join_bridge,
         )
         self.incidents = self._incidents()
+        self.retriever = await self._retriever(knowledge)
+        kc = cfg.knowledge
         gatherer = EvidenceGatherer(
             self.window,
-            knowledge,
-            self.incidents,
+            self.retriever,
             log_lines=a.evidence_log_lines,
-            knowledge_k=a.knowledge_top_k,
-            past_k=a.past_incidents_top_k,
+            past_k=kc.incident_k,
+            past_candidates=kc.incident_candidates,
         )
         self.troubleshooting = TroubleshootingAgent(
-            self.store, gatherer, known_tools(cfg), llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model)
+            self.store,
+            gatherer,
+            known_tools(cfg),
+            llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model),
+            max_doc_searches=a.max_doc_searches,
+            images_to_model=a.doc_images_to_model,
         )
         exec_tools = self.executor_tools_override
         if exec_tools is None and self._overrides["tools"] is not None:
@@ -275,6 +294,7 @@ class BackendApp:
             archive=self.archive,
             summarizer=self.summarizer,
             incidents=self.incidents,
+            knowledge=self._knowledge(),
             budgets=Budgets(
                 a.alert_timeout_s,
                 a.meeting_timeout_s,
@@ -368,11 +388,68 @@ class BackendApp:
                 "archive": type(self.archive).__name__,
                 "jev": jev is not None,
                 "ticket_matcher": self.matcher.name,
+                "retrieval": self.retriever.index.name if self.retriever else None,
+                "reranker": self.retriever.reranker_name if self.retriever else None,
                 "conversations": type(self.conversation_store).__name__,
                 "compaction_model": self.compaction_agent.llm is not None,
             },
         )
         return self
+
+    def _reranker(self) -> Reranker:
+        k = self.cfg.knowledge
+        lexical = LexicalReranker(k.lexical_min_score)
+        if k.reranker == "lexical":
+            return lexical
+        return CrossEncoderReranker(
+            self.cfg.rerank_model, doc_floor=k.rerank_min_score, incident_floor=k.rerank_incident_min_score,
+            fallback=lexical,
+        )  # fmt: skip
+
+    async def _index(self, knowledge: KnowledgeBase) -> KnowledgeIndex:
+        """Neo4j (the ingested knowledge) when configured and reachable, else the local runbooks + incident memory."""
+        cfg, k = self.cfg, self.cfg.knowledge
+        local = LocalKnowledgeIndex(
+            knowledge if isinstance(knowledge, LocalKnowledgeBase) else LocalKnowledgeBase([]),
+            self.incidents if isinstance(self.incidents, LocalIncidentMemory) else None,
+            default_levels=k.default_access_levels,
+            incident_level=k.incident_access_level,
+        )
+        if k.retrieval != "neo4j" or cfg.neo4j_password is None or not gemini_available(cfg):
+            why = "retrieval=local" if k.retrieval != "neo4j" else "no NEO4J_PASSWORD or no Gemini for query vectors"
+            log.info("knowledge retrieval: local index", extra={"why": why})
+            return local
+        try:
+            graph = await GraphClient.from_settings(cfg).__aenter__()
+        except Exception as e:  # noqa: BLE001 - the backend still runs; troubleshooting uses the local knowledge
+            log.error("Neo4j unavailable: knowledge retrieval falls back to the local index", extra={"error": str(e)})
+            return local
+        index = Neo4jKnowledgeIndex(graph, GeminiEmbedder(cfg), overfetch=k.overfetch)
+        self._closers.append(index.aclose)
+        log.info(
+            "knowledge retrieval: neo4j", extra={"uri": k.neo4j_uri, "embedding_model": cfg.gemini_embedding_model}
+        )
+        return index
+
+    async def _retriever(self, knowledge: KnowledgeBase) -> KnowledgeRetriever | None:
+        if self.retriever_override is not _UNSET:
+            return self.retriever_override
+        retriever = KnowledgeRetriever(
+            await self._index(knowledge), self._reranker(), KnowledgeAccess.from_dir(self.cfg.policy_dir),
+            self.cfg.knowledge,
+        )  # fmt: skip
+        await retriever.warm()  # cross-encoder weights into memory now, never on a search's critical path
+        return retriever
+
+    def _knowledge(self) -> KnowledgeIngestion | None:
+        """The learning loop's link to the knowledge ingestion service (HTTP), unless switched off or overridden."""
+        if self.knowledge_ingestion_override is not _UNSET:
+            return self.knowledge_ingestion_override
+        if not self.cfg.knowledge.ingest_on_close:
+            return None
+        client = KnowledgeIngestClient(self.cfg)
+        self._closers.append(client.aclose)
+        return client
 
     def _spawn(self, coro, name: str) -> None:
         self._tasks.append(asyncio.create_task(coro, name=name))

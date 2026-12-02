@@ -1,8 +1,9 @@
 """Knowledge for the troubleshooting agent: approved runbooks (and later screenshots / transcripts).
 
-Now: `LocalKnowledgeBase` over markdown files in `rag/seed/` with a small front matter, ranked by rule id,
-fault domain and word overlap. Later: Gemini multimodal embeddings + Firestore vector search behind the same
-`KnowledgeBase` protocol. Only `approved: true` documents are ever returned.
+`LocalKnowledgeBase`: markdown files in `rag/seed/` with a small front matter, ranked by rule id, fault domain and
+word overlap. Only `approved: true` documents are ever returned. Retrieval (`rag/retriever.py`) reads them through
+`LocalKnowledgeIndex` when no Neo4j is configured; with Neo4j, the same runbooks are ingested by the ingestion
+service (make ingest-docs) and searched through the vector indexes instead.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ class KnowledgeDoc:
     rule_ids: list[str] = field(default_factory=list)
     fault_domain: str | None = None
     approved: bool = False
+    access_level: str | None = None  # None: knowledge.default_access_levels for its kind
 
     def steps(self) -> list[str]:
         return [m.group(1).strip() for m in re.finditer(r"^\s*\d+\.\s+(.+)$", self.body, re.M)]

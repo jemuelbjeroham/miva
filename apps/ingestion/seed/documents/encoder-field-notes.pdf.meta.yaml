@@ -1,0 +1,5 @@
+# Sidecar metadata for the PDF (vendor notes: engineering only, operators do not get them).
+id: DOC-ENCODER-NOTES
+doc_type: vendor_manual
+access_level: engineering
+tags: [encoder, vendor]

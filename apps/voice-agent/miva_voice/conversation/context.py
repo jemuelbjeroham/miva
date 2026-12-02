@@ -52,7 +52,9 @@ class LiveContext:
         if self.incident:
             parts.append(
                 "The incident, live (shared by all MIVA agents: severity, the troubleshooting plan, and what the "
-                "executor is running now; actions wait for a person's approval on the SRE console):"
+                "executor is running now; actions wait for a person's approval on the SRE console. When "
+                "`troubleshooting` is 'findings' there is no plan: not enough supporting documents, and `findings` / "
+                "`not_found` say what MIVA found and what it could not find):"
             )
             parts.append(fence_untrusted(json.dumps(self.incident, default=str), "incident", 4000))
         parts.append(fence_untrusted("\n".join(lines) or "(no transcript yet)", "meeting_transcript"))

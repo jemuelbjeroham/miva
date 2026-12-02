@@ -8,6 +8,7 @@ COPY apps/backend/pyproject.toml ./apps/backend/
 COPY apps/mcp-server/pyproject.toml ./apps/mcp-server/
 COPY apps/voice-agent/pyproject.toml ./apps/voice-agent/
 COPY sim/broadcast-simulator/pyproject.toml ./sim/broadcast-simulator/
+COPY apps/ingestion/pyproject.toml ./apps/ingestion/
 COPY apps/voice-agent ./apps/voice-agent
 RUN uv sync --frozen --package miva-voice-agent --no-dev
 ENV PORT=8080

@@ -19,6 +19,7 @@ from miva_config import Settings, settings
 from miva_observability import Observability, get_logger
 
 from .adapters.google_calendar import GoogleCalendarScheduler
+from .adapters.knowledge import BackendKnowledge
 from .adapters.operator_desk import BackendOperatorDesk
 from .adapters.pager import SimulatedPager
 from .adapters.simulator import SimulatorEstate
@@ -50,6 +51,7 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         desk=BackendOperatorDesk(cfg),
         pods=SimulatorEstate(cfg),
         troubleshooter=BackendTroubleshooter(cfg),
+        knowledge=BackendKnowledge(cfg),
     )
 
 

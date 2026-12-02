@@ -9,10 +9,10 @@ from miva_backend.notify.alerts import AlertNotifier
 from miva_backend.orchestrator.policy import Policy
 from miva_backend.rag.store import LocalKnowledgeBase
 from miva_backend.state.store import MemoryStateStore
-from miva_backend.testing import Clock, FakeLLM, FakeTools, FakeVoice, event, meeting_ok
+from miva_backend.testing import Clock, FakeLLM, FakeTools, FakeVoice, event, local_retriever, meeting_ok
 from miva_config import Settings
 from miva_contracts import ActionResult, FaultDomain, LogEvent, Severity, Side, Signal, Team
-from miva_contracts.incident import BridgeBrief, DetectionSection, SeverityVerdict, TroubleshootingPlan
+from miva_contracts.incident import BridgeBrief, DetectionSection, SeverityVerdict, TroubleshootTurn
 
 from .conftest import plan
 
@@ -83,9 +83,17 @@ async def test_meeting_manager_records_approval_failure_and_join_problems():
 
 
 # ------------------------------------------------------------------ troubleshooting agent
-def gatherer(store_window=None, incidents=None):
-    kb = LocalKnowledgeBase.from_dir(CFG.agents.knowledge_dir)
-    return EvidenceGatherer(store_window or EventWindow(300, 100), kb, incidents or LocalIncidentMemory())
+def gatherer(store_window=None, incidents=None, kb=None):
+    retriever = local_retriever(CFG, knowledge=kb, incidents=incidents or LocalIncidentMemory())
+    return EvidenceGatherer(store_window or EventWindow(300, 100), retriever)
+
+
+def search(q: str) -> TroubleshootTurn:
+    return TroubleshootTurn(action="search_documents", query=q)
+
+
+def answer(p) -> TroubleshootTurn:
+    return TroubleshootTurn(action="plan", plan=p)
 
 
 async def test_runbooks_are_found_by_rule_and_only_when_approved():
@@ -98,13 +106,66 @@ async def test_runbooks_are_found_by_rule_and_only_when_approved():
 async def test_troubleshooting_plan_is_checked_by_code():
     store = MemoryStateStore()
     inc = await incident(store)
-    llm = FakeLLM({TroubleshootingPlan: plan()})
+    llm = FakeLLM({TroubleshootTurn: [search("contribution feed lost source switch"), answer(plan())]})
     out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=llm).run(inc)
-    assert out.status == "ready" and out.evidence["runbooks"] >= 1
+    assert out.status == "ready" and out.evidence["doc_searches"] == 1 and out.evidence["documents"] >= 1
     assert [s.tool for s in out.plan.steps] == ["get_source_feed_health", "switch_source_input", None]
-    assert out.plan.citations == ["RB-SOURCE-001"]  # the invented id is dropped
+    assert out.plan.citations == ["RB-SOURCE-001"]  # found by the search; the invented id is dropped
+    assert out.searches[0].documents[0] == "RB-SOURCE-001" and out.searches[0].sufficient
+    assert "Search 1" in llm.calls[1][2] and '<untrusted kind="documents">' in llm.calls[1][2]
     st = await store.get(inc)
     assert st.troubleshooting.plan.summary.startswith("Side A lost")
+
+
+async def test_a_citation_the_agent_never_retrieved_is_dropped():
+    store = MemoryStateStore()
+    inc = await incident(store)
+    out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=FakeLLM({TroubleshootTurn: answer(plan())})).run(inc)
+    assert out.status == "ready" and out.plan.citations == [] and out.evidence["doc_searches"] == 0
+
+
+async def test_the_document_search_cap_is_enforced_by_code():
+    store = MemoryStateStore()
+    inc = await incident(store)
+    greedy = FakeLLM({TroubleshootTurn: [search("feed lost"), search("source switch"), search("third"),
+                                         answer(plan())]})  # fmt: skip
+    out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=greedy, max_doc_searches=2).run(inc)
+    assert out.status == "ready" and len(out.searches) == 2  # the third search was refused
+    assert "You cannot search again" in greedy.calls[2][2] and len(greedy.calls) == 4
+    endless = FakeLLM({TroubleshootTurn: search("again and again")})
+    out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=endless, max_doc_searches=2).run(inc)
+    assert len(endless.calls) == 4 and "model failed" in out.error  # bounded; the code path takes over
+
+
+async def test_no_relevant_documents_means_findings_only_never_a_plan():
+    store = MemoryStateStore()
+    inc = await incident(store)
+    empty = gatherer(kb=LocalKnowledgeBase([]))
+    llm = FakeLLM({TroubleshootTurn: [search("feed lost runbook"), search("contribution link"), answer(plan())]})
+    out = await TroubleshootingAgent(store, empty, TOOLS, llm=llm).run(inc)
+    assert out.status == "findings" and out.plan is None and len(out.searches) == 2
+    f = out.findings
+    assert f.summary.startswith("Not enough supporting documents") and f.findings
+    assert any("feed lost runbook" in x for x in f.not_found) and not any(s.sufficient for s in out.searches)
+    st = await store.get(inc)
+    assert st.troubleshooting.status == "findings" and "findings posted" in st.timeline[-1].event
+
+
+async def test_the_model_can_answer_with_findings_itself():
+    from miva_contracts.incident import TroubleshootingFindings
+
+    store = MemoryStateStore()
+    inc = await incident(store)
+    findings = TroubleshootingFindings(
+        summary="There are not enough supporting documents to proceed.", findings=["A lost signal at 10:02"],
+        not_found=["a runbook for the contribution receiver"], citations=["MADE-UP-1"],
+    )  # fmt: skip
+    llm = FakeLLM(
+        {TroubleshootTurn: [search("receiver reboot"), TroubleshootTurn(action="findings", findings=findings)]}
+    )
+    out = await TroubleshootingAgent(store, gatherer(kb=LocalKnowledgeBase([])), TOOLS, llm=llm).run(inc)
+    assert out.status == "findings" and out.findings.citations == []  # invented ids dropped
+    assert len(out.findings.not_found) == 2  # the model's line + the search code saw come back empty
 
 
 async def test_without_a_model_the_plan_comes_from_the_runbook():
@@ -115,12 +176,12 @@ async def test_without_a_model_the_plan_comes_from_the_runbook():
     assert out.plan.steps[0].tool == "get_source_feed_health" and "model failed" in out.error
 
 
-async def test_no_model_and_no_runbook_fails_visibly():
+async def test_no_model_and_no_runbook_posts_findings_from_the_evidence():
     store = MemoryStateStore()
     inc = await incident(store, rule="error_burst", domain=FaultDomain.PLAYOUT)
-    empty = EvidenceGatherer(EventWindow(300, 100), LocalKnowledgeBase([]), LocalIncidentMemory())
-    out = await TroubleshootingAgent(store, empty, TOOLS, llm=None).run(inc)
-    assert out.status == "failed" and "no matching runbook" in out.error
+    out = await TroubleshootingAgent(store, gatherer(kb=LocalKnowledgeBase([])), TOOLS, llm=None).run(inc)
+    assert out.status == "findings" and out.findings.findings and out.findings.not_found
+    assert out.findings.summary.startswith("No plan: no model available")
 
 
 async def test_log_lines_reach_the_model_fenced_as_untrusted():

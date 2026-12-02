@@ -45,6 +45,8 @@ class OperatorContext:
                             bridge_url=s.bridge.meet_url if s.bridge else None,
                             opened_at=s.opened_at,
                             progress=progress(s),
+                            findings=_findings(s)[0],
+                            not_found=_findings(s)[1],
                         )
                         for s in incs[:5]
                     ],
@@ -61,3 +63,11 @@ class OperatorContext:
         lines = self.window.events(channel, since_s=minutes * 60)[-min(limit, self.max_lines) :]
         log.info("channel logs read", extra={"channel": channel, "lines": len(lines), "minutes": minutes})
         return ChannelLogs(channel=channel, minutes=minutes, lines=lines)
+
+
+def _findings(s) -> tuple[list[str], list[str]]:
+    """No plan on the incident (not enough supporting documents): what MIVA found, and what it could not find."""
+    ts = s.troubleshooting
+    if ts is None or ts.status != "findings" or ts.findings is None:
+        return [], []
+    return list(ts.findings.findings)[:5], list(ts.findings.not_found)[:4]

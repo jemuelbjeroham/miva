@@ -8,6 +8,7 @@ COPY apps/backend/pyproject.toml ./apps/backend/
 COPY apps/mcp-server/pyproject.toml ./apps/mcp-server/
 COPY apps/voice-agent/pyproject.toml ./apps/voice-agent/
 COPY sim/broadcast-simulator/pyproject.toml ./sim/broadcast-simulator/
+COPY apps/ingestion/pyproject.toml ./apps/ingestion/
 COPY policies ./policies
 ENV POLICY_DIR=/app/policies MCP_HOST=0.0.0.0
 COPY apps/mcp-server ./apps/mcp-server

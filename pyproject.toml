@@ -12,6 +12,8 @@ dependencies = [
     "miva-voice-agent",
     "miva-mcp-server",
     "miva-simulator",
+    "miva-graph",
+    "miva-ingestion",
 ]
 
 [tool.uv.sources]
@@ -22,16 +24,20 @@ miva-backend = { workspace = true }
 miva-voice-agent = { workspace = true }
 miva-mcp-server = { workspace = true }
 miva-simulator = { workspace = true }
+miva-graph = { workspace = true }
+miva-ingestion = { workspace = true }
 
 [tool.uv.workspace]
 members = [
   "libs/contracts",
   "libs/config",
   "libs/observability",
+  "libs/graph",
   "apps/backend",
   "apps/voice-agent",
   "apps/mcp-server",
   "sim/broadcast-simulator",
+  "apps/ingestion",
 ]
 
 [dependency-groups]
@@ -42,6 +48,7 @@ dev = [
     "pyyaml>=6",
     "httpx>=0.27",
     "fakeredis>=2.26",
+    "reportlab>=4",  # apps/ingestion: builds the seed / test PDFs
 ]
 
 [tool.ruff]

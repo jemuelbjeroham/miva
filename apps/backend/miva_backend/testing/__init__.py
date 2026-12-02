@@ -12,7 +12,8 @@ from ..classifiers.jev_client import JevAnswers, JevError
 
 
 class FakeLLM:
-    """Returns a canned object per schema (or raises it, if it is an exception). Records every call."""
+    """Returns a canned object per schema (or raises it, if it is an exception). Records every call.
+    A list of replies is a script: one per call, in order (the last one repeats)."""
 
     def __init__(self, replies: dict[type, Any] | None = None) -> None:
         self.replies = replies or {}
@@ -21,6 +22,8 @@ class FakeLLM:
     async def generate(self, schema, system: str, user: str):
         self.calls.append((schema, system, user))
         r = self.replies.get(schema)
+        if isinstance(r, list):
+            r = r.pop(0) if len(r) > 1 else r[0]
         if r is None:
             raise RuntimeError(f"FakeLLM has no reply for {schema.__name__}")
         if isinstance(r, BaseException):
@@ -204,3 +207,22 @@ class FakeTicketSystem:
             "ticket_update": self._update,
             "page_team": self._page,
         }
+
+
+def local_retriever(cfg, *, knowledge=None, incidents=None):
+    """Knowledge retrieval over the local runbooks + incident memory, lexical reranker: no Neo4j, no weights."""
+    from ..learning.memory import LocalIncidentMemory
+    from ..rag.access import KnowledgeAccess
+    from ..rag.local_index import LocalKnowledgeIndex
+    from ..rag.reranker import LexicalReranker
+    from ..rag.retriever import KnowledgeRetriever
+    from ..rag.store import LocalKnowledgeBase
+
+    kb = knowledge if knowledge is not None else LocalKnowledgeBase.from_dir(cfg.agents.knowledge_dir)
+    index = LocalKnowledgeIndex(
+        kb, incidents if incidents is not None else LocalIncidentMemory(),
+        default_levels=cfg.knowledge.default_access_levels, incident_level=cfg.knowledge.incident_access_level,
+    )  # fmt: skip
+    return KnowledgeRetriever(
+        index, LexicalReranker(cfg.knowledge.lexical_min_score), KnowledgeAccess.from_dir(cfg.policy_dir), cfg.knowledge
+    )
