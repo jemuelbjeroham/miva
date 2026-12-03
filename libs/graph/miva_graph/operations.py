@@ -27,7 +27,7 @@ INCIDENT_LABELS = (
     "Approval",
 )  # fmt: skip
 KNOWLEDGE_OPS_LABELS = ("Runbook", "RunbookStep", "Tool", "RoutingRule")
-PEOPLE_LABELS = ("Person", "Role", "OnCallShift", "Console")
+PEOPLE_LABELS = ("Person", "Role", "OnCallShift", "Console", "User")
 OPS_LABELS = (*TOPOLOGY_LABELS, *OBSERVABILITY_LABELS, *INCIDENT_LABELS, *KNOWLEDGE_OPS_LABELS, *PEOPLE_LABELS)
 
 # entity resolution (ContextBuilder later): names / titles / aliases across the things people talk about
@@ -48,5 +48,6 @@ def operations_statements() -> list[str]:
         "CREATE INDEX incident_live_status IF NOT EXISTS FOR (n:Incident) ON (n.live, n.status)",
         "CREATE INDEX component_channel IF NOT EXISTS FOR (n:Component) ON (n.channel, n.side)",
         "CREATE INDEX action_key IF NOT EXISTS FOR (n:Action) ON (n.idempotency_key)",
+        "CREATE CONSTRAINT user_username IF NOT EXISTS FOR (n:User) REQUIRE n.username IS UNIQUE",
     ]
     return out

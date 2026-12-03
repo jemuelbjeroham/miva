@@ -22,6 +22,11 @@ import type {
   IncidentSummary,
   TriageAction,
   TriageNotice,
+  AuthConfig,
+  SessionInfo,
+  UserCreate,
+  UserProfile,
+  UserUpdate,
   TicketFormView,
   TimeRange,
   VoiceApprovalResult,
@@ -134,6 +139,24 @@ export interface ActivityStream {
   decide(token: string, approved: boolean): Promise<void>;
 }
 
+// ------------------------------------------------------------------ sign-in and user management
+export interface AuthPort {
+  config(signal?: AbortSignal): Promise<AuthConfig>;
+  /** The current session, or null when nobody is signed in. */
+  me(signal?: AbortSignal): Promise<SessionInfo | null>;
+  login(username: string, password: string): Promise<SessionInfo>;
+  logout(): Promise<void>;
+  changePassword(current: string, next: string): Promise<void>;
+  /** A one-minute ticket for the voice agent's socket on this console (null: not needed). */
+  wsTicket(console: "operator" | "sre"): Promise<string | null>;
+  /** Where the SSO button sends the browser (the backend redirects to the organisation's sign-in). */
+  ssoUrl(): string;
+  users(signal?: AbortSignal): Promise<UserProfile[]>;
+  createUser(body: UserCreate): Promise<UserProfile>;
+  updateUser(id: string, body: UserUpdate): Promise<UserProfile>;
+  deleteUser(id: string): Promise<void>;
+}
+
 // ------------------------------------------------------------------ SRE console
 /** Read model for the SRE overview, plus approval decisions. */
 export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
@@ -200,4 +223,6 @@ export interface Adapters {
   activity: ActivityStream;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
+  /** Sign-in, the session, and the admin's user management. */
+  auth: AuthPort;
 }

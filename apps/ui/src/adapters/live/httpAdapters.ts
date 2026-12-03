@@ -30,6 +30,7 @@ import type {
   SreDataSource,
   Unsubscribe,
 } from "../ports";
+import { csrfToken, signalSignedOut } from "../../lib/session";
 
 export class HttpError extends Error {
   constructor(
@@ -98,13 +99,16 @@ export class Http {
     const trace_id = newTraceId();
     const route = path.split("?")[0];
     const started = performance.now();
-    const headers = { ...(init.headers as Record<string, string> | undefined), traceparent: traceparent(trace_id) };
+    const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined), traceparent: traceparent(trace_id) };
+    const token = csrfToken();
+    if (token && method !== "GET") headers["X-CSRF-Token"] = token;
     try {
       const r = await check(await this.fetcher(`${this.baseUrl}${path}`, { ...init, headers }));
       this.log.debug("http.ok", { trace_id, method, route, status: r.status, ms: Math.round(performance.now() - started) });
       return r;
     } catch (e) {
       if ((e as Error)?.name === "AbortError") throw e;
+      if (e instanceof HttpError && e.status === 401 && !route.startsWith("/auth/")) signalSignedOut();
       this.log.warn("http.failed", {
         trace_id,
         method,

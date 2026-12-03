@@ -2,6 +2,8 @@
 import type { UiConfig } from "../config";
 import { ConsoleSink, HttpLogSink, Logger, type LogSink } from "../lib/log";
 import { HttpConversations, HttpOperatorData, HttpSourceFeed, HttpSreData } from "./live/httpAdapters";
+import { HttpAuth } from "./live/httpAuth";
+import { MockAuth } from "./mock/mockAuth";
 import { WsActivity } from "./live/wsActivity";
 import { WsChat } from "./live/wsChat";
 import { WsVoice } from "./live/wsVoice";
@@ -31,6 +33,7 @@ export function createAdapters(cfg: UiConfig): Adapters {
       conversations: new HttpConversations(cfg.backendUrl, undefined, log),
       activity: new WsActivity(cfg.backendUrl, undefined, undefined, log),
       log,
+      auth: new HttpAuth(cfg.backendUrl, undefined, log),
     };
   }
   const feed = new MockSourceFeed();
@@ -52,6 +55,8 @@ export function createAdapters(cfg: UiConfig): Adapters {
     // MIVA's live activity comes from the real backend whenever talk and chat do (VITE_VOICE_SOURCE=mock: sample).
     activity: liveMiva ? new WsActivity(cfg.backendUrl, undefined, undefined, log) : new MockActivity(),
     log,
+    // Sign-in follows the data: the real backend's accounts whenever MIVA is live, else the sample admin / admin.
+    auth: liveMiva || liveWall ? new HttpAuth(cfg.backendUrl, undefined, log) : new MockAuth(),
   };
 }
 

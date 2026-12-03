@@ -31,6 +31,7 @@ class ApprovalWaiters:
     relay live in the same backend)."""
 
     def __init__(self) -> None:
+        self.decided_by: dict[str, str] = {}  # token -> who decided (the console user)
         self._futures: dict[str, asyncio.Future[ActionResult]] = {}
 
     def expect(self, token: str) -> None:
@@ -67,25 +68,35 @@ class ApprovalRelay:
     def __init__(self, gateway: ApprovalGateway, seat: Speaker, waiters: ApprovalWaiters | None = None) -> None:
         self.gateway, self.seat, self.waiters = gateway, seat, waiters
 
-    async def decide(self, token: str, approved: bool) -> ActionResult:
-        res = await self._decide(token, approved)
-        if self.waiters is not None and self.waiters.settle(token, res):
-            log.info("executor action decided", extra={"status": res.status, "ok": res.ok})
+    async def decide(self, token: str, approved: bool, speaker: Speaker | None = None) -> ActionResult:
+        """`speaker`: the signed-in person deciding (their name and approver role); the console seat without auth."""
+        who = speaker or self.seat
+        res = await self._decide(token, approved, who)
+        if self.waiters is not None:
+            self.waiters.decided_by[token] = who.display_name
+            if self.waiters.settle(token, res):
+                log.info("executor action decided", extra={"status": res.status, "ok": res.ok, "by": who.display_name})
         return res
 
-    async def _decide(self, token: str, approved: bool) -> ActionResult:
+    async def _decide(self, token: str, approved: bool, who: Speaker) -> ActionResult:
         t0 = time.perf_counter()
         if not approved:
-            known = await self.gateway.reject(token, self.seat.speaker_id)
+            known = await self.gateway.reject(token, who.speaker_id)
             log.info("action rejected on the console", extra={"known": known})
             return ActionResult(ok=False, tool="?", status="rejected", error=None if known else "unknown token")
         try:
-            res = await self.gateway.approve(Approval(token=token, speaker=self.seat, approved=True))
+            res = await self.gateway.approve(Approval(token=token, speaker=who, approved=True))
         except ApprovalRefused as e:
             log.warning("approval refused", extra={"reason": str(e)[:200]})
             return ActionResult(ok=False, tool="?", status="refused", error=str(e)[:300])
         log.info(
             "action approved on the console",
-            extra={"tool": res.tool, "ok": res.ok, "ms": round((time.perf_counter() - t0) * 1000)},
+            extra={
+                "tool": res.tool,
+                "ok": res.ok,
+                "by": who.display_name,
+                "role": who.role,
+                "ms": round((time.perf_counter() - t0) * 1000),
+            },  # fmt: skip
         )
         return res

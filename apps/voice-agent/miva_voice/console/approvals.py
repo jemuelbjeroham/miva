@@ -28,7 +28,7 @@ OnDone = Callable[[ActionResult], Awaitable[None]]
 
 
 class ApprovalBackend(Protocol):
-    async def decide_approval(self, token: str, approved: bool) -> ActionResult: ...
+    async def decide_approval(self, token: str, approved: bool, **kw: Any) -> ActionResult: ...
 
 
 class ApprovalHooks(Protocol):
@@ -45,8 +45,8 @@ class _Waiting:
 
 
 class ConsoleApprovals:
-    def __init__(self, backend: ApprovalBackend, hooks: Callable[[], ApprovalHooks]) -> None:
-        self.backend, self._hooks = backend, hooks
+    def __init__(self, backend: ApprovalBackend, hooks: Callable[[], ApprovalHooks], *, principal=None) -> None:
+        self.backend, self._hooks, self.principal = backend, hooks, principal
         self._waiting: dict[str, _Waiting] = {}
 
     def outstanding(self) -> list[PendingAction]:
@@ -78,7 +78,8 @@ class ConsoleApprovals:
         tool = w.pending.request.tool
         t0 = time.perf_counter()
         try:
-            res = await self.backend.decide_approval(token, approved)
+            kw = {"act_as": self.principal} if self.principal is not None else {}
+            res = await self.backend.decide_approval(token, approved, **kw)
         except Exception as e:  # noqa: BLE001 - the card must say it failed; nothing ran
             log.warning("approval relay failed", extra={"tool": tool, "error": type(e).__name__})
             res = ActionResult(ok=False, tool=tool, status="failed", error=f"could not reach MIVA ({type(e).__name__})")

@@ -16,6 +16,7 @@ import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
 import { MockActivity } from "./adapters/mock/mockActivity";
+import { MockAuth } from "./adapters/mock/mockAuth";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../libs/contracts/tests/fixtures/console");
@@ -67,6 +68,7 @@ async function payloads(): Promise<Record<string, unknown>> {
   const chatEvents: ChatEvent[] = [{ type: "text", delta: "Here is " }, { type: "widget", spec }, { type: "error", message: "x" }, { type: "done" }];
   const alerts: AlertEvent[] = [];
   const sre = new MockSreData(clock, 0, 0);
+  const auth = new MockAuth(null, clock);
   sre.subscribe((f) => f.type === "alert" && alerts.push(f));
   sre.raiseAlert("critical");
   const alert = alerts[0];
@@ -90,6 +92,12 @@ async function payloads(): Promise<Record<string, unknown>> {
     "summaries.json": await sre.summaries(),
     "summary_decision.json": { summary: (await sre.summaries())[0].draft },
     "triage.json": await sre.triage(),
+    "auth_config.json": await auth.config(),
+    "session_info.json": await auth.login("admin", "admin"),
+    "users.json": await auth.users(),
+    "login_request.json": { username: "admin", password: "admin" },
+    "user_create.json": { username: "sam", display_name: "Sam Reyes", role: "sre", password: "a-long-password", email: null },
+    "user_update.json": { role: "operator", disabled: false },
     "triage_decision.json": { action: "raise_ticket" },
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
     "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },

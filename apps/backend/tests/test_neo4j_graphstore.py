@@ -141,3 +141,22 @@ async def test_alarm_episodes_and_changes(graph):
     await repo.record_change(Change(id="GTEST-CHG-1", type="config", component="gtest-a", at=T0))
     assert [c.id for c in await repo.changes_on(["gtest-a"], T0 - timedelta(hours=1))] == ["GTEST-CHG-1"]
     assert await repo.changes_on(["gtest-a"], T0 + timedelta(hours=1)) == []
+
+
+async def test_users_live_on_person_nodes_and_deleting_keeps_the_person(graph):
+    from miva_backend.auth.passwords import hash_password, verify_password
+    from miva_backend.auth.users import Neo4jUserStore, UserRecord
+
+    store = Neo4jUserStore(graph)
+    u = UserRecord(id="GTEST-USR-1", username="gtest-user", display_name="G Test", role="sre",
+                   password_hash=hash_password("a-long-password"))  # fmt: skip
+    await store.save(u)
+    got = await store.by_username("GTEST-USER")
+    assert got is not None and got.role == "sre" and verify_password("a-long-password", got.password_hash)
+    got.role, got.email = "operator", None
+    await store.save(got)
+    assert (await store.get("GTEST-USR-1")).role == "operator"
+    assert await store.delete("GTEST-USR-1")
+    assert await store.get("GTEST-USR-1") is None
+    left = await graph.read("MATCH (p:Person {id: 'GTEST-USR-1'}) RETURN p.password_hash AS h, p.deleted_at AS d")
+    assert left and left[0]["h"] is None and left[0]["d"] is not None  # the Person stays for audit, no credentials

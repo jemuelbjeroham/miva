@@ -23,6 +23,7 @@ import type {
 } from "../../contracts";
 import { toWs } from "../../config";
 import { nullLogger, type Logger } from "../../lib/log";
+import { wsTicket } from "../../lib/session";
 import type { ChatLink, ChatReply, ChatState, Unsubscribe, VoiceContext } from "../ports";
 
 type Cb<T extends unknown[]> = (...a: T) => void;
@@ -158,10 +159,17 @@ export class WsChat implements ChatLink {
   private connect(): Promise<WebSocket> {
     if (this.opening) return this.opening;
     this.emitState("connecting");
-    const path = `/chat/${encodeURIComponent(this.id ?? "new")}`;
+    this.opening = wsTicket(this.console === "sre" ? "sre" : "operator")
+      .catch(() => null)
+      .then((ticket) => this.openSocket(ticket));
+    return this.opening;
+  }
+
+  private openSocket(ticket: string | null): Promise<WebSocket> {
+    const path = `/chat/${encodeURIComponent(this.id ?? "new")}${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""}`;
     const ws = this.socket(`${toWs(this.voiceUrl)}${path}`);
     this.fresh = true;
-    this.opening = new Promise<WebSocket>((resolve, reject) => {
+    const opened = new Promise<WebSocket>((resolve, reject) => {
       ws.onopen = () => {
         ws.send(JSON.stringify(this.contextFrame())); // first frame: which console, and what is on screen
         this.ws = ws;
@@ -183,7 +191,7 @@ export class WsChat implements ChatLink {
         this.emitState("offline", "Chat disconnected.");
       }
     };
-    return this.opening;
+    return opened;
   }
 
   private onMessage(data: unknown): void {

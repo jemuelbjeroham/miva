@@ -22,6 +22,7 @@ import type {
 } from "../../contracts";
 import { toWs } from "../../config";
 import type { Unsubscribe, VoiceContext, VoiceLink, VoiceState } from "../ports";
+import { wsTicket } from "../../lib/session";
 
 // AudioWorklet: downsample the mic to the target rate and emit Int16 frames.
 const WORKLET = `
@@ -136,7 +137,9 @@ export class WsVoice implements VoiceLink {
 
   /** Open the socket; the first frame always says which console and what is on screen. */
   private async open(): Promise<WebSocket> {
-    const ws = new WebSocket(`${toWs(this.voiceUrl)}/voice/${encodeURIComponent(this.sessionId)}`);
+    const ticket = await wsTicket(this.context?.console === "sre" ? "sre" : "operator").catch(() => null);
+    const q = ticket ? `?ticket=${encodeURIComponent(ticket)}` : "";
+    const ws = new WebSocket(`${toWs(this.voiceUrl)}/voice/${encodeURIComponent(this.sessionId)}${q}`);
     ws.binaryType = "arraybuffer";
     await new Promise<void>((resolve, reject) => {
       ws.onopen = () => resolve();

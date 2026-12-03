@@ -209,7 +209,7 @@ class Neo4jIncidentHistory:
                     "args_json": json.dumps(rows_args, default=str), "status": r.status,
                     "result_summary": (r.observation or r.error or (r.output or ""))[:300] or None,
                     "at": r.started_at or at, "finished_at": r.finished_at, "targets": targets(rows_args),
-                    "approval": r.approval_token,
+                    "approval": r.approval_token, "decided_by": r.decided_by,
                     "approved": None if r.status in ("waiting_approval", "running") or not r.approval_token
                     else r.status != "rejected",
                 }  # fmt: skip
@@ -224,8 +224,12 @@ class Neo4jIncidentHistory:
             "MERGE (i)-[:HAD_ACTION]->(a) MERGE (a)-[:PART_OF_PLAN]->(ps) "
             "FOREACH (c IN r.action.targets | MERGE (x:Component {id: c}) MERGE (a)-[:TARGETED]->(x)) "
             "FOREACH (_ IN CASE WHEN r.action.approval IS NULL THEN [] ELSE [1] END | "
-            "  MERGE (ap:Approval {id: r.action.approval}) SET ap.approved = r.action.approved, ap.at = $at "
-            "  MERGE (a)-[:HAS_APPROVAL]->(ap))",
+            "  MERGE (ap:Approval {id: r.action.approval}) SET ap.approved = r.action.approved, ap.at = $at, "
+            "  ap.decided_by = r.action.decided_by MERGE (a)-[:HAS_APPROVAL]->(ap)) "
+            "WITH i, r WHERE r.action IS NOT NULL AND r.action.decided_by IS NOT NULL "
+            "OPTIONAL MATCH (p:User) WHERE r.action.decided_by ENDS WITH '(' + p.username + ')' "
+            "FOREACH (_ IN CASE WHEN p IS NULL THEN [] ELSE [1] END | "
+            "  MERGE (ap2:Approval {id: r.action.approval}) MERGE (ap2)-[:APPROVED_BY]->(p))",
             id=iid, pid=pid, rows=rows, at=at,
         )  # fmt: skip
 

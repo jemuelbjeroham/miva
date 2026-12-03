@@ -14,8 +14,10 @@ import time
 from typing import Protocol
 
 import httpx
+from miva_auth.tokens import sign, signing_key
 from miva_config import Settings
 from miva_contracts import ActionResult
+from miva_contracts.auth import Principal
 from miva_contracts.operator import OperatorVoiceContext
 from miva_contracts.untrusted import fence_untrusted
 from miva_contracts.voice import VoiceContextFrame
@@ -28,7 +30,7 @@ log = get_logger(__name__)
 
 class ConsoleBackend(Protocol):
     async def voice_context(self, channels: list[str]) -> OperatorVoiceContext | None: ...
-    async def decide_approval(self, token: str, approved: bool) -> ActionResult: ...
+    async def decide_approval(self, token: str, approved: bool, **kw) -> ActionResult: ...
     async def aclose(self) -> None: ...
 
 
@@ -38,6 +40,11 @@ class HttpConsoleBackend:
         self._client = client or httpx.AsyncClient(
             base_url=cfg.backend_url, headers=headers, timeout=cfg.operator.context_timeout_s
         )
+        self._key, _ = signing_key(
+            cfg.auth_secret.get_secret_value() if cfg.auth_secret else None,
+            cfg.meet_bot_token.get_secret_value() if cfg.meet_bot_token else None,
+        )
+        self._act_as_ttl_s = cfg.auth.act_as_ttl_s
 
     async def voice_context(self, channels: list[str]) -> OperatorVoiceContext | None:
         t0 = time.perf_counter()
@@ -54,9 +61,15 @@ class HttpConsoleBackend:
         )
         return ctx
 
-    async def decide_approval(self, token: str, approved: bool) -> ActionResult:
-        """The console's Approve / Reject -> backend (it builds the approver from the console seat)."""
-        r = await self._client.post(f"/sre/approvals/{token}", json={"approved": approved}, timeout=60.0)
+    async def decide_approval(self, token: str, approved: bool, act_as: Principal | None = None) -> ActionResult:
+        """The console's Approve / Reject -> backend. With sign-in, on behalf of the signed-in user (a one-minute
+        act-as assertion signed with the shared key): the backend checks their role and records their name."""
+        headers = {}
+        if act_as is not None:
+            headers["X-Miva-Act-As"] = sign({"user": act_as.model_dump()}, self._key, typ="act_as",
+                                            ttl_s=self._act_as_ttl_s)  # fmt: skip
+        r = await self._client.post(f"/sre/approvals/{token}", json={"approved": approved}, headers=headers,
+                                    timeout=60.0)  # fmt: skip
         r.raise_for_status()
         return ActionResult.model_validate(r.json())
 

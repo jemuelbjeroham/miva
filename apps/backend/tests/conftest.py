@@ -27,6 +27,7 @@ def cfg() -> Settings:
     s.knowledge.retrieval = "local"  # never reach a Neo4j from unit tests
     s.state.history = "none"  # durable history: its own tests (test_graphstore.py)
     s.triage.enabled = False  # the duplicate check + tickets for detected incidents: test_triage.py
+    s.auth.enabled = False  # sign-in and roles: test_auth.py
     s.neo4j_password = None
     return s
 

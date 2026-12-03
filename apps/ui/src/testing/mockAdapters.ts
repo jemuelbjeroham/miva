@@ -5,6 +5,7 @@ import { Logger, MemorySink } from "../lib/log";
 import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "../adapters/mock/mockOperator";
 import { MockChatLink } from "../adapters/mock/mockChat";
 import { MockActivity } from "../adapters/mock/mockActivity";
+import { MockAuth } from "../adapters/mock/mockAuth";
 
 export class MemoryLayout implements LayoutStore {
   saved: StoredLayout | null = null;
@@ -31,6 +32,7 @@ export function testAdapters(overrides: Partial<Adapters> = {}): Adapters & { fe
     conversations: chat.store,
     activity: new MockActivity(Date.now, 0),
     log: new Logger([logs], "test-session", "debug"),
+    auth: new MockAuth("admin"),
     feed,
     logs,
     ...overrides,

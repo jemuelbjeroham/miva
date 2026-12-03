@@ -17,6 +17,8 @@ SECRET_FIELDS = {
     "google_oauth_client_id",
     "google_oauth_client_secret",
     "google_calendar_refresh_token",
+    "auth_secret",
+    "sso_client_secret",
 }
 
 

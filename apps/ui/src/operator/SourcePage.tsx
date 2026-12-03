@@ -51,7 +51,7 @@ function Readouts({ s }: { s: SourceState }) {
 }
 
 /** One source in focus: its pair, readings, history, and a MIVA thread scoped to it. */
-export function SourcePage({ sourceId }: { sourceId: string }) {
+export function SourcePage({ sourceId, readOnly = false }: { sourceId: string; readOnly?: boolean }) {
   const adapters = useAdapters();
   const now = useNow(1000);
   const { byId, link } = useSources();
@@ -172,6 +172,12 @@ export function SourcePage({ sourceId }: { sourceId: string }) {
               </div>
             ))}
           </div>
+          {readOnly ? (
+            <p className="readonly-note" role="note">
+              Read-only: your role can watch the operator console. Use the SRE console to act.
+            </p>
+          ) : (
+            <>
           {approvals.map((a) => <ApprovalCard key={a.token} approval={a} seat={snap.data?.seat ?? null} now={now} onDecide={decide} />)}
           <div className="chips">
             {(s?.alarms.length ? ["What's wrong?", "Why did it start?", ...(pair ? ["Compare A and B"] : [])] : ["Is it clean?"]).map((q) => (
@@ -198,6 +204,8 @@ export function SourcePage({ sourceId }: { sourceId: string }) {
               <Mic /> {voice.active ? "Stop" : "Talk"}
             </button>
           </form>
+            </>
+          )}
         </aside>
       </div>
     </div>

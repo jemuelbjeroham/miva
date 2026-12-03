@@ -248,6 +248,11 @@ class ExecutorAgent:
         if decided is None:
             log.info("executor approval expired", extra={"tool": run.tool, "step": run.n})
             decided = ActionResult(ok=False, tool=run.tool or "?", status="expired", error="nobody decided in time")
+        else:
+            run.decided_by = self.waiters.decided_by.pop(pending.token, None)
+            verb = "approved" if decided.status not in ("rejected", "refused") else decided.status
+            if run.decided_by:
+                await self.store.add_timeline(incident_id, NAME, f"step {run.n} {run.tool} {verb} by {run.decided_by}")
         return decided, item.id
 
     async def abandon(self, incident_id: str, reason: str) -> ExecutionSection | None:

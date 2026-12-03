@@ -4,14 +4,28 @@ import { OperatorPage } from "./operator/OperatorPage";
 import { SourcePage } from "./operator/SourcePage";
 import { LogScope, useLog } from "./state/adapters";
 import { SrePage } from "./sre/SrePage";
+import { AccountBar } from "./auth/AccountBar";
+import { AdminPage } from "./auth/AdminPage";
+import { SignInPage } from "./auth/SignInPage";
+import type { ConsoleAccess, ConsoleName } from "./contracts";
+import { AuthProvider, useAuth } from "./state/auth";
 
 /**
- * Two consoles in one app; hash routing keeps static hosting trivial.
- *   #/sre (default) · #/operator · #/operator/source/<source id>
+ * Two consoles and the admin's config in one app, behind sign-in; hash routing keeps static hosting trivial.
+ *   #/signin · #/sre (default) · #/operator · #/operator/source/<source id> · #/admin
+ * What a person may open comes from their session (their role): admin everything; sre the SRE console and the
+ * operator console read-only; operator the operator console. The backend enforces the same on every call.
  */
-export type Route = { page: "sre" } | { page: "operator" } | { page: "source"; sourceId: string };
+export type Route =
+  | { page: "sre" }
+  | { page: "operator" }
+  | { page: "source"; sourceId: string }
+  | { page: "admin" }
+  | { page: "signin" };
 
 export function parseRoute(hash: string): Route {
+  if (hash.startsWith("#/signin")) return { page: "signin" };
+  if (hash.startsWith("#/admin")) return { page: "admin" };
   const m = hash.match(/^#\/operator\/source\/([^/?#]+)/);
   if (m) {
     try {
@@ -57,21 +71,66 @@ function PageView({ route, children }: { route: Route; children: ReactNode }) {
   return <CrashGuard log={log}>{children}</CrashGuard>;
 }
 
-export function App() {
+/** Where a role lands when the page it asked for is not theirs (or it asked for none). */
+export function allowedRoute(route: Route, access: (c: ConsoleName) => ConsoleAccess): Route {
+  const sre = access("sre") !== "none";
+  const op = access("operator") !== "none";
+  const home: Route = sre ? { page: "sre" } : op ? { page: "operator" } : { page: "signin" };
+  if (route.page === "signin") return home;
+  if (route.page === "admin") return access("admin") === "full" ? route : home;
+  if (route.page === "sre") return sre ? route : home;
+  return op ? route : home;
+}
+
+function Consoles() {
+  const { state, access } = useAuth();
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   useEffect(() => {
     const on = () => setRoute(parseRoute(window.location.hash));
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  const consoleName = route.page === "sre" ? "sre" : "operator";
+  if (state.status === "loading") {
+    return (
+      <div className="signin-wrap" role="status">
+        <p className="muted">Checking your sign-in…</p>
+      </div>
+    );
+  }
+  if (state.status === "signed_out") {
+    return (
+      <LogScope fields={{ console: "signin" }}>
+        <SignInPage />
+      </LogScope>
+    );
+  }
+  const shown = allowedRoute(route, access);
+  const readOnly = access("operator") === "read";
+  const consoleName = shown.page === "sre" ? "sre" : shown.page === "admin" ? "admin" : "operator";
   const page =
-    route.page === "source" ? <SourcePage key={route.sourceId} sourceId={route.sourceId} /> : route.page === "operator" ? <OperatorPage /> : <SrePage />;
+    shown.page === "source" ? (
+      <SourcePage key={shown.sourceId} sourceId={shown.sourceId} readOnly={readOnly} />
+    ) : shown.page === "operator" ? (
+      <OperatorPage readOnly={readOnly} />
+    ) : shown.page === "admin" ? (
+      <AdminPage />
+    ) : (
+      <SrePage />
+    );
   return (
-    <LogScope fields={{ console: consoleName }}>
-      <PageView key={route.page === "source" ? `source:${route.sourceId}` : route.page} route={route}>
+    <LogScope fields={{ console: consoleName, user: state.session.user.username }}>
+      <AccountBar page={shown.page} />
+      <PageView key={shown.page === "source" ? `source:${shown.sourceId}` : shown.page} route={shown}>
         {page}
       </PageView>
     </LogScope>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <Consoles />
+    </AuthProvider>
   );
 }

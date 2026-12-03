@@ -1,0 +1,41 @@
+# Who may do what in MIVA. Enforced by the backend (miva_auth.policy + the auth middleware) on every request, and by
+# the voice agent when a console socket opens. Deny by default: a permission not listed here is refused.
+# The role comes from the user's account (local users: the admin's user management; SSO: the identity provider's
+# groups, mapped in config `auth.sso_group_roles`), never from a request or a model.
+#
+# consoles: full = see and act; read = see only (no buttons, no MIVA voice or chat); none = not shown.
+# approver_role: the role this person approves as in policies/actions.yaml (`approver_roles`); null = cannot approve.
+roles:
+  admin:
+    description: "Full access to MIVA, including user management"
+    permissions: ["*"]
+    consoles: { sre: full, operator: full, admin: full }
+    approver_role: shift_lead
+
+  sre:
+    description: "Full SRE console; the operator console read-only"
+    permissions:
+      - incidents.view
+      - sre.view
+      - sre.act
+      - operator.view
+      - approvals.decide
+      - triage.decide
+      - summaries.approve
+      - incidents.close
+      - rules.propose
+      - conversations.use
+      - voice.sre
+    consoles: { sre: full, operator: read, admin: none }
+    approver_role: playout_sre
+
+  operator:
+    description: "The operator console only"
+    permissions:
+      - incidents.view
+      - operator.view
+      - operator.act
+      - conversations.use
+      - voice.operator
+    consoles: { sre: none, operator: full, admin: none }
+    approver_role: null

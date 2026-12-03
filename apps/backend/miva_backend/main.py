@@ -84,8 +84,21 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from miva_config import settings
-from miva_contracts import ActionResult, LogEvent
+from miva_contracts import ActionResult, LogEvent, Speaker, SpeakerTrust
+from miva_contracts.auth import (
+    AuthConfig,
+    LoginRequest,
+    PasswordChange,
+    Principal,
+    SessionInfo,
+    UserCreate,
+    UserProfile,
+    UserUpdate,
+    WsTicket,
+    WsTicketRequest,
+)
 from miva_contracts.console import (
     ActivityItem,
     ApprovalDecision,
@@ -146,6 +159,9 @@ from pydantic import BaseModel, Field
 
 from .agents.summarizer import SummaryNotPending
 from .application import BackendApp
+from .approvals import console_seat
+from .auth.middleware import AuthMiddleware
+from .auth.service import AuthError
 from .conversations.service import UnknownConversation
 from .detector.rule_editor import RuleEditorUnavailable
 from .orchestrator.controller import CloseRefused
@@ -180,18 +196,153 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
                 yield
 
     app = FastAPI(title="MIVA backend", lifespan=lifespan)
-    # The consoles call some routes from the browser (conversations widget). Explicit origins only; the session
-    # cookie will carry the seat once seats sign in (identity never comes from a body).
+    # Who is calling: a console session (cookie), a MIVA service (bearer token, maybe acting for a user), or nobody.
+    # Deny by default (auth/middleware.py). CORS wraps it, so a refusal still reaches the console with CORS headers.
+    app.add_middleware(AuthMiddleware, backend=lambda: getattr(app.state, "backend", None))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings().ui_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "Accept", "traceparent"],
+        allow_headers=["Content-Type", "Accept", "traceparent", "X-CSRF-Token"],
     )
 
     def be(request: Request) -> BackendApp:
         return request.app.state.backend
+
+    def principal(request: Request) -> Principal:
+        p = getattr(request.state, "principal", None)
+        if p is None:
+            raise HTTPException(401, "sign in first")
+        return p
+
+    def who(request: Request) -> str:
+        """How the acting person is named in timelines, tickets and decisions (from the session, never a body)."""
+        p = principal(request)
+        return UNVERIFIED if p.user_id == UNVERIFIED else p.seat
+
+    def speaker(request: Request) -> Speaker:
+        """The approver for the MCP dispatcher: the signed-in user, approving as their role's approver role."""
+        p = principal(request)
+        backend = be(request)
+        if p.user_id == UNVERIFIED:
+            return console_seat("console:sre", backend.cfg.operator.sre_console_role)
+        role = backend.access_policy.approver_role(p.role)
+        if role is None:
+            raise HTTPException(403, "your role can't approve actions")
+        return Speaker(speaker_id=f"user:{p.username}", display_name=p.seat, role=role, trust=SpeakerTrust.HIGH)
+
+    def _auth(request: Request):
+        a = be(request).auth
+        if a is None:
+            raise HTTPException(503, "sign-in is not configured")
+        return a
+
+    def _set_session(resp: Response, request: Request, s) -> None:
+        cfg = be(request).cfg.auth
+        resp.set_cookie(cfg.cookie_name, s.id, max_age=int(cfg.session_ttl_s), httponly=True, samesite="lax",
+                        secure=cfg.cookie_secure, path="/")  # fmt: skip
+
+    # ------------------------------------------------------------------ sign-in
+    @app.get("/auth/config")
+    async def auth_config(request: Request) -> AuthConfig:
+        return _auth(request).config()
+
+    @app.post("/auth/login")
+    async def auth_login(body: LoginRequest, request: Request, response: Response) -> SessionInfo:
+        a = _auth(request)
+        try:
+            s, u = await a.login(body.username, body.password)
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
+        _set_session(response, request, s)
+        return a.info(s, u)
+
+    @app.get("/auth/me")
+    async def auth_me(request: Request) -> SessionInfo:
+        a = _auth(request)
+        s = getattr(request.state, "session", None)
+        found = await a.session_user(s.id) if s is not None else None
+        if found is None:
+            raise HTTPException(401, "sign in first")
+        return a.info(*found)
+
+    @app.post("/auth/logout", status_code=204)
+    async def auth_logout(request: Request, response: Response) -> None:
+        s = getattr(request.state, "session", None)
+        await _auth(request).logout(s.id if s else None, getattr(request.state, "principal", None))
+        response.delete_cookie(be(request).cfg.auth.cookie_name, path="/")
+
+    @app.post("/auth/password", status_code=204)
+    async def auth_password(body: PasswordChange, request: Request) -> None:
+        a = _auth(request)
+        s = getattr(request.state, "session", None)
+        found = await a.session_user(s.id) if s is not None else None
+        if found is None:
+            raise HTTPException(401, "sign in first")
+        try:
+            await a.change_password(found[1], body.current, body.new)
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
+
+    @app.post("/auth/ws-ticket")
+    async def auth_ws_ticket(body: WsTicketRequest, request: Request) -> WsTicket:
+        a = _auth(request)
+        s = getattr(request.state, "session", None)
+        found = await a.session_user(s.id) if s is not None else None
+        if found is None:
+            raise HTTPException(401, "sign in first")
+        try:
+            return a.ws_ticket(found[1], body.console)
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
+
+    @app.get("/auth/sso/login")
+    async def auth_sso_login(request: Request) -> RedirectResponse:
+        ui = be(request).cfg.auth.ui_url.rstrip("/")
+        try:
+            return RedirectResponse(await _auth(request).sso_start(), status_code=302)
+        except Exception as e:  # noqa: BLE001 - not configured / IdP down: back to the sign-in page, with why
+            log.warning("SSO start failed", extra={"error": str(e)[:200]})
+            return RedirectResponse(f"{ui}/#/signin?error=sso_unavailable", status_code=302)
+
+    @app.get("/auth/sso/callback")
+    async def auth_sso_callback(request: Request, code: str = "", state: str = "") -> RedirectResponse:
+        ui = be(request).cfg.auth.ui_url.rstrip("/")
+        try:
+            s, _u = await _auth(request).sso_finish(code, state)
+        except AuthError as e:
+            log.warning("SSO sign-in failed", extra={"status": e.status})
+            return RedirectResponse(f"{ui}/#/signin?error=sso_refused", status_code=302)
+        resp = RedirectResponse(f"{ui}/#/", status_code=302)
+        _set_session(resp, request, s)
+        return resp
+
+    # ------------------------------------------------------------------ user management (admin)
+    @app.get("/admin/users")
+    async def admin_users(request: Request) -> list[UserProfile]:
+        return await _auth(request).list_users()
+
+    @app.post("/admin/users", status_code=201)
+    async def admin_create_user(body: UserCreate, request: Request) -> UserProfile:
+        try:
+            return await _auth(request).create_user(body, principal(request))
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
+
+    @app.patch("/admin/users/{user_id}")
+    async def admin_update_user(user_id: str, body: UserUpdate, request: Request) -> UserProfile:
+        try:
+            return await _auth(request).update_user(user_id, body, principal(request))
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
+
+    @app.delete("/admin/users/{user_id}", status_code=204)
+    async def admin_delete_user(user_id: str, request: Request) -> None:
+        try:
+            await _auth(request).delete_user(user_id, principal(request))
+        except AuthError as e:
+            raise HTTPException(e.status, str(e)) from None
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -232,7 +383,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.post("/sre/alerts/{incident_id}/ack")
     async def ack_alert(incident_id: str, request: Request) -> AlertSection:
         try:
-            return await be(request).alerts.acknowledge(incident_id, UNVERIFIED)
+            return await be(request).alerts.acknowledge(incident_id, who(request))
         except KeyError:
             raise HTTPException(404, "no alert for this incident") from None
 
@@ -243,7 +394,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.post("/detector/rules/proposals", status_code=201)
     async def propose_rule(body: RuleRequest, request: Request) -> RuleChangeProposal:
         try:
-            return await be(request).rule_editor.propose(body.text, UNVERIFIED)
+            return await be(request).rule_editor.propose(body.text, who(request))
         except RuleEditorUnavailable as e:
             raise HTTPException(503, str(e)) from None
         except Exception:  # noqa: BLE001 - model or validation failure: nothing was proposed
@@ -343,14 +494,14 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.post("/sre/triage/{notice_id}")
     async def triage_decide(notice_id: str, body: TriageDecision, request: Request) -> TriageNotice:
         try:
-            return await be(request).triage.decide(notice_id, body.action, UNVERIFIED)
+            return await be(request).triage.decide(notice_id, body.action, who(request))
         except TriageError as e:
             raise HTTPException(409, str(e)) from None
 
     @app.post("/sre/summaries/{incident_id}")
     async def approve_summary(incident_id: str, body: SummaryDecision, request: Request) -> SummarySection:
         try:
-            return await be(request).controller.approve_summary(incident_id, body.summary, UNVERIFIED)
+            return await be(request).controller.approve_summary(incident_id, body.summary, who(request))
         except SummaryNotPending as e:
             raise HTTPException(409, str(e)) from None
 
@@ -359,7 +510,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         incident_id: str, request: Request, body: CloseIncidentRequest | None = None
     ) -> IncidentState:
         try:
-            return await be(request).controller.close(incident_id, UNVERIFIED, body.resolution_note if body else None)
+            return await be(request).controller.close(incident_id, who(request), body.resolution_note if body else None)
         except UnknownIncident:
             raise HTTPException(404, "incident not found") from None
         except CloseRefused as e:
@@ -432,8 +583,8 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
 
     @app.post("/sre/approvals/{token}", dependencies=[Depends(service_token)])
     async def sre_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:
-        log.info("approval decision received", extra={"approved": body.approved})
-        return await be(request).approval_relay.decide(token, body.approved)
+        log.info("approval decision received", extra={"approved": body.approved, "by": who(request)})
+        return await be(request).approval_relay.decide(token, body.approved, speaker(request))
 
     # ------------------------------------------------------------------ console chat conversations
     def _missing() -> HTTPException:
@@ -528,8 +679,8 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         backend = be(request)
         if not backend.waiters.known(token):  # the browser may only decide what the executor is waiting on
             raise HTTPException(404, "no executor action is waiting on that approval")
-        log.info("executor approval decision received", extra={"approved": body.approved})
-        return await backend.approval_relay.decide(token, body.approved)
+        log.info("executor approval decision received", extra={"approved": body.approved, "by": who(request)})
+        return await backend.approval_relay.decide(token, body.approved, speaker(request))
 
     @app.websocket("/activity/stream")
     async def activity_stream(ws: WebSocket) -> None:

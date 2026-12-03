@@ -13,6 +13,7 @@ dependencies = [
     "miva-mcp-server",
     "miva-simulator",
     "miva-graph",
+    "miva-auth",
     "miva-ingestion",
 ]
 
@@ -25,6 +26,7 @@ miva-voice-agent = { workspace = true }
 miva-mcp-server = { workspace = true }
 miva-simulator = { workspace = true }
 miva-graph = { workspace = true }
+miva-auth = { workspace = true }
 miva-ingestion = { workspace = true }
 
 [tool.uv.workspace]
@@ -33,6 +35,7 @@ members = [
   "libs/config",
   "libs/observability",
   "libs/graph",
+  "libs/auth",
   "apps/backend",
   "apps/voice-agent",
   "apps/mcp-server",

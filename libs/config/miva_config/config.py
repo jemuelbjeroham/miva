@@ -139,6 +139,38 @@ class CorrelatorSettings(BaseModel):
     topology_refresh_s: float = 60.0  # poll the inventory; the graph changes only on a new version
 
 
+class AuthSettings(BaseModel):
+    """Sign-in (backend miva_backend/auth): local accounts now, SSO (OIDC) provisioned for the organisation's IdP.
+    Roles and permissions: policies/permissions.yaml. Secrets (AUTH_SECRET, SSO_CLIENT_SECRET) live in .env."""
+
+    enabled: bool = True  # False only in tests: every request is the unverified console seat
+    local_enabled: bool = True  # username + password accounts kept by MIVA (hashed with scrypt)
+    store: Literal["auto", "neo4j", "memory"] = "auto"  # auto: Neo4j when the graph is up, else memory
+    session_ttl_s: float = 8 * 3600
+    cookie_name: str = "miva_session"
+    cookie_secure: bool = False  # True behind HTTPS (cloud): the session cookie is then HTTPS-only
+    # first start with no users: this admin is created. Change the password at first sign-in (the console asks).
+    bootstrap_admin: bool = True
+    bootstrap_username: str = "admin"
+    bootstrap_password: str = "admin"
+    login_max_failures: int = 5  # wrong passwords in a row before the account is locked for `lockout_s`
+    lockout_s: float = 300.0
+    ws_ticket_ttl_s: float = 60.0  # a voice / chat socket must be opened within this
+    act_as_ttl_s: float = 60.0  # the voice agent's "on behalf of this user" assertion to the backend
+    # paths open without a session (the simulator pushes logs without credentials in local dev)
+    open_paths: list[str] = ["/healthz", "/ingest", "/ingest/batch"]
+    # SSO (OIDC authorization code + PKCE): off until the organisation's IdP is configured
+    sso_enabled: bool = False
+    sso_label: str = "Sign in with SSO"
+    sso_issuer: str = ""  # e.g. https://login.example.com/realms/miva (discovery: <issuer>/.well-known/...)
+    sso_client_id: str = ""
+    sso_redirect_url: str = "http://localhost:8000/auth/sso/callback"
+    sso_scopes: str = "openid profile email"
+    sso_groups_claim: str = "groups"
+    sso_group_roles: dict[str, str] = {"MIVA-Admins": "admin", "MIVA-SRE": "sre", "MIVA-Operators": "operator"}
+    ui_url: str = "http://localhost:5173"  # where the browser goes after an SSO sign-in
+
+
 class TriageSettings(BaseModel):
     """Duplicate check (miva_backend/triage): is an alarm MIVA detected a new issue, or one already open?
     Exact repeats and the same T1 suspect are decided by code; otherwise the cross-encoder scores the open incidents
@@ -444,6 +476,7 @@ class Settings(BaseSettings):
     tools: ToolSettings = Field(default_factory=ToolSettings)
     detector: DetectorSettings = Field(default_factory=DetectorSettings)
     correlator: CorrelatorSettings = Field(default_factory=CorrelatorSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     triage: TriageSettings = Field(default_factory=TriageSettings)
     watcher: WatcherSettings = Field(default_factory=WatcherSettings)
     state: StateSettings = Field(default_factory=StateSettings)
@@ -477,6 +510,8 @@ class Settings(BaseSettings):
     jira_api_token: SecretStr | None = None  # ticketing.system = "jira"
     servicenow_password: SecretStr | None = None  # ticketing.system = "servicenow"
     neo4j_password: SecretStr | None = None  # knowledge graph + vector store (NEO4J_PASSWORD)
+    auth_secret: SecretStr | None = None  # signs WebSocket tickets / act-as assertions (backend + voice agent)
+    sso_client_secret: SecretStr | None = None  # the OIDC client secret, when SSO is enabled
 
     @field_validator(
         "google_api_key",
@@ -494,6 +529,8 @@ class Settings(BaseSettings):
         "jira_api_token",
         "servicenow_password",
         "neo4j_password",
+        "auth_secret",
+        "sso_client_secret",
         mode="before",
     )
     @classmethod

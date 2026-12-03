@@ -61,9 +61,11 @@ class FakeGateway:
     def __init__(self, approved: ActionResult | None = None) -> None:
         self.approved = approved or ActionResult(ok=True, tool="?", output={"ok": True})
         self.decisions: list[tuple[str, bool]] = []
+        self.approvers: list = []  # the Speaker of each approval (who, as which approver role)
 
     async def approve(self, approval) -> ActionResult:
         self.decisions.append((approval.token, True))
+        self.approvers.append(approval.speaker)
         return self.approved
 
     async def reject(self, token: str, by: str) -> bool:

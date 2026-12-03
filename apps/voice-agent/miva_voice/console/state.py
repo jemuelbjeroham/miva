@@ -78,11 +78,12 @@ class ConsoleSessions:
         self.approval_backend = approval_backend
         self._states: dict[str, ConsoleState] = {}
 
-    async def get(self, session_id: str, console: Console, seat: str) -> ConsoleState:
+    async def get(self, session_id: str, console: Console, seat: str, *, principal=None) -> ConsoleState:
+        """`principal`: the signed-in user (from the socket's ticket): approvals are relayed on their behalf."""
         await self._expire()
         st = self._states.get(session_id)
-        if st is not None and st.console != console:
-            log.info("console changed for session: new state", extra={"console": console})
+        if st is not None and (st.console != console or st.seat != seat):
+            log.info("console or user changed for session: new state", extra={"console": console})
             await st.toolbox.aclose()
             st = None
         if st is None:
@@ -90,7 +91,7 @@ class ConsoleSessions:
             intake, gate = TicketIntake(), ConfirmGate()
             scope = f"console:{session_id[:24]}"  # what MCP files the calls under (audit + limits)
             box: list[ConsoleToolbox] = []
-            approvals = ConsoleApprovals(self.approval_backend, lambda: box[0]._hooks)
+            approvals = ConsoleApprovals(self.approval_backend, lambda: box[0]._hooks, principal=principal)
             toolbox = ConsoleToolbox(
                 self.toolbox_for(profile.agent, scope),
                 intake,

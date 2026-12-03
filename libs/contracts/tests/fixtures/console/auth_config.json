@@ -1,0 +1,5 @@
+{
+  "local_enabled": true,
+  "sso_enabled": false,
+  "sso_label": "Sign in with SSO"
+}

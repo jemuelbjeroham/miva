@@ -575,3 +575,70 @@ export type ChatOutFrame =
 
 /** voice agent -> browser on WS /chat: the voice frames (MIVA's replies are `transcript` frames) plus the header. */
 export type ChatInFrame = VoiceInFrame | { type: "conversation"; info: ConversationInfo; turns: ConversationTurn[] };
+
+// ------------------------------------------------------------------ sign-in and users (miva_contracts/auth.py)
+export type UserRole = "admin" | "sre" | "operator";
+export type ConsoleName = "operator" | "sre" | "admin";
+export type ConsoleAccess = "full" | "read" | "none";
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  email: string | null;
+  provider: "local" | "sso";
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+  last_login_at: string | null;
+}
+
+/** GET /auth/me, POST /auth/login. */
+export interface SessionInfo {
+  user: UserProfile;
+  consoles: Record<ConsoleName, ConsoleAccess>;
+  permissions: string[];
+  csrf_token: string;
+  expires_at: string;
+  default_password: boolean;
+}
+
+/** GET /auth/config: what the sign-in page offers. */
+export interface AuthConfig {
+  local_enabled: boolean;
+  sso_enabled: boolean;
+  sso_label: string;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface UserCreate {
+  username: string;
+  display_name: string;
+  role: UserRole;
+  password: string;
+  email?: string | null;
+}
+
+export interface UserUpdate {
+  display_name?: string | null;
+  role?: UserRole | null;
+  password?: string | null;
+  email?: string | null;
+  disabled?: boolean | null;
+}
+
+export interface PasswordChange {
+  current: string;
+  new: string;
+}
+
+export interface WsTicket {
+  ticket: string;
+  expires_at: string;
+}
+

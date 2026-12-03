@@ -4,8 +4,9 @@
 - POST /leave
 - /meet/*      in-call actions for the MCP server's MeetingRoom adapter (bearer MEET_BOT_TOKEN):
                POST /meet/chat, GET /meet/chat, POST /meet/chat/screen, POST /meet/participants, POST /meet/end
-- WS   /voice/{session}  push-to-talk from the operator / SRE console (frames: miva_contracts.voice). The console
-                          seat is "console:unverified" until seats sign in; the identity never comes from a frame.
+- WS   /voice/{session}?ticket=  push-to-talk from the operator / SRE console (frames: miva_contracts.voice). The
+                          ticket (signed by the backend for the signed-in user, one minute, single use) says who is
+                          talking and on which console; never a frame. No valid ticket: the socket is refused.
 - WS   /chat/{id|new}    console chat (frames: miva_contracts.chat): the same agent, tools, ticket form and approval
                           cards as voice, in text; turns stored on the backend's conversation (compacted there).
 - GET  /status
@@ -24,6 +25,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from miva_auth.tokens import TokenError, signing_key, verify
 from miva_config import settings
 from miva_contracts import (
     AddParticipantRequest,
@@ -33,6 +35,7 @@ from miva_contracts import (
     MeetingStatus,
     ScreenShareRequest,
 )
+from miva_contracts.auth import Principal
 from miva_contracts.chat import NEW_CONVERSATION
 from miva_contracts.conversations import CONVERSATION_ID_PATTERN
 from miva_contracts.voice import INBOUND, VoiceContextFrame
@@ -131,30 +134,59 @@ def create_app(factory: Callable[[], VoiceAgentApplication] = VoiceAgentApplicat
 
     # ---- console push-to-talk (browser -> here). Gemini Live, the ticket form and confirmations live behind it.
     @app.websocket("/voice/{session_id}")
-    async def console_voice(ws: WebSocket, session_id: str) -> None:
+    async def console_voice(ws: WebSocket, session_id: str, ticket: str = "") -> None:
+        who = await _admit(ws, ticket)
+        if who is False:
+            return
         await ws.accept()
         transport = WsConsoleTransport(ws)
         first = await transport.receive()
-        console = console_of(first)
+        console = who[1] if who else console_of(first)
         transport.push_back(first)
-        log.info("console socket opened", extra={"console": console})
-        await ws.app.state.va.console(session_id[:64], console, CONSOLE_SEAT, transport)
+        log.info("console socket opened", extra={"console": console, "user": who[0].username if who else None})
+        seat, principal = (who[0].seat, who[0]) if who else (CONSOLE_SEAT, None)
+        await ws.app.state.va.console(session_id[:64], console, seat, transport, principal=principal)
 
     # ---- console chat (browser -> here): the console's MIVA in text, same tools, form and approvals as voice.
     @app.websocket("/chat/{conversation_id}")
-    async def console_chat(ws: WebSocket, conversation_id: str) -> None:
+    async def console_chat(ws: WebSocket, conversation_id: str, ticket: str = "") -> None:
+        who = await _admit(ws, ticket)
+        if who is False:
+            return
         await ws.accept()
         transport = WsConsoleTransport(ws)
         first = await transport.receive()
-        console = console_of(first)
+        console = who[1] if who else console_of(first)
         transport.push_back(first)
         cid = None if conversation_id == NEW_CONVERSATION else conversation_id
         if cid is not None and not re.fullmatch(CONVERSATION_ID_PATTERN, cid):
             log.warning("chat socket with a malformed conversation id: starting a new one")
             cid = None
-        log.info("chat socket opened", extra={"console": console, "resume": cid is not None})
-        await ws.app.state.va.chat(cid, console, CONSOLE_SEAT, transport)
+        log.info("chat socket opened", extra={"console": console, "resume": cid is not None,
+                                               "user": who[0].username if who else None})  # fmt: skip
+        seat, principal = (who[0].seat, who[0]) if who else (CONSOLE_SEAT, None)
+        await ws.app.state.va.chat(cid, console, seat, transport, principal=principal)
 
+    async def _admit(ws: WebSocket, ticket: str):
+        """(principal, console) from a valid ticket; None when sign-in is off; False when refused (socket closed)."""
+        cfg = settings()
+        if not cfg.auth.enabled:
+            return None
+        try:
+            claims = verify(ticket, ws.app.state.ticket_key, typ="ws", seen=ws.app.state.seen_tickets)
+            return Principal.model_validate(claims["user"]), claims["console"]
+        except (TokenError, KeyError, ValueError) as e:
+            log.warning("console socket refused: no valid ticket", extra={"error": str(e)[:80]})
+            await ws.close(code=4401, reason="sign in again")
+            return False
+
+    cfg = settings()
+    app.state.ticket_key, source = signing_key(
+        cfg.auth_secret.get_secret_value() if cfg.auth_secret else None,
+        cfg.meet_bot_token.get_secret_value() if cfg.meet_bot_token else None,
+    )
+    app.state.seen_tickets = {}
+    log.info("console socket tickets", extra={"key": source, "auth": cfg.auth.enabled})
     return app
 
 

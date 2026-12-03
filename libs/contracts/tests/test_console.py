@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from miva_contracts import chat, console, conversations, voice
+from miva_contracts import auth, chat, console, conversations, voice
 from pydantic import TypeAdapter, ValidationError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "console"
@@ -25,6 +25,12 @@ CASES = {
     "summary_decision.json": console.SummaryDecision,
     "triage.json": TypeAdapter(list[console.TriageNotice]),
     "triage_decision.json": console.TriageDecision,
+    "auth_config.json": auth.AuthConfig,
+    "session_info.json": auth.SessionInfo,
+    "users.json": TypeAdapter(list[auth.UserProfile]),
+    "login_request.json": auth.LoginRequest,
+    "user_create.json": auth.UserCreate,
+    "user_update.json": auth.UserUpdate,
     "voice_context_frame.json": voice.VoiceContextFrame,
     "voice_form_frame.json": voice.VoiceFormFrame,
     "voice_ticket_frame.json": voice.VoiceTicketFrame,

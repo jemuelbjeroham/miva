@@ -39,14 +39,14 @@ describe("operator console logging", () => {
     expect(find(logs.records, "page.view")[0]).toMatchObject({ console: "operator", fields: { page: "operator" } });
     expect(find(logs.records, "sources.loaded")[0].fields).toMatchObject({ count: 28, alarms: 4 });
     expect(find(logs.records, "wall.select")[0]).toMatchObject({ source_id: "CH-11-A" });
-    expect(find(logs.records, "approval.decide")[0].fields).toEqual({ token_ref: "PA-91f…", approved: true });
+    expect(find(logs.records, "approval.decide")[0].fields).toEqual({ token_ref: "PA-91f…", approved: true, user: "admin" }); // who did it
     expect(logs.records.every((r) => r.console === "operator" && r.session_id === "test-session")).toBe(true);
   });
 
   it("logs a chat turn by size and source, never by content", async () => {
     const { logs } = renderAt("#/operator/source/CH-04-A");
-    expect(find(logs.records, "page.view")[0]).toMatchObject({ source_id: "CH-04-A", fields: { page: "source" } });
     await screen.findByRole("heading", { level: 1, name: /CH-04 Sports A/ });
+    expect(find(logs.records, "page.view")[0]).toMatchObject({ source_id: "CH-04-A", fields: { page: "source" } });
     const secret = "my phone is 555-0142, what's wrong";
     await userEvent.type(screen.getByLabelText("Message MIVA about this source"), `${secret}{Enter}`);
     await waitFor(() => expect(find(logs.records, "chat.replied")).toHaveLength(1));
@@ -76,7 +76,7 @@ describe("SRE console logging", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add Channel health" }));
     const events = logs.events();
     for (const e of ["page.view", "range.changed", "customize.opened", "widget.removed", "widget.added"]) expect(events).toContain(e);
-    expect(find(logs.records, "range.changed")[0].fields).toEqual({ range: "7d" });
+    expect(find(logs.records, "range.changed")[0].fields).toEqual({ range: "7d", user: "admin" });
     expect(logs.records.every((r) => r.console === "sre")).toBe(true);
   });
 

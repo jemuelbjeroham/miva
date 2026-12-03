@@ -20,6 +20,10 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   detects is a duplicate -> attached + console notice, new -> incident + ticket, ambiguous -> the SRE decides;
   cross-encoder, Jev only in the uncertain band). Incident watcher (`watcher/`: always running, one leader; health,
   mitigated / relapse, ticket status, approval escalation, re-plans; writes the `watch` section).
+  Sign-in (`auth/`): local accounts (scrypt, users as Person:User nodes in Neo4j), sessions in Redis (httpOnly
+  cookie + CSRF), SSO via OIDC provisioned (`auth.sso_*`), roles admin / sre / operator in
+  `policies/permissions.yaml`, enforced for every request and socket by `auth/middleware.py` (deny by default).
+  Who acted always comes from the session (or the voice agent's signed act-as), never a body.
   Fakes: `miva_backend/testing/`.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word;
   console push-to-talk and chat (`console/`: WS /voice and WS /chat, same tools, ticket intake + operator
@@ -42,6 +46,8 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 - `libs/graph` (`miva_graph`): Neo4j client + the knowledge schema (collections, vector indexes) shared by
   ingestion and retrieval.
 - `libs/config` (`miva_config`): **all** settings in `config.py` (`from miva_config import settings`).
+- `libs/auth` (`miva_auth`): signed short-lived tokens (voice socket tickets, act-as) and the role / permission
+  policy, shared by the backend and the voice agent.
 - `libs/observability` (`miva_observability`): logging root (JSON, rotation, trace ids) + tracing exporters
   (Langfuse / OTLP / console). Every service starts it once (`Observability("<service>")`).
 

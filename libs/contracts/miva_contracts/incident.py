@@ -339,6 +339,7 @@ class StepRun(_Strict):
     status: StepStatus = "pending"
     tier: str | None = None  # risk tier of the tool (read_only runs at once; anything else waits for approval)
     approval_token: str | None = None
+    decided_by: Annotated[str | None, Field(max_length=200)] = None  # who approved / rejected it (the session)
     output: Annotated[str | None, Field(max_length=600)] = None
     observation: Annotated[str | None, Field(max_length=300)] = None  # executor's check against `expected`
     error: Annotated[str | None, Field(max_length=300)] = None

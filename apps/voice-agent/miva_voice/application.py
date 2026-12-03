@@ -153,9 +153,11 @@ class VoiceAgentApplication:
             return self.ports.console_toolbox(cfg, agent, scope)
         return McpToolbox(cfg.mcp_agent_url(agent), scope, timeout_s=cfg.tools.live_tool_timeout_s)
 
-    async def console(self, session_id: str, console: Console, seat: str, transport: ConsoleTransport) -> None:
+    async def console(
+        self, session_id: str, console: Console, seat: str, transport: ConsoleTransport, *, principal=None
+    ) -> None:
         """One push-to-talk connection from the operator or SRE console (WS /voice/{session})."""
-        state = await self.consoles.get(session_id, console, seat)
+        state = await self.consoles.get(session_id, console, seat, principal=principal)
         with bind_context(session_id=session_id[:24], console=console):
             await ConsoleVoiceSession(
                 state,
@@ -166,10 +168,12 @@ class VoiceAgentApplication:
                 idle_close_s=self.cfg.conversation.transcriber_idle_close_s,
             ).run()
 
-    async def chat(self, conversation_id: str | None, console: Console, seat: str, transport: ChatTransport) -> None:
+    async def chat(
+        self, conversation_id: str | None, console: Console, seat: str, transport: ChatTransport, *, principal=None
+    ) -> None:
         """One console chat connection (WS /chat/{conversation_id}); None starts a new conversation."""
         key = f"chat:{conversation_id or 'new-' + uuid.uuid4().hex[:12]}"
-        state = await self.consoles.get(key, console, seat)
+        state = await self.consoles.get(key, console, seat, principal=principal)
 
         def opened(cid: str) -> None:
             if key != f"chat:{cid}":

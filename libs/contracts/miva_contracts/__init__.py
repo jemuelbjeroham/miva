@@ -1,4 +1,5 @@
 from . import (
+    auth,  # noqa: F401  (sign-in, users, sessions, WebSocket tickets)
     console,  # noqa: F401  (console wire models: `from miva_contracts import console`)
     estate,  # noqa: F401  (simulated estate: faults, chaos, components, topology, multiviewer)
     incident,  # noqa: F401  (detector rules + incident state: `from miva_contracts import incident`)

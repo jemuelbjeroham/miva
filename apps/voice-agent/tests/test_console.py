@@ -431,12 +431,12 @@ def test_ws_voice_route_hands_the_socket_to_the_app(monkeypatch):
         async def __aexit__(self, *a):
             return None
 
-        async def console(self, session_id, console, seat, transport):
+        async def console(self, session_id, console, seat, transport, principal=None):
             seen.update(session_id=session_id, console=console, seat=seat)
             seen["first"] = await transport.receive()
             await transport.send_text(json.dumps({"type": "state", "state": "listening"}))
 
-    monkeypatch.setattr("miva_voice.main.settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr("miva_voice.main.settings", lambda: _no_auth())
     with TestClient(create_app(App)) as c, c.websocket_connect("/voice/abc") as ws:
         ws.send_text(json.dumps(CTX | {"console": "sre"}))
         assert ws.receive_json() == {"type": "state", "state": "listening"}
@@ -544,3 +544,9 @@ async def test_sre_reads_run_without_a_card_and_cards_survive_a_reconnect():
     assert tr2.frames("approval")[0]["approval"]["token"] == "tok-1", "the card is shown again after reconnecting"
     await tr2.inbox.put(None)
     await task
+
+
+def _no_auth() -> Settings:
+    s = Settings(_env_file=None)
+    s.auth.enabled = False  # these route tests predate sign-in: tickets are covered in test_ws_auth.py
+    return s

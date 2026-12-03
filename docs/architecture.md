@@ -209,6 +209,26 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
 - **Evals:** `evals/ranking.py` is the metrics adapter (recall@k, precision@k, nDCG@k, MRR, hit@k, graded relevance
   from ids or the chunks' eval labels, TREC run / qrels export); `make eval COMPONENT=retrieval [MODE=live]`.
 
+## Sign-in and access control
+- **Who:** local MIVA accounts (username + password, scrypt) now; SSO (OIDC authorization code + PKCE) to the
+  organisation's identity provider is provisioned (`auth.sso_enabled`, issuer, client id; the client secret in
+  `.env`). SSO users are created at their first sign-in, and their role follows their IdP group
+  (`auth.sso_group_roles`; no MIVA group, no access). First start: the bootstrap admin `admin` / `admin`, which the
+  console asks to change.
+- **Where:** users are `(:Person:User)` nodes in Neo4j (deleting a user keeps the Person for audit, without
+  credentials); sessions in Redis (8 h, httpOnly cookie, CSRF token per session).
+- **What each role may do** (`policies/permissions.yaml`, deny by default): admin everything, including Config >
+  User management; sre the SRE console and the operator console read-only; operator the operator console. The
+  backend middleware checks every request and WebSocket; the UI hides what the backend would refuse.
+- **Identity in every action:** approvals (approver = the signed-in user, approving as their role's approver role;
+  `StepRun.decided_by`, `(:Approval)-[:APPROVED_BY]->(:User)`), triage decisions, summary approvals, closing,
+  alert acks and rule proposals carry "Name (username)". Audit log lines (`miva.audit`) for every sign-in and
+  change.
+- **Voice / chat:** the console gets a one-minute, single-use ticket (`POST /auth/ws-ticket`, only for a console
+  the role can act on) and opens the voice agent's socket with it; the voice agent takes the user and console from
+  the ticket and approves on their behalf with a signed act-as assertion (`AUTH_SECRET`, shared by both services).
+- **Services:** the shared service token still authenticates service-to-service calls (never user management).
+
 ## Duplicate check and incident watcher
 - **Duplicate check** (`triage/`, detector alarms only; operator / SRE reports keep their own join): the same rule
   repeating on the channel is attached silently. Otherwise T1 looks (no episode written) and the gate compares

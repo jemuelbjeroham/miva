@@ -17,6 +17,8 @@ from datetime import datetime
 from typing import Any
 
 import yaml
+from miva_auth.policy import AccessPolicy
+from miva_auth.tokens import signing_key
 from miva_config import Settings, settings
 from miva_contracts import HealthSample, LogEvent
 from miva_contracts.console import ConsoleEvent
@@ -33,6 +35,10 @@ from .agents.meeting_manager import MeetingManager
 from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
 from .approvals import ApprovalRelay, ApprovalWaiters, console_seat
+from .auth.service import AuthService
+from .auth.sessions import MemorySessions, RedisSessions
+from .auth.sso import DisabledSso, OidcSso, SsoError, SsoProvider
+from .auth.users import MemoryUserStore, Neo4jUserStore
 from .classifiers.handoff import HandoffRouter
 from .classifiers.jev_client import JevClient
 from .classifiers.severity import SeverityClassifier
@@ -184,6 +190,33 @@ class BackendApp:
         self._closers.append(lambda: graph.__aexit__(None, None, None))
         return graph
 
+    async def _auth(self, inner: StateStore) -> AuthService:
+        """Sign-in: users in the graph (memory without one), sessions in Redis (memory without it)."""
+        cfg, a = self.cfg, self.cfg.auth
+        use_graph = a.store == "neo4j" or (a.store == "auto" and self.graph is not None and self.graph_up)
+        users = Neo4jUserStore(self.graph) if use_graph and self.graph is not None else MemoryUserStore()
+        sessions = (
+            RedisSessions(inner.r, prefix=cfg.state.key_prefix)
+            if isinstance(inner, RedisStateStore)
+            else MemorySessions(self.clock)
+        )
+        token = cfg.meet_bot_token.get_secret_value() if cfg.meet_bot_token else None
+        key, source = signing_key(cfg.auth_secret.get_secret_value() if cfg.auth_secret else None, token)
+        if source.startswith("ephemeral") and a.enabled:
+            log.warning("no AUTH_SECRET: voice / chat tickets only work in this process", extra={"key": source})
+        sso: SsoProvider = DisabledSso()
+        if a.sso_enabled:
+            try:
+                secret = cfg.sso_client_secret.get_secret_value() if cfg.sso_client_secret else None
+                sso = OidcSso(a, secret)
+            except SsoError as e:
+                log.error("SSO is enabled but not configured: local sign-in only", extra={"error": str(e)})
+        auth = AuthService(users, sessions, self.access_policy, a, key=key, sso=sso, clock=self.clock)
+        if a.enabled:
+            await auth.bootstrap()
+        log.info("auth", extra={"enabled": a.enabled, "users": users.name, "key": source, "sso": sso.enabled})
+        return auth
+
     def _history(self) -> IncidentHistory | None:
         if self.history_override is not _UNSET:
             return self.history_override
@@ -258,6 +291,8 @@ class BackendApp:
             self.store = inner
         self._closers.append(self.store.close)
         self.archive = self._archive()
+        self.access_policy = AccessPolicy.load(cfg.policy_dir)
+        self.auth = await self._auth(inner)
         self.bus = EventBus()
         self.window = EventWindow(cfg.detector.window_s, cfg.detector.max_events_per_channel, self.clock)
         self.engine = DetectorEngine(load_rules(cfg.policy_dir / "detection_rules.yaml"), self.window, self.clock)

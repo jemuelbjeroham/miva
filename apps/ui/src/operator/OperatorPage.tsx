@@ -42,7 +42,9 @@ const VIEWS: [WallView, string][] = [
 ];
 
 /** The multiview wall: every source from the multiviewer, alarms, approvals, and MIVA at the bottom. */
-export function OperatorPage({ initialSelected = null }: { initialSelected?: string | null }) {
+/** `readOnly`: an SRE looking at the operator console: the wall and details, no MIVA talk / chat, tickets or
+ * approvals (the backend refuses those for their role anyway). */
+export function OperatorPage({ initialSelected = null, readOnly = false }: { initialSelected?: string | null; readOnly?: boolean }) {
   const adapters = useAdapters();
   const now = useNow(1000);
   const [layoutId, setLayoutId] = useState<string | null>(null);
@@ -178,11 +180,11 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
         </main>
 
         <aside className="op-rail">
-          {ticket.form && (
+          {ticket.form && !readOnly && (
             <TicketCard form={ticket.form} outcome={ticket.outcome} onConfirm={ticket.confirm} onEdit={ticket.edit} onDismiss={ticket.dismiss} />
           )}
           <AlarmsPanel sources={sources} now={now} onSelect={setSelected} />
-          {snap.data?.approvals.map((a) => <ApprovalCard key={a.token} approval={a} seat={snap.data!.seat} now={now} onDecide={decide} />)}
+          {!readOnly && snap.data?.approvals.map((a) => <ApprovalCard key={a.token} approval={a} seat={snap.data!.seat} now={now} onDecide={decide} />)}
           {snap.data?.bridges.map((b) => <BridgeCard key={b.incident_id} bridge={b} now={now} />)}
           <div className="panel">
             <ConversationsPanel
@@ -203,6 +205,11 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
         </aside>
       </div>
 
+      {readOnly ? (
+        <p className="readonly-note" role="note">
+          Read-only: your role can watch the operator console. Use the SRE console to act.
+        </p>
+      ) : (
       <MivaDock
         messages={chat.messages}
         busy={chat.busy}
@@ -219,6 +226,7 @@ export function OperatorPage({ initialSelected = null }: { initialSelected?: str
         placeholder={sel ? `Ask MIVA about ${sourceLabel(sel)}` : "Ask MIVA about the wall"}
         context={sel ? { label: sourceLabel(sel), href: `#/operator/source/${encodeURIComponent(sel.id)}`, onClear: () => setSelected(null) } : null}
       />
+      )}
     </div>
   );
 }

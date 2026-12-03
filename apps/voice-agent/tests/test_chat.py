@@ -297,11 +297,11 @@ def test_ws_chat_route_hands_the_socket_to_the_app(monkeypatch):
         async def __aexit__(self, *a):
             return None
 
-        async def chat(self, conversation_id, console, seat, transport):
+        async def chat(self, conversation_id, console, seat, transport, principal=None):
             seen.update(conversation_id=conversation_id, console=console, seat=seat)
             await transport.send_text(json.dumps({"type": "state", "state": "listening"}))
 
-    monkeypatch.setattr("miva_voice.main.settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr("miva_voice.main.settings", lambda: _no_auth())
     with TestClient(create_app(App)) as c:
         for path, want in (("/chat/new", None), ("/chat/CONV-0123456789ab", "CONV-0123456789ab"), ("/chat/x;1", None)):
             with c.websocket_connect(path) as ws:
@@ -326,3 +326,9 @@ async def test_a_new_chat_is_rekeyed_to_its_conversation_id_so_a_reconnect_keeps
     s.transport.inbox.put_nowait(None)
     await s.run()
     assert await sessions.get(f"chat:{s.conversation_id}", "operator", SEAT) is st
+
+
+def _no_auth() -> Settings:
+    s = Settings(_env_file=None)
+    s.auth.enabled = False  # these route tests predate sign-in: tickets are covered in test_ws_auth.py
+    return s

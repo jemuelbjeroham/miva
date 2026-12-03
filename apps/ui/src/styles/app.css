@@ -378,3 +378,39 @@ input.sum-input { height: 36px; font-weight: 600; }
 .tone-muted { color: var(--muted); }
 .tone-crit { color: #ff8a8a; }
 
+
+/* Sign-in, account bar, config (auth/) */
+.signin-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px max(5vw, 16px); }
+.signin-card { width: min(420px, 100%); background: var(--surface, #141a26); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+.signin-brand { display: flex; gap: 14px; align-items: center; }
+.signin-brand h1 { margin: 0; font-size: 22px; }
+.signin-mark { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-weight: 800; font-size: 22px; background: var(--accent); color: var(--bg); flex: none; }
+.signin-form { display: flex; flex-direction: column; gap: 6px; }
+.signin-form input, .pw-form input, .user-form input, .user-form select { height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.14); background: var(--bg); color: inherit; font: inherit; }
+.signin-form label, .pw-form label { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.signin-submit { margin-top: 12px; height: 40px; }
+.signin-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.signin-or::before, .signin-or::after { content: ""; flex: 1; height: 1px; background: rgba(255, 255, 255, 0.1); }
+.signin-sso { height: 40px; }
+.signin-hint { margin: -6px 0 0; text-align: center; }
+.account-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px max(5vw, 16px); border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.acct-link { color: var(--muted); text-decoration: none; padding: 4px 10px; border-radius: 8px; font-size: 13px; }
+.acct-link.on, .acct-link:hover { color: inherit; background: rgba(255, 255, 255, 0.06); }
+.pw-banner { margin: 12px max(5vw, 16px); }
+.pw-form { display: flex; flex-direction: column; gap: 6px; max-width: 360px; }
+.pw-form .actions { margin-top: 10px; }
+.readonly-note { margin: 12px max(5vw, 16px); padding: 10px 12px; border-radius: 10px; border: 1px dashed rgba(255, 255, 255, 0.18); color: var(--muted); font-size: 13px; }
+.admin-page { padding: 16px max(5vw, 16px) 40px; display: flex; flex-direction: column; gap: 16px; }
+.admin-head h1 { margin: 0 0 4px; }
+.admin-head p { margin: 0; }
+.user-form { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
+.user-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.user-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); min-width: 0; }
+.user-check { flex-direction: row !important; align-items: center; }
+.table-wrap { overflow-x: auto; }
+.users-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.users-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+.users-table td { padding: 10px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); vertical-align: middle; }
+.user-disabled { opacity: 0.6; }
+.btn-danger { background: #d9534f; border-color: #d9534f; color: #fff; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
