@@ -2,7 +2,7 @@
 # boundaries. Add a phrase here when a document or ticket uses a new name for a known thing.
 version: 1
 
-issues:  # issue kind -> phrases (the operator console's alarm kinds, plus file-level faults)
+symptoms:  # symptom -> phrases (the operator console's alarm kinds, plus file-level faults)
   lipsync: [lip-sync, lip sync, lipsync, a/v sync, av sync, audio/video sync, audio delay, out of sync, audio late, audio drift]
   black: [black screen, black picture, black detected, goes to black, went to black, black frames, playing black, black on air, reports black, shows black, alarms (black), plays black]
   freeze: [frozen, freeze, freezes, frozen picture, frozen frame, stuck picture]

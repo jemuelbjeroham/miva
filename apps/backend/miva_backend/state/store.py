@@ -6,7 +6,8 @@ Rules enforced here (deterministic, not prompts):
   can refetch only when something changed.
 
 `RedisStateStore` (state/redis_store.py) is the deployed store; `MemoryStateStore` is the same contract in one
-process (tests, offline dev).
+process (tests, offline dev). Both are wrapped by `graphstore.durable.DurableStateStore`, which writes the incident
+history to Neo4j first (the durable record) and can `restore` an incident from it.
 """
 
 from __future__ import annotations
@@ -148,6 +149,13 @@ class MemoryStateStore:
     async def get(self, incident_id: str) -> IncidentState | None:
         st = self._states.get(incident_id)
         return st.model_copy(deep=True) if st else None
+
+    async def restore(self, st: IncidentState) -> None:
+        """Put an incident back from its durable record (the graph)."""
+        async with self._lock:
+            self._states[st.incident_id] = st.model_copy(deep=True)
+            if st.detection and st.status != IncidentStatus.CLOSED:
+                self._open[(st.detection.rule_id, st.channel)] = st.incident_id
 
     async def list_recent(self, limit: int = 50) -> list[IncidentState]:
         items = sorted(self._states.values(), key=lambda s: s.opened_at, reverse=True)[:limit]

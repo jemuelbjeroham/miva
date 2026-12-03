@@ -2,12 +2,12 @@
 give it what a retriever returned and what is relevant, get the metrics (per query and averaged).
 
     from evals.ranking import Judgment, evaluate
-    j = Judgment("q1", ids={"INC-1001": 3, "INC-1018": 3}, labels={"issue:lipsync": 1})
+    j = Judgment("q1", ids={"INC-1001": 3, "INC-1018": 3}, labels={"symptom:lipsync": 1})
     report = evaluate({"q1": ["INC-1001", "INC-1009", "INC-1018"]}, [j], corpus=item_labels, ks=(1, 3, 5))
     report.mean["ndcg@5"], report.per_query["q1"]["recall@3"]
 
 Relevance is GRADED (0 = not relevant, higher = more): an item's grade is its explicit grade in `ids`, else the
-best grade of any of its labels in `labels` ("issue:lipsync", "doc_type:runbook", ... the eval labels ingestion
+best grade of any of its labels in `labels` ("symptom:lipsync", "doc_type:runbook", ... the eval labels ingestion
 stores on every chunk: miva_ingestion/metadata.py). Label rules make the judgments survive re-chunking and new
 sources. `corpus` (item id -> its labels) tells recall how many relevant items exist; without it recall counts the
 explicitly listed ids only.

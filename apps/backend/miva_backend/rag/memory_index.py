@@ -46,13 +46,13 @@ class MemoryKnowledgeIndex:
 
     # ------------------------------------------------------------------ KnowledgeIndex
     async def _ranked(self, query: str, collections: tuple[str, ...], n: int, levels: list[str],
-                      doc_types: list[str] | None = None) -> list[Candidate]:  # fmt: skip
+                      doc_types: list[str] | None = None, approved_only: bool = False) -> list[Candidate]:  # fmt: skip
         [v] = await self.embedder.embed([query_text(query)])
         out = []
         for m, text, emb in self.chunks:
             if m.collection not in collections or m.access_level not in levels:
                 continue
-            if doc_types and m.doc_type not in doc_types:
+            if (doc_types and m.doc_type not in doc_types) or (approved_only and not m.approved):
                 continue
             out.append(
                 Candidate(
@@ -77,9 +77,15 @@ class MemoryKnowledgeIndex:
         return await self._ranked(query, ("incident_chunks",), n, levels)
 
     async def document_candidates(
-        self, query: str, *, n: int, levels: list[str], doc_types: list[str]
+        self, query: str, *, n: int, levels: list[str], doc_types: list[str], approved_only: bool = False
     ) -> list[Candidate]:
-        return await self._ranked(query, DOCUMENT_COLLECTIONS, n, levels, doc_types)
+        return await self._ranked(query, DOCUMENT_COLLECTIONS, n, levels, doc_types, approved_only)
+
+    async def document_body(self, document_id: str, *, levels: list[str]) -> str:
+        texts = sorted((m.chunk_index, t) for m, t, _ in self.chunks
+                       if m.source_id == document_id and m.collection == "document_chunks"
+                       and m.access_level in levels)  # fmt: skip
+        return "\n".join(t for _, t in texts)
 
     async def incidents(self, ids: list[str], *, levels: list[str]) -> dict[str, RetrievedIncident]:
         return {i: d for i in ids if (row := self.incident_rows.get(i)) and row[0] in levels for d in [row[1]]}

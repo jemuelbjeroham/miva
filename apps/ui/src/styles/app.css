@@ -365,3 +365,16 @@ input.sum-input { height: 36px; font-weight: 600; }
 .la-approval { margin: 0; }
 .la-pulse { animation: blink 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .la-live, .la-pulse { animation: none; } }
+
+/* MIVA notices: duplicate check + watcher (sre/TriageNotices.tsx) */
+.tri-widget { margin: 14px 0 18px; }
+.tri-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.tri-card { border: 1px solid var(--line, rgba(255, 255, 255, 0.08)); border-radius: 10px; padding: 10px 12px; }
+.tri-ambiguous { border-color: rgba(247, 199, 110, 0.55); }
+.tri-relapsed { border-color: rgba(255, 107, 107, 0.55); }
+.tri-done { opacity: 0.7; }
+.tri-summary { margin: 6px 0 4px; }
+.tri-actions { margin-top: 8px; flex-wrap: wrap; }
+.tone-muted { color: var(--muted); }
+.tone-crit { color: #ff8a8a; }
+

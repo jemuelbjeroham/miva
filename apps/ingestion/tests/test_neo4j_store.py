@@ -1,7 +1,7 @@
 """Against a real Neo4j (make neo4j; NEO4J_PASSWORD in .env). Skipped when none is reachable.
 
 Writes test-only sources (INC-TEST-*, a temporary document) and deletes them afterwards; shared entity nodes
-(Channel, Issue, System) are left, as ingestion leaves them.
+(Channel, Symptom, System) are left, as ingestion leaves them.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def record(**kw) -> IncidentRecord:
             "side": "A",
             "fault_domain": "playout",
             "owning_team": "playout_sre",
-            "issue_kinds": ["lipsync"],
+            "symptoms": ["lipsync"],
             "systems": ["frame_sync"],
             "ticket_key": "T-TEST-1",
             "ticket_system": "simulated",
@@ -85,13 +85,13 @@ async def test_incidents_land_as_nodes_chunks_relations_and_a_searchable_vector_
         "MATCH (i:Incident {id: 'INC-TEST-1'}) "
         "OPTIONAL MATCH (i)<-[:CHUNK_OF]-(k:IncidentChunk:KnowledgeChunk) WITH i, count(k) AS chunks "
         "RETURN chunks, i.root_cause AS rc, i.severity AS sev, "
-        "[(i)-[:AFFECTS]->(c) | c.id] AS ch, [(i)-[:HAS_ISSUE]->(x) | x.id] AS issues, "
+        "[(i)-[:AFFECTS]->(c) | c.id] AS ch, [(i)-[:HAS_SYMPTOM]->(x) | x.id] AS symptoms, "
         "[(i)-[:ORIGINATED_AT]->(c) | c.id] AS comp, [(i)-[:TRACKED_IN]->(t) | t.id] AS ticket, "
         "[(i)-[:CITES]->(d) | d.id] AS cites, [(i)-[:OWNED_BY]->(t) | t.id] AS team"
     )
     r = rows[0]
     assert r["chunks"] == 2 and r["rc"] == "Reference lost." and r["sev"] == "SEV2"
-    assert (r["ch"], r["issues"], r["comp"], r["ticket"], r["cites"], r["team"]) == (
+    assert (r["ch"], r["symptoms"], r["comp"], r["ticket"], r["cites"], r["team"]) == (
         ["CH-04"], ["lipsync"], ["frame_sync-ch04-a"], ["T-TEST-1"], ["RB-PLY-LIPSYNC"], ["playout_sre"],
     )  # fmt: skip
     notes = await g.read(
@@ -115,7 +115,7 @@ async def test_incidents_land_as_nodes_chunks_relations_and_a_searchable_vector_
     )
     assert "INC-TEST-1:short_description:0" in [h["id"] for h in hits]
     metas = [m for m in await store.chunk_metadata() if m.source_id == "INC-TEST-1"]
-    assert len(metas) == 2 and all("issue:lipsync" in m.labels for m in metas)
+    assert len(metas) == 2 and all("symptom:lipsync" in m.labels for m in metas)
 
 
 async def test_documents_store_raw_images_tables_and_link_every_chunk(graph, tmp_path: Path):
@@ -136,11 +136,11 @@ async def test_documents_store_raw_images_tables_and_link_every_chunk(graph, tmp
         "[(d)<-[:IN_DOCUMENT]-(im:DocImage) | im.bytes] AS img, "
         "[(d)<-[:IN_DOCUMENT]-(im:DocImage)<-[:DESCRIBES]-(x:ImageDescription) | x.id] AS desc, "
         "[(d)<-[:IN_DOCUMENT]-(t:DocTable)<-[:PART_OF_TABLE]-(x:TableChunk) | x.id] AS rows, "
-        "[(d)-[:ABOUT_ISSUE]->(i) | i.id] AS issues, [(d)-[:ABOUT_CHANNEL]->(c) | c.id] AS ch, "
+        "[(d)-[:ABOUT_SYMPTOM]->(i) | i.id] AS symptoms, [(d)-[:ABOUT_CHANNEL]->(c) | c.id] AS ch, "
         "[(d)<-[:CHUNK_OF]-(:DocChunk)-[:MENTIONS]->(i:Incident) | i.id] AS incs"
     ))[0]  # fmt: skip
     assert r["t"] == "guide" and len(r["text"]) >= 1 and r["img"] and r["img"][0] > 0
     assert len(r["desc"]) == 1 and len(r["rows"]) == 1
-    assert "lipsync" in r["issues"] and r["ch"] == ["CH-04"] and "INC-TEST-1" in r["incs"]
+    assert "lipsync" in r["symptoms"] and r["ch"] == ["CH-04"] and "INC-TEST-1" in r["incs"]
     data = (await g.read("MATCH (im:DocImage {document_id: 'TEST-DOC-1'}) RETURN im.data AS d"))[0]["d"]
     assert bytes(data)[:8] == b"\x89PNG\r\n\x1a\n"  # the raw image, as uploaded

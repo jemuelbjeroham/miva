@@ -66,8 +66,12 @@ class KnowledgeIndex(Protocol):
     async def incident_candidates(self, query: str, *, n: int, levels: list[str]) -> list[Candidate]: ...
 
     async def document_candidates(
-        self, query: str, *, n: int, levels: list[str], doc_types: list[str]
+        self, query: str, *, n: int, levels: list[str], doc_types: list[str], approved_only: bool = False
     ) -> list[Candidate]: ...
+
+    async def document_body(self, document_id: str, *, levels: list[str]) -> str:
+        """The document's text chunks in order (a runbook's full steps), at these levels only."""
+        ...
 
     async def incidents(self, ids: list[str], *, levels: list[str]) -> dict[str, RetrievedIncident]:
         """Details + work notes per incident id (score 0, matched empty: the retriever fills those)."""

@@ -124,7 +124,11 @@ class KnowledgeRetriever:
         cfg = self.cfg
         async with asyncio.timeout(cfg.search_timeout_s):
             cands = await self.index.document_candidates(
-                req.query, n=req.candidates, levels=levels, doc_types=list(req.doc_types)
+                req.query,
+                n=req.candidates,
+                levels=levels,
+                doc_types=list(req.doc_types),
+                approved_only=req.approved_only,
             )
             ranked = await self._rerank(req.query, cands)
             kept = [(s, c) for s, c in ranked if s >= floor]
@@ -181,6 +185,10 @@ class KnowledgeRetriever:
                    "sufficient": bool(hits), "reranker": stats.reranker, "index": stats.index, "ms": stats.ms},
         )  # fmt: skip
         return DocumentSearchResult(query=req.query, hits=hits, sufficient=bool(hits), reason=reason, stats=stats)
+
+    async def document_body(self, document_id: str, *, caller: str, role: str | None = None) -> str:
+        levels = self.access.levels(caller, role)
+        return await self.index.document_body(document_id, levels=levels) if levels else ""
 
     async def warm(self) -> bool:
         return await self.reranker.warm()

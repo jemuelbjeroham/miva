@@ -1,7 +1,7 @@
 """ChunkMetadata for every chunk: filter fields, relation fields and eval labels.
 
-Labels are "<facet>:<value>" strings ("issue:lipsync", "channel:CH-04", "doc:RB-MON-001", "incident:INC-2041").
-Retrieval evals build relevance from them: a golden query labelled `issue:lipsync` counts a retrieved chunk as
+Labels are "<facet>:<value>" strings ("symptom:lipsync", "channel:CH-04", "doc:RB-MON-001", "incident:INC-2041").
+Retrieval evals build relevance from them: a golden query labelled `symptom:lipsync` counts a retrieved chunk as
 relevant when it carries that label, so recall@k / precision@k / MRR need no hand-marked chunk ids, and stay valid
 when documents are re-chunked. `eval_split` is a stable hash of the source id: tune on dev, report on test.
 """
@@ -35,7 +35,7 @@ def labels_for(m: ChunkMetadata) -> list[str]:
         f"{'incident' if m.source_type == 'incident' else 'doc'}:{m.source_id}",
     }
     out |= {f"channel:{c}" for c in m.channels}
-    out |= {f"issue:{i}" for i in m.issue_kinds}
+    out |= {f"symptom:{i}" for i in m.symptoms}
     out |= {f"system:{s}" for s in m.systems}
     out |= {f"domain:{d}" for d in m.fault_domains}
     out |= {f"incident:{i}" for i in m.incident_ids}
@@ -87,7 +87,7 @@ def build(
         title=title[:200],
         channels=sorted(mentions.channels),
         sides=sorted(mentions.sides),
-        issue_kinds=sorted(mentions.issues),
+        symptoms=sorted(mentions.symptoms),
         systems=sorted(mentions.systems),
         fault_domains=sorted(mentions.domains),
         incident_ids=sorted(incident_ids),

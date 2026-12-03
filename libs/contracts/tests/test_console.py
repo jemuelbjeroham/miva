@@ -23,6 +23,8 @@ CASES = {
     "alert_event.json": console.AlertEvent,
     "summaries.json": TypeAdapter(list[console.SummaryForReview]),
     "summary_decision.json": console.SummaryDecision,
+    "triage.json": TypeAdapter(list[console.TriageNotice]),
+    "triage_decision.json": console.TriageDecision,
     "voice_context_frame.json": voice.VoiceContextFrame,
     "voice_form_frame.json": voice.VoiceFormFrame,
     "voice_ticket_frame.json": voice.VoiceTicketFrame,

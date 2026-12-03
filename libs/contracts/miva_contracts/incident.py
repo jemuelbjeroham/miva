@@ -1,6 +1,6 @@
 """Detection rules, severity verdicts and the shared incident state.
 
-The incident state is what every agent working an incident reads and writes (Redis for fast access, Firestore
+The incident state is what every agent working an incident reads and writes (Redis for fast access, Neo4j
 for history). Each section has exactly one writer (`SECTION_OWNERS`), so agents running in parallel can't
 overwrite each other's work. Text from logs and models in here is UNTRUSTED: fence it before showing it to a model.
 """
@@ -142,6 +142,71 @@ class SeverityVerdict(_Strict):
     needs_review: bool = False  # unsettled or fallback: a person should confirm
     model: str | None = None  # e.g. "jev-1.14.0"
     reason: Annotated[str | None, Field(max_length=600)] = None  # Gemini fallback's one-line reason (UNTRUSTED)
+
+
+# ================================================================== T1: correlation and localisation (no model)
+
+
+class Situation(_Strict):
+    """What T1 (miva_backend/correlator, no model) makes of an incident's alarms over the estate topology: where the
+    fault most likely is, which domain, how sure, what else it hits, whether the backup is healthy, and what changed
+    upstream lately. Written only by the correlator; built by code from probes, component logs and the graph."""
+
+    status: Literal["localised", "inconclusive", "suppressed"]  # suppressed: inside a maintenance window
+    channel: str | None = None
+    side: Side | None = None
+    suspected_component: str | None = None  # topology id, e.g. "frame_sync-ch04-a"
+    component_type: str | None = None  # source | link | playout | frame_sync | audio | encoder | probe
+    fault_domain: FaultDomain | None = None
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+    confident: bool = False  # confidence >= the rules file's `confident_at`
+    symptoms: list[str] = Field(default_factory=list)  # what the output probe shows: black, silence, lipsync, ...
+    upstream: list[str] = Field(default_factory=list)  # the suspect's upstream chain, nearest first (<= 6 hops)
+    affected_channels: list[str] = Field(default_factory=list)  # blast radius (downstream of the suspect)
+    affected_paths: list[str] = Field(default_factory=list)
+    redundancy: Literal["backup_healthy", "backup_degraded", "no_backup", "unknown"] = "unknown"
+    recent_changes: list[str] = Field(default_factory=list)  # Change ids (+ one line) upstream in the last hours
+    matched_rule_ids: list[str] = Field(default_factory=list)  # every rule whose `when` held, best first
+    conflict: bool = False  # rules that held point at different domains
+    reasons: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=12)  # code-built
+    evidence_refs: list[str] = Field(default_factory=list, max_length=20)  # "log:frame_sync/A@10:02:11 ..."
+    alarm_ids: list[str] = Field(default_factory=list)
+    topology_version: str | None = None
+
+
+class Change(_Strict):
+    """POST /changes: a deploy, config change or maintenance on a component (from a change system, a person, or
+    the simulator's chaos tools). T1 correlates incidents with recent upstream changes; an active maintenance window
+    suppresses its alarms. Stored in the graph: (Change)-[:ON]->(Component)."""
+
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    type: Literal["deploy", "config", "maintenance"]
+    component: Annotated[str, Field(min_length=1, max_length=80)]  # topology id
+    at: datetime
+    until: datetime | None = None  # maintenance: the window's end
+    description: Annotated[str, Field(max_length=500)] = ""  # UNTRUSTED
+    ticket_ref: Annotated[str | None, Field(max_length=64)] = None
+
+
+class WatchSection(_Strict):
+    """Written only by the incident watcher (miva_backend/watcher): what it saw on its last pass over the incident.
+    The live health of the incident's scope (T1 re-checks, no model), recovery and relapse, the ticket's status in
+    the ticket system, and what it did about it. Shared with every agent and console through the incident state."""
+
+    health: Literal["unknown", "healthy", "unhealthy"] = "unknown"
+    checked_at: datetime | None = None
+    checks: int = 0
+    healthy_since: datetime | None = None
+    unhealthy_since: datetime | None = None
+    mitigated_at: datetime | None = None  # set by the watcher after `healthy_hold_s` of health
+    status_before: str | None = None  # the status it had before mitigation (restored on a relapse)
+    relapses: int = 0
+    last_relapse_at: datetime | None = None
+    ticket_status: str | None = None  # open | closed (as the ticket system lists it)
+    ticket_checked_at: datetime | None = None
+    replans_requested: int = 0  # plans retried because something improved (findings -> T1 confident, relapse)
+    escalated_steps: list[int] = Field(default_factory=list)  # approvals that waited too long and were escalated
+    notes: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=10)  # newest last
 
 
 # ================================================================== incident state sections
@@ -444,6 +509,9 @@ class IncidentLiveBrief(_Strict):
     plan_revision: int = 0
     plan_confidence: str | None = None
     troubleshooting: str | None = None  # TroubleshootingSection.status: findings = no plan, only what was found
+    health: str | None = None  # the watcher's last check of the incident's scope: healthy | unhealthy | unknown
+    mitigated_at: datetime | None = None
+    relapses: int = 0
     findings: list[str] = Field(default_factory=list)  # no plan: what MIVA found so far
     not_found: list[str] = Field(default_factory=list)  # ...and what it could not find (documents, checks)
     execution: str | None = None  # ExecutionSection.status
@@ -476,12 +544,23 @@ class AgentRun(_Strict):
 
 
 SectionName = Literal[
-    "detection", "severity", "alert", "bridge", "troubleshooting", "execution", "meeting_summary", "closure", "ticket"
+    "detection",
+    "situation",
+    "severity",
+    "alert",
+    "bridge",
+    "troubleshooting",
+    "execution",
+    "meeting_summary",
+    "closure",
+    "ticket",
+    "watch",
 ]
 
 # The only component allowed to write each section (enforced by the state store).
 SECTION_OWNERS: dict[str, str] = {
     "detection": "controller",
+    "situation": "correlator",
     "severity": "controller",
     "alert": "alert_notifier",
     "bridge": "meeting_manager",
@@ -490,10 +569,12 @@ SECTION_OWNERS: dict[str, str] = {
     "meeting_summary": "summarizer",
     "closure": "controller",
     "ticket": "ticket_desk",
+    "watch": "watcher",
 }
 
 SECTION_MODELS: dict[str, type[BaseModel]] = {
     "detection": DetectionSection,
+    "situation": Situation,
     "severity": SeverityVerdict,
     "alert": AlertSection,
     "bridge": BridgeSection,
@@ -502,6 +583,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "meeting_summary": SummarySection,
     "closure": ClosureSection,
     "ticket": TicketSection,
+    "watch": WatchSection,
 }
 
 
@@ -516,6 +598,8 @@ class IncidentState(_Strict):
     channel: str | None = None
     summary: str  # UNTRUSTED (built from log fields)
     detection: DetectionSection | None = None
+    situation: Situation | None = None  # T1: where the fault is (correlator, no model)
+    watch: WatchSection | None = None  # the watcher's last pass: health, recovery, relapse, ticket status
     severity: SeverityVerdict | None = None
     alert: AlertSection | None = None
     bridge: BridgeSection | None = None
@@ -538,6 +622,9 @@ class StateChange(_Strict):
 
 
 __all__ = [
+    "WatchSection",
+    "Change",
+    "Situation",
     "BriefStep",
     "ExecutionSection",
     "IncidentLiveBrief",

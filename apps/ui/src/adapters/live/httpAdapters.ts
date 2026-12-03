@@ -15,6 +15,9 @@ import type {
   IncidentSummary,
   SummaryDecision,
   SummaryForReview,
+  TriageAction,
+  TriageDecision,
+  TriageNotice,
   TimeRange,
 } from "../../contracts";
 import { toWs } from "../../config";
@@ -195,6 +198,16 @@ export class HttpSreData implements SreDataSource {
 
   async acknowledgeAlert(incidentId: string): Promise<void> {
     await this.http.post(`/sre/alerts/${encodeURIComponent(incidentId)}/ack`, {});
+  }
+
+  triage(signal?: AbortSignal): Promise<TriageNotice[]> {
+    return this.http.get("/sre/triage?limit=50", signal);
+  }
+
+  async decideTriage(noticeId: string, action: TriageAction): Promise<TriageNotice> {
+    const body: TriageDecision = { action };
+    const r = await this.http.post(`/sre/triage/${encodeURIComponent(noticeId)}`, body);
+    return (await r.json()) as TriageNotice;
   }
 
   summaries(signal?: AbortSignal): Promise<SummaryForReview[]> {

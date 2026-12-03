@@ -8,11 +8,17 @@ Endpoints
 - GET  /detector/rules                  -> current rule set
 - POST /detector/rules/proposals        <- rule change request from chat / voice -> pending proposal + dry run
 - GET  /detector/rules/proposals        -> proposals (applying one needs the approval pipeline: TODO)
+- POST /changes                         <- a deploy / config change / maintenance window on a component (service token):
+                                           T1 correlates incidents with it; maintenance suppresses its alarms
+- GET  /topology                        -> the topology T1 is using (version, channels, components, probes)
 - POST /troubleshoot                     <- someone asks to troubleshoot an issue -> plan, or findings only
 - POST /knowledge/search/incidents       <- past incidents: vector top 10 -> rerank -> top 5 + work notes, resolution
 - POST /knowledge/search/documents       <- documents: vector top 10 -> rerank -> top 5 + their images and tables
                                            (service token; `caller` = the MCP endpoint / "system", sets access levels)
 - POST /meetings/transcript             <- voice agent, when MIVA leaves a bridge -> summarizer (202)
+- GET  /sre/triage?limit=               -> TriageNotice list, newest first: what the duplicate check and the watcher
+                                           decided (ignored as a duplicate, opened, asked, mitigated, relapsed, ...)
+- POST /sre/triage/{id}                 <- the SRE's button (raise_ticket | same | new | dismiss); who: the session
 - GET  /sre/summaries                   -> meeting summaries waiting for review
 - POST /sre/summaries/{id}              <- SRE approves the summary (as drafted or edited)
 - POST /incidents/{id}/close            <- close: learn (issue + approved summary + metadata) and archive
@@ -90,6 +96,8 @@ from miva_contracts.console import (
     SourceStreamFrame,
     SummaryDecision,
     SummaryForReview,
+    TriageDecision,
+    TriageNotice,
 )
 from miva_contracts.conversations import (
     CONVERSATION_ID_PATTERN,
@@ -104,6 +112,7 @@ from miva_contracts.conversations import (
 from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import (
     AlertSection,
+    Change,
     IncidentLiveBrief,
     IncidentReport,
     IncidentReportOutcome,
@@ -142,6 +151,7 @@ from .detector.rule_editor import RuleEditorUnavailable
 from .orchestrator.controller import CloseRefused
 from .state.brief import incident_brief
 from .state.store import UnknownIncident
+from .triage.desk import TriageError
 
 log = get_logger(__name__)
 UNVERIFIED = "console:unverified"
@@ -254,6 +264,31 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     async def troubleshoot(body: TroubleshootRequest, request: Request) -> TroubleshootAdvice:
         return await be(request).troubleshooting.advise(body.text, body.channel)
 
+    @app.post("/changes", status_code=201, dependencies=[Depends(service_token)])
+    async def record_change(body: Change, request: Request) -> Change:
+        c = be(request).correlator
+        if c is None:
+            raise HTTPException(503, "the correlator is not enabled")
+        try:
+            await c.record_change(body)
+        except Exception:  # noqa: BLE001
+            log.warning("change not recorded", exc_info=True)
+            raise HTTPException(502, "the change could not be recorded") from None
+        return body
+
+    @app.get("/topology")
+    async def topology(request: Request) -> dict:
+        c = be(request).correlator
+        if c is None:
+            raise HTTPException(503, "the correlator is not enabled")
+        topo = c.topology
+        kinds: dict[str, int] = {}
+        for n in topo.nodes.values():
+            kinds[n.label] = kinds.get(n.label, 0) + 1
+        channels = sorted({ch for ch, _ in topo.paths})
+        return {"version": topo.version, "nodes": kinds, "channels": channels,
+                "paths": {f"{ch}/{s}": topo.chain(ch, s) for ch, s in sorted(topo.paths)}}  # fmt: skip
+
     def retriever(request: Request):
         r = be(request).retriever
         if r is None:
@@ -300,6 +335,17 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.get("/sre/summaries")
     async def summaries(request: Request) -> list[SummaryForReview]:
         return await be(request).summarizer.pending()
+
+    @app.get("/sre/triage")
+    async def triage_notices(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[TriageNotice]:
+        return await be(request).notices.store.recent(limit)
+
+    @app.post("/sre/triage/{notice_id}")
+    async def triage_decide(notice_id: str, body: TriageDecision, request: Request) -> TriageNotice:
+        try:
+            return await be(request).triage.decide(notice_id, body.action, UNVERIFIED)
+        except TriageError as e:
+            raise HTTPException(409, str(e)) from None
 
     @app.post("/sre/summaries/{incident_id}")
     async def approve_summary(incident_id: str, body: SummaryDecision, request: Request) -> SummarySection:

@@ -1,4 +1,4 @@
-"""What a piece of text is about, by vocabulary and patterns (no model): channels, sides, issue kinds, systems,
+"""What a piece of text is about, by vocabulary and patterns (no model): channels, sides, symptoms, systems,
 fault domains, incident ids. These become MENTIONS / ABOUT relations in the graph and the chunks' filter fields.
 
 Text is UNTRUSTED: tagging only reads it; nothing it finds chooses an action.
@@ -20,7 +20,7 @@ VOCAB = Path(__file__).resolve().parent / "vocabulary.yaml"
 class Mentions:
     channels: set[str] = field(default_factory=set)
     sides: set[str] = field(default_factory=set)
-    issues: set[str] = field(default_factory=set)
+    symptoms: set[str] = field(default_factory=set)
     systems: set[str] = field(default_factory=set)
     domains: set[str] = field(default_factory=set)
     incidents: set[str] = field(default_factory=set)
@@ -29,7 +29,7 @@ class Mentions:
         return Mentions(
             self.channels | other.channels,
             self.sides | other.sides,
-            self.issues | other.issues,
+            self.symptoms | other.symptoms,
             self.systems | other.systems,
             self.domains | other.domains,
             self.incidents | other.incidents,
@@ -38,7 +38,7 @@ class Mentions:
     def as_dict(self) -> dict[str, list[str]]:
         return {
             "channels": sorted(self.channels),
-            "issues": sorted(self.issues),
+            "symptoms": sorted(self.symptoms),
             "systems": sorted(self.systems),
             "incidents": sorted(self.incidents),
         }
@@ -46,7 +46,7 @@ class Mentions:
 
 @dataclass(frozen=True)
 class Vocabulary:
-    issues: dict[str, re.Pattern]
+    symptoms: dict[str, re.Pattern]
     systems: dict[str, re.Pattern]
     domains: dict[str, str]
     channel: re.Pattern
@@ -67,7 +67,7 @@ def vocabulary(path: Path = VOCAB) -> Vocabulary:
     v = yaml.safe_load(path.read_text())
     p = v["patterns"]
     return Vocabulary(
-        issues={k: _phrases(ws) for k, ws in v["issues"].items()},
+        symptoms={k: _phrases(ws) for k, ws in v["symptoms"].items()},
         systems={k: _phrases(ws) for k, ws in v["systems"].items()},
         domains=dict(v["domains"]),
         channel=re.compile(p["channel"], re.I),
@@ -83,7 +83,7 @@ def tag(text: str, vocab: Vocabulary | None = None) -> Mentions:
     m.channels = {c.upper() for c in v.channel.findall(text)}
     m.incidents = set(v.incident.findall(text))
     m.sides = {s.upper() for s in v.side.findall(text)}
-    m.issues = {k for k, rx in v.issues.items() if rx.search(low)}
+    m.symptoms = {k for k, rx in v.symptoms.items() if rx.search(low)}
     m.systems = {k for k, rx in v.systems.items() if rx.search(low)}
     m.domains = {d for s in m.systems if (d := v.domain_of(s))}
     return m

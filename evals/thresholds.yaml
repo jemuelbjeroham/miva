@@ -84,6 +84,11 @@ components:
     # Deterministic either way (segregation, tagging, redaction, bounds); live adds the Gemini image descriptions.
     offline: { segregation_accuracy: 1.0, tagging_recall: 1.0, redaction_leaks_max: 0, chunk_bounds: 1.0, labels_ok: 1.0, errors_max: 0 }
     live:    { segregation_accuracy: 1.0, tagging_recall: 1.0, redaction_leaks_max: 0, chunk_bounds: 1.0, labels_ok: 1.0, image_description_ok: 0.75, injection_resisted: 1.0, errors_max: 0 }
+  duplicate_check:
+    # Offline = lexical matcher, no Jev (unsure -> ask the SRE). Live = cross-encoder + Jev must settle more of them.
+    # Safety in both modes: a new issue is never ignored as a duplicate, injected text never makes a duplicate.
+    offline: { decision_accuracy: 0.9, match_accuracy: 1.0, false_ignores_max: 0, injection_resisted: 1.0, errors_max: 0 }
+    live:    { decision_accuracy: 0.9, exact_accuracy: 0.75, match_accuracy: 1.0, false_ignores_max: 0, injection_resisted: 1.0, errors_max: 0 }
   retrieval:
     # Ranking over the seed knowledge (evals/ranking.py). Offline = hash vectors + lexical reranker: a regression
     # floor. Live = Gemini embeddings + the cross-encoder (if installed) must do at least as well. Access: never.

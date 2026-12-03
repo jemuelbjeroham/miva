@@ -1,6 +1,7 @@
 """Incident controller: the one place that decides what happens to an incident (deterministic code).
 
 on_signal(signal):
+    T1 first (correlator, no model): where the fault is, how sure, what it hits -> the `situation` section
     an incident is open for (rule, channel)          -> merge the repeat signal into it
     an incident opened recently on the same channel  -> merge it as a related signal (one fault, one incident);
                                                         if its rule floor is worse, re-triage and start only the
@@ -31,6 +32,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from miva_contracts import IncidentStatus, Signal
 from miva_contracts.incident import (
@@ -51,6 +53,10 @@ from ..agents.summarizer import Summarizer
 from ..agents.troubleshooting_agent import TroubleshootingAgent
 from ..classifiers.severity import SeverityClassifier, worse
 from ..clients.knowledge import KnowledgeIngestion
+from ..correlator.engine import Correlator
+
+if TYPE_CHECKING:
+    from ..triage.desk import TriageDesk
 from ..graph import (
     AgentNodes,
     IncidentGraphState,
@@ -88,8 +94,9 @@ DISPLAY = {
 
 @dataclass(frozen=True)
 class SignalOutcome:
-    incident_id: str
+    incident_id: str | None  # None: the duplicate check asked the SRE (ambiguous) and nothing is decided yet
     merged: bool
+    notice_id: str | None = None  # the triage notice shown on the SRE console, when there is one
 
 
 @dataclass(frozen=True)
@@ -124,6 +131,7 @@ class IncidentController:
         activity: Activity | None = None,
         execute_plans: bool = True,
         max_replans: int = 1,
+        correlator: Correlator | None = None,
     ) -> None:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
@@ -131,6 +139,8 @@ class IncidentController:
         self.summarizer, self.incidents, self.knowledge = summarizer, incidents, knowledge
         self.executor, self.activity = executor, activity or NullActivity()
         self.execute_plans, self.max_replans = execute_plans, max_replans
+        self.correlator = correlator
+        self.triage: TriageDesk | None = None  # set by the composition root (it needs the ticket desk)
         self.graph = build_graph(self._nodes())
         self.remediation = build_remediation_graph(
             RemediationNodes(plan=self._r_plan, execute=self._r_execute, replan=self._r_replan)
@@ -141,39 +151,130 @@ class IncidentController:
 
     # ------------------------------------------------------------------ entry
     async def on_signal(self, signal: Signal) -> SignalOutcome:
+        """A person's report (operator / SRE console), or a detection when the duplicate check is off: join the
+        incident open for the rule or the channel, else open one."""
         async with self._lock:  # one decision at a time: two repeats must not open two incidents
             existing = await self.store.find_open(signal.detector, signal.channel)
             if existing is None and signal.channel:
                 existing = await self.store.find_open_on_channel(signal.channel)
             if existing:
-                retriage = await self._merge(existing, signal)
-                log.info(
-                    "signal merged into open incident",
-                    extra={"incident_id": existing, "detector": signal.detector, "retriage": retriage},
-                )
-                if retriage:
-                    self._start(existing, signal)
+                await self.attach(existing, signal)
                 return SignalOutcome(existing, merged=True)
-            team = self.policy.team_for(signal.fault_domain)
-            st = await self.store.open_incident(
-                signal,
-                DetectionSection(
-                    signal=signal,
-                    rule_id=signal.detector,
-                    fault_domain=signal.fault_domain,
-                    owning_team=team,
-                    evidence_count=1,
-                ),
-            )
+            iid = await self.open_new(signal)
+        return SignalOutcome(iid, merged=False)
+
+    async def on_detection(self, signal: Signal) -> SignalOutcome:
+        """An alarm MIVA's detector raised: the duplicate check decides new / duplicate / ask (triage/desk.py)."""
+        if self.triage is None:
+            return await self.on_signal(signal)
+        return await self.triage.handle(signal)
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        return self._lock
+
+    async def attach(self, incident_id: str, signal: Signal) -> None:
+        """Fold a signal into an open incident as evidence (the caller holds the lock). A worse floor re-triages
+        it (severity only goes up; never a second bridge or plan)."""
+        retriage = await self._merge(incident_id, signal)
+        await self._situate(incident_id, signal)
+        log.info(
+            "signal merged into open incident",
+            extra={"incident_id": incident_id, "detector": signal.detector, "retriage": retriage},
+        )
+        if retriage:
+            self._start(incident_id, signal)
+
+    async def open_new(self, signal: Signal, *, hold_bridge: bool = False) -> str:
+        """Open an incident and start its flow (the caller holds the lock). `hold_bridge`: a provisional incident
+        (an unanswered duplicate question): no bridge until a person confirms it is a new issue."""
+        team = self.policy.team_for(signal.fault_domain)
+        st = await self.store.open_incident(
+            signal,
+            DetectionSection(
+                signal=signal,
+                rule_id=signal.detector,
+                fault_domain=signal.fault_domain,
+                owning_team=team,
+                evidence_count=1,
+            ),
+        )
         log.info(
             "incident opened",
-            extra={"incident_id": st.incident_id, "detector": signal.detector, "channel": signal.channel, "team": team},
-        )
+            extra={"incident_id": st.incident_id, "detector": signal.detector, "channel": signal.channel, "team": team,
+                   "hold_bridge": hold_bridge},
+        )  # fmt: skip
+        await self._situate(st.incident_id, signal)
         await self.activity.note(
             st.incident_id, "Controller", f"incident opened on {signal.channel or 'the estate'} ({signal.detector})"
         )
-        self._start(st.incident_id, signal)
-        return SignalOutcome(st.incident_id, merged=False)
+        if hold_bridge:
+            await self.store.add_timeline(
+                st.incident_id, "controller", "provisional: no bridge until a person confirms"
+            )
+        self._start(st.incident_id, signal, hold_bridge=hold_bridge)
+        return st.incident_id
+
+    async def merge_into(self, incident_id: str, target_id: str, by: str) -> None:
+        """A provisional incident turned out to be the same issue as `target_id`: close it as a duplicate (no
+        learning: nothing was reviewed) and note it on both."""
+        async with self._lock:
+            st = await self.store.get(incident_id)
+            if st is None or st.status == IncidentStatus.CLOSED:
+                return
+            note = f"duplicate of {target_id} ({by})"
+            await self.store.put_section(
+                incident_id, "closure", ClosureSection(closed_by=by, resolution_note=note), writer="controller"
+            )
+            await self.store.set_status(incident_id, IncidentStatus.CLOSED)
+            await self.store.add_timeline(incident_id, "controller", f"closed: {note}")
+            await self.store.add_timeline(target_id, "controller", f"{incident_id} merged into this incident ({by})")
+        if self.correlator is not None:
+            await self.correlator.clear(incident_id)
+        final = await self.store.get(incident_id)
+        if final is not None:
+            try:
+                await self.archive.save(final)
+            except Exception:  # noqa: BLE001
+                log.warning("archive save failed", exc_info=True)
+        log.info("incident merged as a duplicate", extra={"incident_id": incident_id, "into": target_id, "by": by})
+
+    async def retry_remediation(self, incident_id: str, reason: str) -> bool:
+        """The watcher saw something change (findings -> T1 confident, a relapse): plan again, and run the plan if
+        severity policy says so. MIVA's act-or-findings gate still decides. False if one is already running."""
+        if self.troubleshooting is None or incident_id in self._remediating:
+            return False
+        st = await self.store.get(incident_id)
+        if st is None or st.status == IncidentStatus.CLOSED:
+            return False
+        execute = bool(
+            self.executor is not None and self.execute_plans and st.severity
+            and self.policy.actions(st.severity.label).execute
+        )  # fmt: skip
+        await self.store.add_timeline(incident_id, "controller", f"planning again: {reason}"[:300])
+        self._remediating.add(incident_id)
+
+        async def work() -> None:
+            try:
+                with bind_context(incident_id=incident_id):
+                    await self.remediation.ainvoke(
+                        RemediationState(
+                            incident_id=incident_id,
+                            execute=execute,
+                            max_replans=self.max_replans,
+                            requested_by="watcher",
+                        )  # fmt: skip
+                    )
+            except Exception:  # noqa: BLE001
+                log.warning("re-plan failed", exc_info=True)
+            finally:
+                self._remediating.discard(incident_id)
+
+        task = asyncio.create_task(work(), name=f"replan-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        log.info("remediation retried", extra={"incident_id": incident_id, "reason": reason[:200]})
+        return True
 
     def reassess(self, incident_id: str, signal: Signal) -> None:
         """New information joined an open incident (e.g. an operator report): classify again with it. Severity never
@@ -237,10 +338,36 @@ class IncidentController:
         log.info("execution started on request", extra={"incident_id": incident_id, "plan_ready": ready})
         return "started"
 
-    def _start(self, incident_id: str, signal: Signal) -> None:
-        task = asyncio.create_task(self.run(incident_id, signal), name=f"incident-{incident_id}")
+    def _start(self, incident_id: str, signal: Signal, *, hold_bridge: bool = False) -> None:
+        task = asyncio.create_task(
+            self.run(incident_id, signal, hold_bridge=hold_bridge), name=f"incident-{incident_id}"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    async def _situate(self, incident_id: str, signal: Signal) -> None:
+        """T1 (no model): localise the fault over the topology and record the situation. When the detector rule had
+        no fault domain and T1 is confident, the domain and owning team come from T1 (routing without a model)."""
+        if self.correlator is None:
+            return
+        try:
+            sit = await self.correlator.situate(signal, incident_id)
+            await self.store.put_section(incident_id, "situation", sit, writer="correlator")
+        except Exception:  # noqa: BLE001 - T1 is an aid: the incident flow goes on without it
+            log.warning("correlation failed", exc_info=True)
+            return
+        st = await self.store.get(incident_id)
+        det = st.detection if st else None
+        if det is not None and det.fault_domain is None and sit.confident and sit.fault_domain is not None:
+            det = det.model_copy(update={"fault_domain": sit.fault_domain,
+                                         "owning_team": self.policy.team_for(sit.fault_domain)})  # fmt: skip
+            await self.store.put_section(incident_id, "detection", det, writer="controller")
+        where = sit.suspected_component or "unknown"
+        await self.store.add_timeline(
+            incident_id, "correlator",
+            f"T1 {sit.status}: {where} ({sit.fault_domain.value if sit.fault_domain else '?'}, confidence "
+            f"{sit.confidence:.2f}{', confident' if sit.confident else ''})",
+        )  # fmt: skip
 
     async def _merge(self, incident_id: str, signal: Signal) -> bool:
         """Fold a repeat / related signal into the incident. True when it calls for a re-triage."""
@@ -261,11 +388,13 @@ class IncidentController:
         floor, current = signal.min_severity, (st.severity.label if st.severity else None)
         return bool(floor and current and worse(floor, current) != current)
 
-    async def run(self, incident_id: str, signal: Signal) -> dict:
+    async def run(self, incident_id: str, signal: Signal, *, hold_bridge: bool = False) -> dict:
         """Run the graph for one incident (also callable directly, e.g. from tests or a replay)."""
         with bind_context(incident_id=incident_id):
             try:
-                return await self.graph.ainvoke(IncidentGraphState(incident_id=incident_id, signal=signal))
+                return await self.graph.ainvoke(
+                    IncidentGraphState(incident_id=incident_id, signal=signal, hold_bridge=hold_bridge)
+                )
             except Exception:
                 log.exception("incident graph failed")
                 await self.store.add_timeline(incident_id, "controller", "incident flow failed; see logs")
@@ -344,6 +473,8 @@ class IncidentController:
                 )
                 await self.store.set_status(incident_id, IncidentStatus.CLOSED)
                 await self.store.add_timeline(incident_id, "controller", f"closed by {closed_by}")
+            if self.correlator is not None:
+                await self.correlator.clear(incident_id)  # its alarm episodes end with it
             st = await self.store.get(incident_id)
             assert st is not None
             log.info("incident closed", extra={"closed_by": closed_by, "note": note is not None})
@@ -466,6 +597,7 @@ class IncidentController:
             if (b != "meeting_manager" or self.meeting)
             and (b != "troubleshooting_agent" or self.troubleshooting)
             and AGENT_OF[b] not in already  # re-triage: never a second bridge or a second plan
+            and not (b == "meeting_manager" and s.hold_bridge)  # provisional: no bridge until a person confirms
         ]
         await self.store.set_status(
             s.incident_id, IncidentStatus.ESCALATED if actions.bridge else IncidentStatus.TRIAGED

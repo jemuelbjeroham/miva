@@ -56,7 +56,6 @@ from .meeting_manager import incident_facts
 
 log = get_logger(__name__)
 NAME = "troubleshooting_agent"
-_STEP = re.compile(r"^\s*\d+\.\s+(.+)$", re.M)
 
 
 def _log_line(e) -> str:
@@ -149,51 +148,84 @@ def check_findings(f: TroubleshootingFindings, known: set[str], searches: list[D
     )
 
 
-def findings_from_plan(plan: TroubleshootingPlan, searches: list[DocumentSearchResult]) -> TroubleshootingFindings:
-    """The model wrote a plan although every document search came back empty: code keeps what it found and posts
-    findings only (no plan rests on documents MIVA did not get)."""
+def findings_from_plan(
+    plan: TroubleshootingPlan,
+    searches: list[DocumentSearchResult],
+    why: str | None = None,
+    extra_missing=(),
+    known: set[str] | frozenset[str] = frozenset(),
+) -> TroubleshootingFindings:
+    """A plan MIVA may not act on (no supporting document, or not confident): code keeps what it found and posts
+    findings only. Nothing runs until a person asks."""
     found = [f"{h.cause} ({h.likelihood}): {'; '.join(h.evidence)}"[:300] for h in plan.hypotheses][:8]
+    head = why or "Not enough supporting documents to troubleshoot from, so no plan was posted."
     return TroubleshootingFindings(
-        summary=("Not enough supporting documents to troubleshoot from, so no plan was posted. " + plan.summary)[:600],
+        summary=(head + " " + plan.summary)[:600],
         findings=found or [plan.summary[:300]],
-        not_found=missing_lines(searches)[:6],
-        citations=[c for c in plan.citations if not any(c == d.document_id for s in searches for d in s.hits)][:10],
+        not_found=[*extra_missing, *missing_lines(searches)][:6],
+        citations=[c for c in plan.citations if c in {d.document_id for s in searches for d in s.hits} | set(known)][
+            :10
+        ],
     )
 
 
-def runbook_plan(ev: Evidence, search: DocumentSearchResult | None, tools: set[str], issue: str):
-    """No model: the numbered steps of the best runbook the search returned (low confidence)."""
-    if search is None:
+_NUM = re.compile(r"(?<!\S)(\d{1,2})\.\s+")
+
+
+def numbered_steps(text: str) -> list[str]:
+    """A runbook's numbered steps (1. ... 2. ...), whether on their own lines or run together in one chunk."""
+    marks, want = [], 1
+    for m in _NUM.finditer(text):
+        if int(m.group(1)) == want:
+            marks.append(m)
+            want += 1
+    steps = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        body = text[m.end() : end].strip()
+        body = body.split("\n\n", 1)[0] if i + 1 == len(marks) else body  # the last step ends at the paragraph
+        steps.append(" ".join(body.split()))
+    return [s for s in steps if s][:12]
+
+
+def plan_from_runbook(
+    doc_id: str, title: str, body: str, tools: set[str], *, summary: str, confidence: str, cause: str,
+    evidence: list[str],
+) -> TroubleshootingPlan | None:  # fmt: skip
+    lines = numbered_steps(body)
+    steps = [
+        TroubleshootStep(
+            n=i,
+            action=line[:300],
+            tool=next((t for t in sorted(tools) if f"({t}" in line), None),
+            why=f"From runbook {doc_id}",
+        )  # fmt: skip
+        for i, line in enumerate(lines, 1)
+    ]
+    if not steps:
         return None
-    for d in search.hits:
-        if d.doc_type != "runbook":
-            continue
-        text = "\n".join(h.text for h in sorted(d.hits, key=_doc_order) if h.collection == "document_chunks")
-        lines = [m.group(1).strip() for m in _STEP.finditer(text)][:12]
-        steps = [
-            TroubleshootStep(
-                n=i,
-                action=line[:300],
-                tool=next((t for t in tools if f"({t}" in line), None),
-                why=f"From runbook {d.document_id}",
-            )  # fmt: skip
-            for i, line in enumerate(lines, 1)
-        ]
-        if steps:
-            return TroubleshootingPlan(
-                summary=f"No model available: steps from runbook {d.document_id} ({d.title}).",
-                hypotheses=[Hypothesis(cause=d.title[:300], likelihood="medium", evidence=[issue[:300]])],
-                steps=steps,
-                citations=[d.document_id],
-                confidence="low",
+    return TroubleshootingPlan(
+        summary=summary[:600],
+        hypotheses=[
+            Hypothesis(
+                cause=cause[:300],
+                likelihood="high" if confidence == "high" else "medium",
+                evidence=[e[:300] for e in evidence[:8]],
             )
-    return None
+        ],  # fmt: skip
+        steps=steps,
+        citations=[doc_id],
+        confidence=confidence,  # type: ignore[arg-type]
+    )
 
 
-def _doc_order(h) -> int:
-    """Document order of a text chunk (ids end in their index: RB-X:text:3)."""
-    tail = h.chunk_id.rsplit(":", 1)[-1]
-    return int(tail) if tail.isdigit() else 0
+def situation_query(st: IncidentState) -> str:
+    """T1's localisation in words: what the runbook for it would be about."""
+    sit = st.situation
+    assert sit is not None
+    parts = [*sit.symptoms, sit.component_type or "", sit.fault_domain.value if sit.fault_domain else ""]
+    rule = f" ({st.detection.rule_id})" if st.detection else ""
+    return " ".join(p.replace("_", " ") for p in parts if p) + f". {st.summary}{rule}"
 
 
 def evidence_findings(ev: Evidence, searches: list[DocumentSearchResult], why: str) -> TroubleshootingFindings:
@@ -252,9 +284,9 @@ class TroubleshootingAgent:
         await self.store.put_section(incident_id, "troubleshooting", section, writer=NAME)
 
     # ------------------------------------------------------------------ searching
-    async def _search(self, query: str) -> DocumentSearchResult:
+    async def _search(self, query: str, doc_types: list[str] | None = None) -> DocumentSearchResult:
         try:
-            r = await self.gatherer.search_documents(query, with_images=self._sees_images)
+            r = await self.gatherer.search_documents(query, with_images=self._sees_images, doc_types=doc_types)
         except Exception as e:  # noqa: BLE001 - a failed search counts as "nothing found", with the reason
             log.warning("document search failed", extra={"error": repr(e)[:300]})
             r = DocumentSearchResult(
@@ -313,7 +345,7 @@ class TroubleshootingAgent:
             plan = check_plan(turn.plan, known, self.tools)
             if searches and not any(s.sufficient for s in searches):
                 log.warning("plan refused: every document search came back without a relevant document")
-                d.findings = findings_from_plan(plan, searches)
+                d.findings = findings_from_plan(plan, searches, known=known)
             else:
                 d.plan = plan
         elif turn.action == "findings" and turn.findings is not None:
@@ -331,9 +363,16 @@ class TroubleshootingAgent:
         """Deterministic: one search with the incident's own words; a runbook's steps, else findings."""
         search = await self._search(incident_query(st)) if self.max_searches > 0 else None
         searches = [search] if search else []
-        plan = runbook_plan(ev, search, self.tools, st.summary)
-        if plan is not None:
-            return Decision(plan=plan, source="runbook", searches=searches)
+        for d in search.hits if search else []:
+            if d.doc_type != "runbook":
+                continue
+            body = await self.gatherer.document_body(d.document_id) or "\n".join(h.text for h in d.hits)
+            plan = plan_from_runbook(
+                d.document_id, d.title, body, self.tools, confidence="low", cause=d.title, evidence=[st.summary],
+                summary=f"No model available: steps from runbook {d.document_id} ({d.title}).",
+            )  # fmt: skip
+            if plan is not None:
+                return Decision(plan=plan, source="runbook", searches=searches)
         return Decision(findings=evidence_findings(ev, searches, why), source="evidence", searches=searches)
 
     async def _decide_safely(self, st: IncidentState, ev: Evidence, extra: list[str]) -> Decision:
@@ -353,8 +392,64 @@ class TroubleshootingAgent:
         await self._put(incident_id, TroubleshootingSection(status="gathering"))
         log.info("troubleshooting started", extra={"model": self.llm is not None, "max_searches": self.max_searches})
         ev = await self.gatherer.gather(st)
-        d = await self._decide_safely(st, ev, [])
-        return await self._post(incident_id, d, ev, revision=0)
+        d = await self._from_situation(st, ev) or await self._decide_safely(st, ev, [])
+        return await self._post(incident_id, self._gate(st, ev, d), ev, revision=0)
+
+    async def _from_situation(self, st: IncidentState, ev: Evidence) -> Decision | None:
+        """T1 is confident and an approved runbook covers what it localised: the plan comes from that runbook, with
+        no model call (T3 is for new or uncertain cases). None: go on to the model."""
+        sit = st.situation
+        if sit is None or not sit.confident or sit.status != "localised" or self.max_searches <= 0:
+            return None
+        search = await self._search(situation_query(st), doc_types=["runbook"])
+        for d in search.hits:
+            body = await self.gatherer.document_body(d.document_id) or "\n".join(h.text for h in d.hits)
+            plan = plan_from_runbook(
+                d.document_id, d.title, body, self.tools, confidence="high",
+                cause=f"{d.title} (at {sit.suspected_component or 'a component T1 could not name'})",
+                evidence=[*sit.reasons, *sit.evidence_refs[:3]],
+                summary=f"T1 localised the fault to {sit.suspected_component} ({sit.fault_domain.value if
+                         sit.fault_domain else '?'}, confidence {sit.confidence:.2f}); steps from approved runbook "
+                        f"{d.document_id} ({d.title}).",
+            )  # fmt: skip
+            if plan is not None:
+                log.info("plan from T1 + runbook, no model", extra={"runbook": d.document_id,
+                                                                     "suspect": sit.suspected_component})  # fmt: skip
+                return Decision(plan=plan, source="runbook", searches=[search])
+        log.info(
+            "T1 confident but no approved runbook matched: the model plans", extra={"best": search.stats.best_score}
+        )
+        return None
+
+    def _gate(self, st: IncidentState, ev: Evidence, d: Decision) -> Decision:
+        """MIVA acts only when it knows: a plan is posted ready to run (actions still need approval) only when it is
+        backed by an approved runbook or a past incident it retrieved, AND MIVA is confident (T1 confident, or the
+        plan's own confidence is high). Otherwise: findings only; nothing runs until a person asks."""
+        if d.plan is None:
+            return d
+        sit = st.situation
+        docs = {x.document_id for s in d.searches if s.sufficient for x in s.hits}
+        grounded = bool(set(d.plan.citations) & (docs | {p.incident_id for p in ev.past}))
+        confident = bool(sit and sit.confident) or d.plan.confidence == "high"
+        if grounded and confident:
+            return d
+        why, missing = [], []
+        if not grounded:
+            why.append("no approved runbook or similar past incident supports a plan")
+            missing.append("an approved runbook or past incident resolution for this fault")
+        if not confident:
+            t1 = f"T1 {sit.status}, confidence {sit.confidence:.2f}" if sit else "no T1 localisation"
+            why.append(f"not confident enough to act ({t1}; plan confidence {d.plan.confidence})")
+        log.warning("plan held back: findings only", extra={"grounded": grounded, "confident": confident})
+        d.findings = findings_from_plan(
+            d.plan,
+            d.searches,
+            f"No action taken: {' and '.join(why)}. Findings so far.",
+            missing,
+            known={p.incident_id for p in ev.past},
+        )
+        d.plan = None
+        return d
 
     async def _post(
         self, incident_id: str, d: Decision, ev: Evidence, *, revision: int, reason: str | None = None
@@ -419,7 +514,7 @@ class TroubleshootingAgent:
             log.warning("re-plan failed", exc_info=True)
             await self.store.add_timeline(incident_id, NAME, f"re-plan failed: {type(e).__name__}")
             return TroubleshootingSection(status="failed", error=f"model failed: {type(e).__name__}")
-        return await self._post(incident_id, d, ev, revision=prev.revision + 1, reason=reason)
+        return await self._post(incident_id, self._gate(st, ev, d), ev, revision=prev.revision + 1, reason=reason)
 
     async def advise(self, text: str, channel: str | None = None) -> TroubleshootAdvice:
         """Someone asked to troubleshoot an issue: same evidence, searches and checks, nothing written anywhere."""

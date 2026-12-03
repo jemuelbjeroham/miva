@@ -1,15 +1,11 @@
 # Local dev: all components + GCP emulators. Build context is the repo root (uv workspace).
 services:
-  firestore:
-    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
-    command: gcloud emulators firestore start --host-port=0.0.0.0:8085
-    ports: ["8085:8085"]
   pubsub:
     image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
     command: gcloud emulators pubsub start --host-port=0.0.0.0:8086
     ports: ["8086:8086"]
 
-  neo4j:                # knowledge graph + the four vector collections (apps/ingestion; retrieval later)
+  neo4j:                # the graph: incident history, topology, alarms, decisions, actions + knowledge (4 vector collections)
     image: neo4j:2026.10.2
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
@@ -38,14 +34,14 @@ services:
     build: { context: ., dockerfile: apps/backend/Dockerfile }
     env_file: .env
     environment:
-      FIRESTORE_EMULATOR_HOST: firestore:8085
       PUBSUB_EMULATOR_HOST: pubsub:8086
       MCP_URL: http://mcp-server:8080
       SIMULATOR_URL: http://simulator:8080
       STATE__REDIS_URL: redis://redis:6379/0
       KNOWLEDGE__INGESTION_URL: http://ingestion:8080
+      KNOWLEDGE__NEO4J_URI: "bolt://neo4j:7687"
     ports: ["8000:8080"]
-    depends_on: [firestore, pubsub, mcp-server, redis]
+    depends_on: [neo4j, pubsub, mcp-server, redis]
 
   ingestion:            # MIVA knowledge ingestion: past incidents + documents -> Neo4j (graph + vectors)
     build: { context: ., dockerfile: apps/ingestion/Dockerfile }

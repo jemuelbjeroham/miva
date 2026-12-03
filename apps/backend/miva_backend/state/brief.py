@@ -28,6 +28,9 @@ def incident_brief(st: IncidentState, recent: int = 8) -> IncidentLiveBrief:
         plan_revision=ts.revision if ts else 0,
         plan_confidence=plan.confidence if plan else None,
         troubleshooting=ts.status if ts else None,
+        health=st.watch.health if st.watch else None,
+        mitigated_at=st.watch.mitigated_at if st.watch else None,
+        relapses=st.watch.relapses if st.watch else 0,
         findings=list(ts.findings.findings) if ts and ts.findings else [],
         not_found=list(ts.findings.not_found) if ts and ts.findings else [],
         execution=ex.status if ex else None,
@@ -43,6 +46,13 @@ def incident_brief(st: IncidentState, recent: int = 8) -> IncidentLiveBrief:
 def progress(st: IncidentState) -> str | None:
     """One line on what MIVA is doing on the incident (console voice / chat context)."""
     ts, ex = st.troubleshooting, st.execution
+    w = st.watch
+    if w is not None and st.status.value == "mitigated":
+        return (
+            f"mitigated (healthy since {w.healthy_since:%H:%M:%S}); a person closes it"
+            if w.healthy_since
+            else "mitigated"
+        )
     if ts is None:
         return None
     if ts.status == "findings" and ts.findings is not None:

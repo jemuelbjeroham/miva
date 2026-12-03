@@ -94,8 +94,8 @@ class LocalKnowledgeIndex:
         return sorted(out, key=lambda c: -c.vector_score)[:n]
 
     async def document_candidates(
-        self, query: str, *, n: int, levels: list[str], doc_types: list[str]
-    ) -> list[Candidate]:
+        self, query: str, *, n: int, levels: list[str], doc_types: list[str], approved_only: bool = False
+    ) -> list[Candidate]:  # local runbooks are approved-only already (LocalKnowledgeBase)
         q, low = _words(query), query.lower()
         out = []
         for d in self.kb.docs:
@@ -123,6 +123,10 @@ class LocalKnowledgeIndex:
         if self.memory is None or self.incident_level not in levels:
             return {}
         return {i: past_to_retrieved(self.memory.records[i]) for i in ids if i in self.memory.records}
+
+    async def document_body(self, document_id: str, *, levels: list[str]) -> str:
+        d = next((x for x in self.kb.docs if x.id == document_id), None)
+        return d.body if d is not None and self.level_of(d) in levels else ""
 
     async def document_extras(
         self, wants: list[DocumentWant], *, levels: list[str], max_images: int, max_tables: int, with_data: bool

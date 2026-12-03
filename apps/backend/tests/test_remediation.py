@@ -13,7 +13,7 @@ from miva_backend.classifiers.handoff import HandoffRouter, decide, rules
 from miva_backend.main import create_app
 from miva_backend.state.brief import incident_brief
 from miva_backend.state.store import SectionOwnershipError
-from miva_backend.testing import FakeCatalog, FakeGateway, FakeJev, FakeLLM, event
+from miva_backend.testing import FakeCatalog, FakeGateway, FakeJev, FakeLLM, event, search_then_plan
 from miva_contracts import ActionRequest, ActionResult, IncidentStatus, PendingAction, Side
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import (
@@ -83,11 +83,7 @@ def pending(token="tok-1", ttl_s=60.0):
 
 
 def llms(**extra):
-    return (
-        fake_llms()
-        | {"troubleshooting": FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())})}
-        | extra
-    )
+    return fake_llms() | {"troubleshooting": FakeLLM({TroubleshootTurn: search_then_plan(plan())})} | extra
 
 
 def sev1(clock):
@@ -176,7 +172,7 @@ async def test_a_rejected_action_stops_the_run_without_a_replan(make_backend):
     )
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": pending()})
     gw = FakeGateway()
-    troubleshooting = FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=steps)})
+    troubleshooting = FakeLLM({TroubleshootTurn: search_then_plan(steps)})
     async with make_backend(llms=llms(troubleshooting=troubleshooting), executor_tools=tools, approvals=gw) as be:
         inc = await open_sev1(be)
         out = await decide_when_waiting(be, "tok-1", False)
@@ -184,7 +180,8 @@ async def test_a_rejected_action_stops_the_run_without_a_replan(make_backend):
         st = await be.store.get(inc)
     assert out.status == "rejected"
     assert st.execution.status == "stopped" and [r.status for r in st.execution.steps] == ["rejected", "skipped"]
-    assert len(troubleshooting.calls) == 1 and st.troubleshooting.revision == 0, "a person said no: no re-plan"
+    plans = [c for c in troubleshooting.calls if 'Search 1 "' in c[2]]  # each plan: a search, then the answer
+    assert len(plans) == 1 and st.troubleshooting.revision == 0, "a person said no: no re-plan"
     assert [c[0] for c in tools.calls] == ["restart_pod"]
 
 
@@ -203,13 +200,14 @@ async def test_an_approval_nobody_decides_expires_and_stops(make_backend, cfg):
 async def test_a_failed_step_hands_back_and_the_plan_is_revised_once(make_backend):
     fail = ActionResult(ok=False, tool="check_pod_status", error="estate unreachable")
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": fail, "restart_pod": pending()})
-    troubleshooting = FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())})
+    troubleshooting = FakeLLM({TroubleshootTurn: search_then_plan(plan())})
     async with make_backend(llms=llms(troubleshooting=troubleshooting), executor_tools=tools) as be:
         inc = await open_sev1(be)
         await be.controller.drain()
         st = await be.store.get(inc)
-    assert len(troubleshooting.calls) == 2, "initial plan + one re-plan (max_replans=1)"
-    replan_prompt = troubleshooting.calls[1][2]
+    plans = [c for c in troubleshooting.calls if 'Search 1 "' in c[2]]  # each plan: a search, then the answer
+    assert len(plans) == 2, "initial plan + one re-plan (max_replans=1)"
+    replan_prompt = plans[1][2]
     assert "What the executor already ran" in replan_prompt and "estate unreachable" in replan_prompt
     assert st.troubleshooting.revision == 1 and "failed" in st.troubleshooting.replan_reason
     assert st.execution.plan_revision == 1 and st.execution.status == "handed_back"
@@ -224,9 +222,7 @@ async def test_a_result_that_does_not_match_the_plan_hands_back(make_backend):
     executor = FakeLLM({StepCheck: StepCheck(matches=False, observation="side A playout is hung")})
     tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": pending()})
     async with make_backend(
-        llms=llms(
-            troubleshooting=FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=steps)}), executor=executor
-        ),
+        llms=llms(troubleshooting=FakeLLM({TroubleshootTurn: search_then_plan(steps)}), executor=executor),
         executor_tools=tools,
     ) as be:
         be.controller.max_replans = 0

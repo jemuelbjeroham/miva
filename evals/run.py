@@ -42,6 +42,7 @@ COMPONENTS = [
     "screen_reader",
     "ingestion",
     "retrieval",
+    "duplicate_check",
 ]
 
 # Components whose golden data lives in a shared file (the rest use evals/golden/<component>.jsonl).

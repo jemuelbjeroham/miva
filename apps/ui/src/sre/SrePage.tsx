@@ -19,6 +19,7 @@ import { CustomizePanel } from "./CustomizePanel";
 import { DEFAULT_LAYOUT, add, addCustom, move, remove, resize } from "./layout";
 import { MivaDock } from "./MivaDock";
 import { SummaryReview } from "./SummaryReview";
+import { TriageNotices } from "./TriageNotices";
 import { VoiceApprovals } from "./VoiceApprovals";
 import { WidgetFrame, type EditHandlers } from "./WidgetFrame";
 import { CustomWidget } from "./widgets/CustomWidget";
@@ -211,6 +212,8 @@ export function SrePage() {
           )}
 
           <VoiceApprovals cards={voiceApprovals.cards} now={now} onDecide={voiceApprovals.decide} />
+
+          <TriageNotices now={now} />
 
           <SummaryReview />
 

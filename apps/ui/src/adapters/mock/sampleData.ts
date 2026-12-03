@@ -2,7 +2,18 @@
  * Sample data for the SIMULATED broadcast estate (no real channels, people or systems).
  * Times are relative to `now` so durations and countdowns look alive.
  */
-import type { ActivityItem, Bridge, ChannelHealth, IncidentRow, PendingApproval, SreSnapshot, SummaryForReview, TimeRange } from "../../contracts";
+import type {
+  ActivityItem,
+  Bridge,
+  ChannelHealth,
+  IncidentRow,
+  PendingApproval,
+  SreSnapshot,
+  SummaryForReview,
+  TimeRange,
+  TriageMatch,
+  TriageNotice,
+} from "../../contracts";
 
 const MIN = 60_000;
 const iso = (now: number, minutesAgo: number) => new Date(now - minutesAgo * MIN).toISOString();
@@ -14,6 +25,7 @@ export interface MockState {
   approvals: PendingApproval[];
   channels: ChannelHealth[];
   summaries: SummaryForReview[];
+  triage: TriageNotice[];
   killSwitchArmed: boolean;
 }
 
@@ -182,7 +194,36 @@ export function seedState(now: number = Date.now()): MockState {
     },
   ];
 
-  return { incidents, bridges, activity, approvals, channels, summaries, killSwitchArmed: true };
+  const notice = (n: Partial<TriageNotice> & Pick<TriageNotice, "id" | "kind" | "summary">, minAgo: number): TriageNotice => ({
+    status: "open", created_at: iso(now, minAgo), updated_at: iso(now, minAgo), detector: null, channel: null,
+    side: null, severity: null, incident_id: null, ticket_id: null, match: null, candidates: [], confidence: null,
+    reasons: [], count: 1, actions: ["dismiss"], default_action: null, default_at: null, decision: null,
+    decided_by: null, decided_at: null, outcome: null, ...n,
+  });
+  const match = (incident_id: string, summary: string, score: number, source: TriageMatch["source"]): TriageMatch => ({
+    incident_id, ticket_id: "T-1042", channel: "CH-04", severity: "SEV1", summary, score, source, reasons: [],
+  });
+  const triage: TriageNotice[] = [
+    notice({
+      id: "TRI-0003", kind: "ambiguous", detector: "probe_black", channel: "CH-04", side: "A", severity: "SEV1",
+      summary: "CH-04 side A: black detected, audio silent", confidence: 0.55,
+      match: match("INC-2041", "CH-04 side A: source feed lost", 0.55, "jev"),
+      reasons: ["Jev could not settle it", "Jev: same problem 0.55, new symptom 0.48"], actions: ["same", "new"],
+      default_action: "new", default_at: new Date(now + 75_000).toISOString(),
+    }, 1),
+    notice({
+      id: "TRI-0002", kind: "ignored", detector: "playout_black", channel: "CH-04", side: "A", severity: "SEV1",
+      summary: "CH-04 side A: playout output black", incident_id: "INC-2041", ticket_id: "T-1042", count: 3,
+      confidence: 0.95, match: match("INC-2041", "CH-04 side A: source feed lost", 0.95, "same_component"),
+      reasons: ["T1 points both at source-ch04-a"], actions: ["raise_ticket", "dismiss"],
+    }, 4),
+    notice({
+      id: "TRI-0001", kind: "mitigated", channel: "CH-07", severity: "SEV3", incident_id: "INC-2039",
+      summary: "CH-07 looks healthy again: INC-2039 mitigated", reasons: ["every check in its scope healthy for 60 s"],
+    }, 9),
+  ];
+
+  return { incidents, bridges, activity, approvals, channels, summaries, triage, killSwitchArmed: true };
 }
 
 const RANGE_HOURS: Record<TimeRange, number> = { "1h": 1, "24h": 24, "7d": 24 * 7 };

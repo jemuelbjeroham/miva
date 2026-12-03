@@ -5,7 +5,7 @@ tests inject stubs, so every agent also runs standalone.
                            alert                   (SEV1 critical / SEV2 warning)
                            meeting_manager         (bridge: SEV1 / SEV2)
                            troubleshooting_agent   (SEV1-3: the remediation graph below)
-             -> finalize (archive to Firestore) -> END
+             -> finalize (archive to the graph) -> END
 
 Remediation graph (the troubleshooting branch; also started on its own by a handoff to the executor):
 
@@ -43,6 +43,7 @@ class IncidentGraphState(BaseModel):
     verdict: SeverityVerdict | None = None
     branches: list[str] = Field(default_factory=list)  # chosen by the controller from policy
     alert_level: str | None = None
+    hold_bridge: bool = False  # provisional incident (duplicate question unanswered): no bridge until confirmed
     trail: Annotated[list[str], operator.add] = Field(default_factory=list)  # which node ran, in order
 
 

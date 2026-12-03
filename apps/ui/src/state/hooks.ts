@@ -9,6 +9,7 @@ import type {
   PendingAction,
   ReportOutcome,
   SummaryForReview,
+  TriageNotice,
   SourceDetail,
   SourceState,
   SreSnapshot,
@@ -129,6 +130,12 @@ export function useSummaries(debounceMs = 400): LiveResource<SummaryForReview[]>
   const { sre } = useAdapters();
   const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
   return useLiveResource("sre.summaries", (signal) => sre.summaries(signal), subscribe, [sre], debounceMs);
+}
+
+export function useTriage(debounceMs = 300): LiveResource<TriageNotice[]> {
+  const { sre } = useAdapters();
+  const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
+  return useLiveResource("sre.triage", (signal) => sre.triage(signal), subscribe, [sre], debounceMs);
 }
 
 export function useOperatorSnapshot(layoutId: string | null): LiveResource<OperatorSnapshot> {

@@ -50,6 +50,7 @@ class DocumentSearchRequest(_Strict):
     k: Annotated[int, Field(ge=1, le=10)] = 5  # documents kept after the rerank
     candidates: Annotated[int, Field(ge=1, le=50)] = 10
     include_image_data: bool = False  # raw image bytes (base64) with each image: only for MIVA's own model
+    approved_only: bool = False  # MIVA acting on its own: approved knowledge only (drafts are for people)
     caller: RetrievalCaller = "system"
     role: Annotated[str | None, Field(max_length=60)] = None
 
@@ -84,7 +85,7 @@ class RetrievedIncident(_Strict):
     owning_team: str | None = None
     ticket_key: str | None = None
     rule_id: str | None = None
-    issue_kinds: list[str] = Field(default_factory=list)
+    symptoms: list[str] = Field(default_factory=list)
     systems: list[str] = Field(default_factory=list)
     root_cause: str | None = None
     resolution: str | None = None  # the resolution notes

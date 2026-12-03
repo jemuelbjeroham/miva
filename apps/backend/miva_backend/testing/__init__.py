@@ -226,3 +226,19 @@ def local_retriever(cfg, *, knowledge=None, incidents=None):
     return KnowledgeRetriever(
         index, LexicalReranker(cfg.knowledge.lexical_min_score), KnowledgeAccess.from_dir(cfg.policy_dir), cfg.knowledge
     )
+
+
+def search_then_plan(plan, *, query: str = "contribution feed lost source", cite: str = "RB-SOURCE-001",
+                     confidence: str = "high"):  # fmt: skip
+    """A FakeLLM reply for TroubleshootTurn: search the documents first, then answer with `plan`, citing a document
+    the search returns (so MIVA's gate lets it run: grounded and confident)."""
+    from miva_contracts.incident import TroubleshootTurn
+
+    grounded = plan.model_copy(update={"citations": [*plan.citations, cite], "confidence": confidence})
+
+    def reply(user: str):
+        if 'Search 1 "' in user:
+            return TroubleshootTurn(action="plan", plan=grounded)
+        return TroubleshootTurn(action="search_documents", query=query)
+
+    return reply

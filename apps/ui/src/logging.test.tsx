@@ -94,7 +94,11 @@ describe("SRE console logging", () => {
 
   it("logs a crash and shows a reload prompt instead of a blank page", async () => {
     const adapters = testAdapters();
-    adapters.sre = { ...adapters.sre, snapshot: () => Promise.resolve({ kpis: null } as never), subscribe: () => () => {} } as typeof adapters.sre;
+    // keep the adapter's methods (a spread would drop them); only the snapshot is broken
+    adapters.sre = Object.assign(Object.create(adapters.sre), {
+      snapshot: () => Promise.resolve({ kpis: null } as never),
+      subscribe: () => () => {},
+    }) as typeof adapters.sre;
     const quiet = console.error;
     console.error = () => {};
     try {

@@ -7,10 +7,11 @@ Shared by ingestion (writes) and retrieval (the backend's rag/: reads), so both 
     (:Document)<-[:CHUNK_OF]-(:DocChunk)-[:NEXT]->(:DocChunk)      collection document_chunks   (semantic text chunks)
     (:Document)<-[:IN_DOCUMENT]-(:DocImage)<-[:DESCRIBES]-(:ImageDescription)   collection image_descriptions
     (:Document)<-[:IN_DOCUMENT]-(:DocTable)<-[:PART_OF_TABLE]-(:TableChunk)       collection table_chunks
-    every chunk ─[:MENTIONS]─▶ (:Channel) (:Issue) (:System) (:Incident)
-    (:Incident)─[:AFFECTS]─▶(:Channel) ─[:HAS_ISSUE]─▶(:Issue) ─[:INVOLVES]─▶(:System) ─[:ORIGINATED_AT]─▶(:Component)
+    every chunk ─[:MENTIONS]─▶ (:Channel) (:Symptom) (:System) (:Incident)
+    (:Incident)─[:AFFECTS]─▶(:Channel) ─[:HAS_SYMPTOM]─▶(:Symptom) ─[:INVOLVES]─▶(:System)
+               ─[:ORIGINATED_AT]─▶(:Component)
                ─[:OWNED_BY]─▶(:Team)    ─[:TRACKED_IN]─▶(:Ticket) ─[:CITES]─▶(:Document)
-    (:Document)─[:ABOUT_CHANNEL|ABOUT_ISSUE|ABOUT_SYSTEM {mentions}]─▶ ...     (:IngestionRun) records each run
+    (:Document)─[:ABOUT_CHANNEL|ABOUT_SYMPTOM|ABOUT_SYSTEM {mentions}]─▶ ...     (:IngestionRun) records each run
 Every chunk node also carries the label `KnowledgeChunk`, its metadata as properties (filters) and `embedding`.
 `access_level` is on every chunk, Document, DocImage and DocTable: retrieval filters on it inside the query.
 """
@@ -34,7 +35,7 @@ COLLECTIONS = (INCIDENT_CHUNKS, DOCUMENT_CHUNKS, IMAGE_DESCRIPTIONS, TABLE_CHUNK
 BY_NAME = {c.name: c for c in COLLECTIONS}
 
 CHUNK_LABEL = "KnowledgeChunk"
-ENTITY_LABELS = ("Channel", "Issue", "System", "Component", "Team", "Ticket")
+ENTITY_LABELS = ("Channel", "Symptom", "System", "Component", "Team", "Ticket")
 SOURCE_LABELS = ("Incident", "WorkNote", "Document", "DocImage", "DocTable", "IngestionRun")
 
 

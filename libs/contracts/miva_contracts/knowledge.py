@@ -55,7 +55,7 @@ class IncidentRecord(_Strict):
     fault_domain: Literal["source", "playout", "monitoring"] | None = None
     owning_team: _Short | None = None
     rule_id: _Short | None = None  # the detector rule that opened it, if any
-    issue_kinds: list[_Short] = Field(default_factory=list, max_length=20)  # lipsync, black, silence, ...
+    symptoms: list[_Short] = Field(default_factory=list, max_length=20)  # lipsync, black, silence, ...
     systems: list[_Short] = Field(default_factory=list, max_length=20)  # encoder, playout, frame_sync, ...
     root_cause: Annotated[str | None, Field(max_length=2000)] = None
     resolution: Annotated[str | None, Field(max_length=4000)] = None  # the resolution notes
@@ -97,9 +97,10 @@ class ChunkMetadata(_Strict):
     page: int | None = None
     doc_type: DocType | None = None
     access_level: AccessLevel = "operations"  # retrieval filters on it (policies/knowledge_access.yaml)
+    approved: bool = True  # front matter `status: draft` / `approved: false`: never used for automated decisions
     channels: list[str] = Field(default_factory=list)
     sides: list[str] = Field(default_factory=list)
-    issue_kinds: list[str] = Field(default_factory=list)
+    symptoms: list[str] = Field(default_factory=list)
     systems: list[str] = Field(default_factory=list)
     fault_domains: list[str] = Field(default_factory=list)
     incident_ids: list[str] = Field(default_factory=list)  # incidents this chunk is about or mentions
@@ -114,7 +115,7 @@ class ChunkMetadata(_Strict):
     embedding_model: str
     embedding_dim: int
     pipeline_version: str
-    labels: list[str] = Field(default_factory=list)  # "issue:lipsync", "channel:CH-04", ... (eval relevance)
+    labels: list[str] = Field(default_factory=list)  # "symptom:lipsync", "channel:CH-04", ... (eval relevance)
     eval_split: Literal["dev", "test"] = "dev"  # stable per source: tune on dev, report recall@k on test
 
 
@@ -126,7 +127,7 @@ class IngestResult(_Strict):
     chunks: dict[CollectionName, int] = Field(default_factory=dict)
     images: int = 0
     tables: int = 0
-    mentions: dict[str, list[str]] = Field(default_factory=dict)  # channels / issues / systems / incidents
+    mentions: dict[str, list[str]] = Field(default_factory=dict)  # channels / symptoms / systems / incidents
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     ms: int = 0

@@ -1,10 +1,10 @@
 """Neo4j knowledge store: every write is ONE transaction that replaces the source's previous version.
 
 Incident write:  Incident (all details as properties) ─ chunks (IncidentChunk) ─ WorkNote (NOTE_ON, `seq` order) ─
-                 AFFECTS / HAS_ISSUE / INVOLVES / ORIGINATED_AT / OWNED_BY / TRACKED_IN / CITES; each chunk MENTIONS
+                 AFFECTS / HAS_SYMPTOM / INVOLVES / ORIGINATED_AT / OWNED_BY / TRACKED_IN / CITES; each chunk MENTIONS
                  what it names.
 Document write:  Document ─ DocChunk (NEXT chain) ─ DocImage (raw bytes) ◀ ImageDescription ─ DocTable (rows) ◀
-                 TableChunk; every chunk MENTIONS; Document ABOUT_CHANNEL / ABOUT_ISSUE / ABOUT_SYSTEM {mentions}.
+                 TableChunk; every chunk MENTIONS; Document ABOUT_CHANNEL / ABOUT_SYMPTOM / ABOUT_SYSTEM {mentions}.
 An Incident or Document named before it is ingested (a citation, an "INC-…" in a manual) is created as a
 placeholder and filled in when it arrives, so the relations hold whichever comes first. Labels and relationship
 types are fixed strings here (Cypher cannot parameterise them); every value goes in as a parameter.
@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 META_FIELDS = list(ChunkMetadata.model_fields)
 
 # facet in the metadata -> (entity label, metadata field)
-FACETS = (("Channel", "channels"), ("Issue", "issue_kinds"), ("System", "systems"), ("Incident", "incident_ids"))
+FACETS = (("Channel", "channels"), ("Symptom", "symptoms"), ("System", "systems"), ("Incident", "incident_ids"))
 
 
 def _chunk_row(c: Chunk) -> dict[str, Any]:
@@ -93,11 +93,11 @@ class Neo4jKnowledgeStore:
         ]  # fmt: skip
         props.update(
             content_sha256=w.sha256, ingested_at=w.ingested_at, run_id=w.run_id, placeholder=False,
-            mentioned_channels=sorted(w.mentions.channels), mentioned_issues=sorted(w.mentions.issues),
+            mentioned_channels=sorted(w.mentions.channels), mentioned_issues=sorted(w.mentions.symptoms),
         )  # fmt: skip
         props = {k: v for k, v in props.items() if v is not None}
         channels = sorted({*([r.channel] if r.channel else []), *w.mentions.channels})
-        issues = sorted({*r.issue_kinds, *w.mentions.issues})
+        symptoms = sorted({*r.symptoms, *w.mentions.symptoms})
         systems = sorted({*r.systems, *w.mentions.systems})
         component = (
             f"{r.systems[0]}-{r.channel.lower().replace('-', '')}-{r.side.lower()}"
@@ -118,7 +118,7 @@ class Neo4jKnowledgeStore:
             )  # fmt: skip
             await tx.run(
                 "MATCH (i:Incident {id: $id})"
-                "-[x:AFFECTS|HAS_ISSUE|INVOLVES|OWNED_BY|TRACKED_IN|CITES|ORIGINATED_AT]->() "
+                "-[x:AFFECTS|HAS_SYMPTOM|INVOLVES|OWNED_BY|TRACKED_IN|CITES|ORIGINATED_AT]->() "
                 "DELETE x",
                 id=r.incident_id,
             )
@@ -128,7 +128,9 @@ class Neo4jKnowledgeStore:
                 q + "UNWIND $v AS x MERGE (e:Channel {id: x}) MERGE (i)-[:AFFECTS]->(e)", id=r.incident_id, v=channels
             )
             await tx.run(
-                q + "UNWIND $v AS x MERGE (e:Issue {id: x}) MERGE (i)-[:HAS_ISSUE]->(e)", id=r.incident_id, v=issues
+                q + "UNWIND $v AS x MERGE (e:Symptom {id: x}) MERGE (i)-[:HAS_SYMPTOM]->(e)",
+                id=r.incident_id,
+                v=symptoms,
             )
             await tx.run(
                 q + "UNWIND $v AS x MERGE (e:System {id: x}) MERGE (i)-[:INVOLVES]->(e)", id=r.incident_id, v=systems
@@ -192,7 +194,7 @@ class Neo4jKnowledgeStore:
         table_chunks = [c for t in w.tables for c in t.chunks]
         about = {
             label: [{"id": k, "n": n} for k, n in w.mention_counts.get(facet, {}).items()]
-            for label, facet in (("Channel", "channels"), ("Issue", "issues"), ("System", "systems"))
+            for label, facet in (("Channel", "channels"), ("Symptom", "symptoms"), ("System", "systems"))
         }
 
         async def tx_fn(tx: AsyncManagedTransaction) -> None:
@@ -204,7 +206,7 @@ class Neo4jKnowledgeStore:
             )
             await tx.run("MATCH (d:Document {id: $id})<-[:CHUNK_OF]-(k:DocChunk) DETACH DELETE k", id=w.id)
             await tx.run(
-                "MATCH (d:Document {id: $id})-[x:ABOUT_CHANNEL|ABOUT_ISSUE|ABOUT_SYSTEM]->() DELETE x", id=w.id
+                "MATCH (d:Document {id: $id})-[x:ABOUT_CHANNEL|ABOUT_SYMPTOM|ABOUT_SYSTEM]->() DELETE x", id=w.id
             )
             await _create_chunks(tx, w.chunks, "(p:Document {id: r.props.parent_id})", "CHUNK_OF")
             await tx.run(
@@ -225,7 +227,7 @@ class Neo4jKnowledgeStore:
             )  # fmt: skip
             await _create_chunks(tx, descriptions, "(p:DocImage {id: r.props.parent_id})", "DESCRIBES")
             await _create_chunks(tx, table_chunks, "(p:DocTable {id: r.props.parent_id})", "PART_OF_TABLE")
-            for label, rel in (("Channel", "ABOUT_CHANNEL"), ("Issue", "ABOUT_ISSUE"), ("System", "ABOUT_SYSTEM")):
+            for label, rel in (("Channel", "ABOUT_CHANNEL"), ("Symptom", "ABOUT_SYMPTOM"), ("System", "ABOUT_SYSTEM")):
                 await tx.run(
                     f"MATCH (d:Document {{id: $id}}) UNWIND $rows AS r MERGE (e:{label} {{id: r.id}}) "
                     f"MERGE (d)-[x:{rel}]->(e) SET x.mentions = r.n",
@@ -270,7 +272,7 @@ class Neo4jKnowledgeStore:
     async def stats(self) -> KnowledgeStats:
         cols = {c.name: (await self.g.read(f"MATCH (n:{c.label}) RETURN count(n) AS n"))[0]["n"] for c in COLLECTIONS}
         nodes = {}
-        for label in ("Incident", "WorkNote", "Document", "DocImage", "DocTable", "Channel", "Issue", "System",
+        for label in ("Incident", "WorkNote", "Document", "DocImage", "DocTable", "Channel", "Symptom", "System",
                       "IngestionRun"):  # fmt: skip
             nodes[label] = (await self.g.read(f"MATCH (n:{label}) RETURN count(n) AS n"))[0]["n"]
         rels = (await self.g.read("MATCH ()-[r]->() RETURN count(r) AS n"))[0]["n"]

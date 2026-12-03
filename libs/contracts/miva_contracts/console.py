@@ -137,7 +137,9 @@ class SreSnapshot(_Wire):
 class ConsoleEvent(_Wire):
     """Frame on WS /events. Consoles refetch their snapshot when one arrives."""
 
-    type: Literal["incident", "activity", "approval", "bridge", "channel", "kill_switch", "summary", "conversation"]
+    type: Literal[
+        "incident", "activity", "approval", "bridge", "channel", "kill_switch", "summary", "conversation", "triage"
+    ]
     incident_id: str | None = None
     ts: datetime
 
@@ -162,6 +164,62 @@ class ApprovalDecision(_Wire):
     """Body of POST /sre/approvals/{token} and /operator/approvals/{token}. The approver comes from the session."""
 
     approved: bool
+
+
+# ------------------------------------------------------------------ triage notices (duplicate check + watcher)
+TriageAction = Literal["raise_ticket", "same", "new", "dismiss"]
+
+
+class TriageMatch(_Wire):
+    """An open incident a new alarm was compared with."""
+
+    incident_id: str
+    ticket_id: str | None = None
+    channel: str | None = None
+    severity: Severity | None = None
+    summary: str  # UNTRUSTED (the incident's one-line summary)
+    score: float  # 0..1: how sure MIVA is that the new alarm is this incident's fault
+    source: Literal["exact", "same_component", "cross_encoder", "jev", "rules"]
+    reasons: list[str] = Field(default_factory=list)  # code-built
+
+
+class TriageNotice(_Wire):
+    """GET /sre/triage: what MIVA decided about an alarm it detected (or saw on an open incident), for the SRE console.
+
+    kind: ignored (a duplicate: attached to an open incident; the SRE can still raise a ticket), opened (a new
+    incident + ticket), ambiguous (MIVA asks; `default_action` happens at `default_at` if nobody answers),
+    mitigated / relapsed / escalated / ticket_closed (the watcher)."""
+
+    id: str
+    kind: Literal["ignored", "opened", "ambiguous", "mitigated", "relapsed", "escalated", "ticket_closed"]
+    status: Literal["open", "resolved"]
+    created_at: datetime
+    updated_at: datetime
+    detector: str | None = None  # the detection rule that raised the alarm
+    channel: str | None = None
+    side: Literal["A", "B"] | None = None
+    severity: Severity | None = None  # the alarm's severity floor (or the incident's severity)
+    summary: str  # UNTRUSTED (the alarm's / incident's one-line summary)
+    incident_id: str | None = None  # the incident the alarm joined or opened (or the watcher's incident)
+    ticket_id: str | None = None
+    match: TriageMatch | None = None  # the best open incident it matched
+    candidates: list[TriageMatch] = Field(default_factory=list)
+    confidence: float | None = None
+    reasons: list[str] = Field(default_factory=list)
+    count: int = 1  # repeats folded into this notice
+    actions: list[TriageAction] = Field(default_factory=list)  # buttons the console shows
+    default_action: TriageAction | None = None  # ambiguous: what happens at `default_at` if nobody answers
+    default_at: datetime | None = None
+    decision: TriageAction | None = None
+    decided_by: str | None = None  # transport identity (the console seat), never from the page
+    decided_at: datetime | None = None
+    outcome: str | None = None  # what the decision did, e.g. "opened INC-… and ticket T-…"
+
+
+class TriageDecision(_Wire):
+    """Body of POST /sre/triage/{id}: the SRE's answer (who answered comes from the session)."""
+
+    action: TriageAction
 
 
 # ------------------------------------------------------------------ learning loop (meeting summaries, closing)

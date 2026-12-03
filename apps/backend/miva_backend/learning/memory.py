@@ -1,7 +1,7 @@
 """Incident knowledge: the closed incidents the troubleshooting agent learns from.
 
-`IncidentMemory` is the provision for the RAG pipeline (later: Gemini embeddings + Firestore vector search, with
-the same metadata as filters). Now:
+`IncidentMemory`: closed, reviewed incidents kept locally, the fallback of retrieval (`rag/` over Neo4j) when no
+graph is configured, with the same metadata as filters. Now:
 - `LocalIncidentMemory`: ranked by rule id, fault domain, channel and word overlap. Persisted to a JSONL file
   when given a path (file I/O on the thread pool), so it survives restarts in local dev.
 Only incidents a person reviewed get in: an approved summary or a resolution note written by whoever closed it.

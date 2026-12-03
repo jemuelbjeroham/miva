@@ -6,10 +6,10 @@ file ─▶ parse (thread pool): text blocks · images (raw bytes) · tables (ro
      ─▶ images: dedupe ─▶ Gemini reads each into text (kind, description, visible text) ─▶ image_descriptions
                 (logos are stored, not described; a failed description falls back to the caption)
      ─▶ tables: markdown in row groups, header repeated, with their caption ─▶ table_chunks
-     ─▶ tag every chunk (channels, issues, systems, incidents) ─▶ embed all in one batched pass
+     ─▶ tag every chunk (channels, symptoms, systems, incidents) ─▶ embed all in one batched pass
      ─▶ access_level (request, else front matter, else the doc_type's default) on every chunk, image and table
      ─▶ ONE graph write replacing the previous version: Document ─ chunks ─ DocImage (raw) ─ DocTable (rows) ─
-        MENTIONS / ABOUT_* relations to Channel, Issue, System, Incident
+        MENTIONS / ABOUT_* relations to Channel, Symptom, System, Incident
 """
 
 from __future__ import annotations
@@ -142,6 +142,11 @@ class DocumentPipeline:
                 kind = doc_type or doc.doc_type or "other"
                 doc.doc_type = kind if kind in DOC_TYPES else "other"
                 level = access_level or self._access_of(doc)
+                status = str(doc.meta.get("status", "")).strip().lower()
+                doc.meta["_approved"] = doc.meta.get("approved", True) is not False and status not in (
+                    "draft",
+                    "retired",
+                )
                 log.info("document access level", extra={"access_level": level, "doc_type": doc.doc_type})
                 await self._build_and_write(doc, run_id, res, level, dry_run=dry_run)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the run
@@ -213,6 +218,7 @@ class DocumentPipeline:
                 ingested_at=now, embedding_model=self.embedder.model, embedding_dim=self.embedder.dim,
                 pipeline_version=cfg.pipeline_version, test_fraction=cfg.eval_test_fraction, section=section,
                 page=page, doc_type=doc.doc_type, access_level=access_level,
+                approved=bool(doc.meta.get("_approved", True)),
             )  # fmt: skip
 
         chunks = []
@@ -252,12 +258,12 @@ class DocumentPipeline:
 
         all_chunks = chunks + [w.description for w in images if w.description] + [c for t in tables for c in t.chunks]
         mentions = Mentions()
-        counts: dict[str, dict[str, int]] = {"channels": {}, "issues": {}, "systems": {}}
+        counts: dict[str, dict[str, int]] = {"channels": {}, "symptoms": {}, "systems": {}}
         for c in all_chunks:
-            m = Mentions(set(c.meta.channels), set(c.meta.sides), set(c.meta.issue_kinds), set(c.meta.systems),
+            m = Mentions(set(c.meta.channels), set(c.meta.sides), set(c.meta.symptoms), set(c.meta.systems),
                          set(c.meta.fault_domains), set(c.meta.incident_ids))  # fmt: skip
             mentions = mentions | m
-            for facet, vals in (("channels", m.channels), ("issues", m.issues), ("systems", m.systems)):
+            for facet, vals in (("channels", m.channels), ("symptoms", m.symptoms), ("systems", m.systems)):
                 for v in vals:
                     counts[facet][v] = counts[facet].get(v, 0) + 1
         if redactions:

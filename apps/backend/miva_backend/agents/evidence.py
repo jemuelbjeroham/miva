@@ -87,13 +87,19 @@ class EvidenceGatherer:
         log.info("evidence gathered", extra={**ev.counts(), "past_ids": [p.incident_id for p in ev.past]})
         return ev
 
-    async def search_documents(self, query: str, *, with_images: bool = False) -> DocumentSearchResult:
-        """One document search for MIVA's own workflow (caller "system"). Raises if retrieval is not set up."""
+    async def search_documents(
+        self, query: str, *, with_images: bool = False, doc_types: list[str] | None = None
+    ) -> DocumentSearchResult:
+        """One document search for MIVA's own workflow (caller "system", approved documents only: MIVA acts on
+        them). Raises if retrieval is not set up."""
         if self.retriever is None:
             raise RuntimeError("knowledge retrieval is not configured")
         cfg = self.retriever.cfg
         req = DocumentSearchRequest(
-            query=query[:1000], k=cfg.document_k, candidates=cfg.document_candidates,
-            include_image_data=with_images, caller="system",
+            query=query[:1000], k=cfg.document_k, candidates=cfg.document_candidates, doc_types=doc_types or [],
+            include_image_data=with_images, approved_only=True, caller="system",
         )  # fmt: skip
         return await self.retriever.search_documents(req)
+
+    async def document_body(self, document_id: str) -> str:
+        return await self.retriever.document_body(document_id, caller="system") if self.retriever else ""

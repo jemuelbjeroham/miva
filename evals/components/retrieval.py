@@ -74,7 +74,7 @@ async def build_corpus(cfg: Settings, mode: Mode):
                 resolution=r.resolution,
                 work_notes=r.work_notes,
                 citations=r.citations,
-                issue_kinds=r.issue_kinds,
+                symptoms=r.symptoms,
                 systems=r.systems,
             ),  # fmt: skip
             r.access_level or k.incident_access_level,

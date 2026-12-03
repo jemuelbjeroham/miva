@@ -18,8 +18,10 @@ from miva_config import Settings
 from neo4j import AsyncDriver, AsyncGraphDatabase, AsyncManagedTransaction
 
 from .knowledge import schema_statements
+from .operations import operations_statements
 
 log = logging.getLogger(__name__)
+logging.getLogger("neo4j.notifications").setLevel(logging.WARNING)  # "index already exists" on every start
 T = TypeVar("T")
 
 
@@ -57,7 +59,7 @@ class GraphClient:
 
     async def ensure_schema(self, dim: int) -> None:
         t0 = time.perf_counter()
-        stmts = schema_statements(dim)
+        stmts = schema_statements(dim) + operations_statements()
         async with self.driver.session(database=self.database) as s:
             for q in stmts:
                 await (await s.run(q)).consume()

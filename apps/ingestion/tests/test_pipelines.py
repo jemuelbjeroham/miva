@@ -69,7 +69,7 @@ async def test_incidents_embed_only_the_two_descriptions_and_keep_the_rest_as_me
     assert (m.collection, m.chunker, m.source_type, m.severity, m.ticket_key) == (
         "incident_chunks", "recursive", "incident", "SEV2", "T-1001",
     )  # fmt: skip
-    assert {"issue:lipsync", "channel:CH-04", "system:frame_sync", "incident:INC-1001"} <= set(m.labels)
+    assert {"symptom:lipsync", "channel:CH-04", "system:frame_sync", "incident:INC-1001"} <= set(m.labels)
     assert m.occurred_at == datetime(2026, 10, 2, 19, 41, tzinfo=UTC) and m.embedding_dim == 64
     long = store.incidents["INC-1011"].chunks
     assert sum(c.meta.field == "description" for c in long) >= 2  # the long description split recursively
@@ -143,7 +143,7 @@ async def test_documents_split_into_text_image_and_table_collections_tied_to_one
         c.meta.collection == "table_chunks" and c.meta.chunker == "table_rows" for t in hb.tables for c in t.chunks
     )
     assert all(c.meta.collection == "document_chunks" and c.meta.chunker == "semantic" for c in hb.chunks)
-    assert hb.mention_counts["channels"]["CH-04"] >= 1 and "lipsync" in hb.mentions.issues
+    assert hb.mention_counts["channels"]["CH-04"] >= 1 and "lipsync" in hb.mentions.symptoms
     rb = app.store.documents["RB-PLY-LIPSYNC"]
     assert rb.doc_type == "runbook" and rb.tables[0].rows[0] == ["Offset", "Severity", "Action"]
     assert all("doc_type:runbook" in c.meta.labels and "doc:RB-PLY-LIPSYNC" in c.meta.labels for c in rb.chunks)

@@ -166,6 +166,26 @@ class RedisStateStore:
             **sections,
         )
 
+    async def restore(self, st: IncidentState) -> None:
+        """Put an incident back from its durable record (the graph) after Redis lost it. Same layout as a live one."""
+        meta = {"incident_id": st.incident_id, "opened_at": st.opened_at.isoformat(), "channel": st.channel,
+                "summary": st.summary}  # fmt: skip
+        fields = {"meta": json.dumps(meta), "status": st.status.value, "version": st.version,
+                  "updated_at": st.updated_at.isoformat()}  # fmt: skip
+        fields |= {s: getattr(st, s).model_dump_json() for s in SECTION_MODELS if getattr(st, s) is not None}
+        fields |= {f"agent:{k}": r.model_dump_json() for k, r in st.agents.items()}
+        key = self._k(st.incident_id)
+        async with self.r.pipeline(transaction=True) as pipe:
+            pipe.delete(key, f"{key}:timeline")
+            pipe.hset(key, mapping=fields)
+            for e in st.timeline[-self.timeline_max :]:
+                pipe.xadd(f"{key}:timeline", {"actor": e.actor, "event": e.event[:500], "ts": e.ts.isoformat()})
+            pipe.zadd(f"{self.p}:incidents", {st.incident_id: st.opened_at.timestamp()})
+            if st.detection and st.status != IncidentStatus.CLOSED:
+                pipe.set(self._open_key(st.detection.rule_id, st.channel), st.incident_id, ex=self.open_ttl_s)
+            await pipe.execute()
+        log.info("incident restored (redis)", extra={"incident_id": st.incident_id, "version": st.version})
+
     async def list_recent(self, limit: int = 50) -> list[IncidentState]:
         ids = await self.r.zrevrange(f"{self.p}:incidents", 0, limit - 1)
         out = [await self.get(i) for i in ids]

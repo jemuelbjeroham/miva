@@ -7,6 +7,7 @@ import type {
   ConsoleFrame,
   FormField,
   IncidentSummary,
+  TriageAction,
   PendingAction,
   ReportOutcome,
   Severity,
@@ -75,6 +76,33 @@ export class MockSreData implements SreDataSource {
   async summaries(signal?: AbortSignal) {
     if (this.latencyMs) await sleep(this.latencyMs, signal);
     return structuredClone(this.state.summaries);
+  }
+
+  async triage(signal?: AbortSignal) {
+    if (this.latencyMs) await sleep(this.latencyMs, signal);
+    return structuredClone(this.state.triage);
+  }
+
+  /** Sample data: the decision resolves the notice; raising a ticket / a new issue says what it opened. */
+  async decideTriage(noticeId: string, action: TriageAction) {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    const n = this.state.triage.find((x) => x.id === noticeId);
+    if (!n) throw new Error("no such notice");
+    if (n.status !== "open") throw new Error("this notice is already resolved");
+    if (!n.actions.includes(action)) throw new Error(`'${action}' is not an option on this notice`);
+    const outcome =
+      action === "raise_ticket" || action === "new"
+        ? `opened INC-${this.seq++}; ticket T-${this.seq++}`
+        : action === "same"
+          ? `attached to ${n.match?.incident_id ?? "the open incident"}`
+          : "dismissed";
+    Object.assign(n, {
+      status: "resolved", decision: action, decided_by: "console:sample", outcome,
+      decided_at: new Date(this.clock()).toISOString(), updated_at: new Date(this.clock()).toISOString(),
+    });
+    const event: ConsoleEvent = { type: "triage", incident_id: n.incident_id, ts: new Date(this.clock()).toISOString() };
+    this.listeners.forEach((l) => l(event));
+    return structuredClone(n);
   }
 
   /** What the backend keeps: the approved text (sample data: it just leaves the review queue). */

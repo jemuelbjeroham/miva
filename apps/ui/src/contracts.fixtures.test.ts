@@ -89,6 +89,8 @@ async function payloads(): Promise<Record<string, unknown>> {
     "alert_event.json": alert,
     "summaries.json": await sre.summaries(),
     "summary_decision.json": { summary: (await sre.summaries())[0].draft },
+    "triage.json": await sre.triage(),
+    "triage_decision.json": { action: "raise_ticket" },
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
     "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },
     "voice_form_frame.json": await voiceFrame("form"),

@@ -16,8 +16,8 @@ from miva_ingestion.tagging import Mentions, tag
 def test_tagging_finds_channels_issues_systems_incidents_and_domains():
     m = tag("CH-04 side A lip-sync drift after the frame sync lost reference (see INC-2041); ch-07 was fine.")
     assert m.channels == {"CH-04", "CH-07"} and m.sides == {"A"} and m.incidents == {"INC-2041"}
-    assert m.issues == {"lipsync"} and m.systems == {"frame_sync"} and m.domains == {"playout"}
-    assert tag("blackbird flew over the silencer").issues == set()  # whole words only
+    assert m.symptoms == {"lipsync"} and m.systems == {"frame_sync"} and m.domains == {"playout"}
+    assert tag("blackbird flew over the silencer").symptoms == set()  # whole words only
 
 
 def test_redaction_removes_contacts_and_secrets_but_not_broadcast_numbers():
@@ -72,7 +72,7 @@ def test_chunk_metadata_carries_filters_relations_and_eval_labels():
         test_fraction=0.2, severity="SEV2", owning_team="playout_sre",
     )  # fmt: skip
     assert m.incident_ids == ["INC-1"] and m.channels == ["CH-04"] and m.token_estimate == 4
-    assert {"issue:lipsync", "channel:CH-04", "system:frame_sync", "domain:playout", "incident:INC-1",
+    assert {"symptom:lipsync", "channel:CH-04", "system:frame_sync", "domain:playout", "incident:INC-1",
             "severity:SEV2", "team:playout_sre", "modality:text",
             "collection:incident_chunks"} <= set(m.labels)  # fmt: skip
     assert eval_split("INC-1", 0.2) == m.eval_split and eval_split("x", 0.0) == "dev" and eval_split("x", 1.0) == "test"

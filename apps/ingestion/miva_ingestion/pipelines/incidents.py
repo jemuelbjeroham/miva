@@ -2,8 +2,8 @@
 
     record ─▶ unchanged? (content hash) ─▶ skip
            ─▶ short_description, description ─▶ redact ─▶ recursive chunks ─▶ embed ("title: <short> | text: …")
-           ─▶ tag each chunk (channels, issues, systems, incidents named) + the record's own facts
-           ─▶ ONE graph write: Incident {all other details} ─ chunks ─ Channel / Issue / System / Team / Ticket /
+           ─▶ tag each chunk (channels, symptoms, systems, incidents named) + the record's own facts
+           ─▶ ONE graph write: Incident {all other details} ─ chunks ─ Channel / Symptom / System / Team / Ticket /
               cited documents
 Only the two description fields are embedded; root cause, resolution, plan, severity, team ... live on the Incident
 node, and the work notes (ticket comments, redacted) as WorkNote nodes on it: retrieval reaches them through the
@@ -38,7 +38,7 @@ def record_mentions(r: IncidentRecord) -> Mentions:
     m = Mentions(
         channels={r.channel} if r.channel else set(),
         sides={r.side} if r.side else set(),
-        issues=set(r.issue_kinds),
+        symptoms=set(r.symptoms),
         systems=set(r.systems),
     )
     m.domains = {d for s in m.systems if (d := v.domain_of(s))} | ({r.fault_domain} if r.fault_domain else set())

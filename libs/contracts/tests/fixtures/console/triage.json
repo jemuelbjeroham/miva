@@ -1,0 +1,113 @@
+[
+  {
+    "status": "open",
+    "created_at": "2026-11-29T22:03:00.000Z",
+    "updated_at": "2026-11-29T22:03:00.000Z",
+    "detector": "probe_black",
+    "channel": "CH-04",
+    "side": "A",
+    "severity": "SEV1",
+    "incident_id": null,
+    "ticket_id": null,
+    "match": {
+      "incident_id": "INC-2041",
+      "ticket_id": "T-1042",
+      "channel": "CH-04",
+      "severity": "SEV1",
+      "summary": "CH-04 side A: source feed lost",
+      "score": 0.55,
+      "source": "jev",
+      "reasons": []
+    },
+    "candidates": [],
+    "confidence": 0.55,
+    "reasons": [
+      "Jev could not settle it",
+      "Jev: same problem 0.55, new symptom 0.48"
+    ],
+    "count": 1,
+    "actions": [
+      "same",
+      "new"
+    ],
+    "default_action": "new",
+    "default_at": "2026-11-29T22:05:15.000Z",
+    "decision": null,
+    "decided_by": null,
+    "decided_at": null,
+    "outcome": null,
+    "id": "TRI-0003",
+    "kind": "ambiguous",
+    "summary": "CH-04 side A: black detected, audio silent"
+  },
+  {
+    "status": "open",
+    "created_at": "2026-11-29T22:00:00.000Z",
+    "updated_at": "2026-11-29T22:00:00.000Z",
+    "detector": "playout_black",
+    "channel": "CH-04",
+    "side": "A",
+    "severity": "SEV1",
+    "incident_id": "INC-2041",
+    "ticket_id": "T-1042",
+    "match": {
+      "incident_id": "INC-2041",
+      "ticket_id": "T-1042",
+      "channel": "CH-04",
+      "severity": "SEV1",
+      "summary": "CH-04 side A: source feed lost",
+      "score": 0.95,
+      "source": "same_component",
+      "reasons": []
+    },
+    "candidates": [],
+    "confidence": 0.95,
+    "reasons": [
+      "T1 points both at source-ch04-a"
+    ],
+    "count": 3,
+    "actions": [
+      "raise_ticket",
+      "dismiss"
+    ],
+    "default_action": null,
+    "default_at": null,
+    "decision": null,
+    "decided_by": null,
+    "decided_at": null,
+    "outcome": null,
+    "id": "TRI-0002",
+    "kind": "ignored",
+    "summary": "CH-04 side A: playout output black"
+  },
+  {
+    "status": "open",
+    "created_at": "2026-11-29T21:55:00.000Z",
+    "updated_at": "2026-11-29T21:55:00.000Z",
+    "detector": null,
+    "channel": "CH-07",
+    "side": null,
+    "severity": "SEV3",
+    "incident_id": "INC-2039",
+    "ticket_id": null,
+    "match": null,
+    "candidates": [],
+    "confidence": null,
+    "reasons": [
+      "every check in its scope healthy for 60 s"
+    ],
+    "count": 1,
+    "actions": [
+      "dismiss"
+    ],
+    "default_action": null,
+    "default_at": null,
+    "decision": null,
+    "decided_by": null,
+    "decided_at": null,
+    "outcome": null,
+    "id": "TRI-0001",
+    "kind": "mitigated",
+    "summary": "CH-07 looks healthy again: INC-2039 mitigated"
+  }
+]

@@ -49,7 +49,7 @@ async def test_sev1_runs_alert_bridge_and_troubleshooting_in_parallel(make_backe
     }
     assert st.execution.status == "done" and {r.status for r in st.execution.steps} == {"manual"}
     assert [f.type for f in frames if f.type == "alert"] == ["alert"]
-    assert inc in be.archive.saved  # finalize archived it (Firestore in deployment)
+    assert inc in be.archive.saved  # finalize archived it (the Neo4j history in deployment)
     events = [x.event for x in st.timeline]
     assert events[0] == "signal source_feed_loss" and any(
         e.startswith("severity SEV1 (jev, on_air_now)") for e in events
@@ -103,7 +103,7 @@ async def test_no_jev_no_gemini_falls_back_to_the_rule_floor(make_backend):
         st = await be.store.get(out[0].incident_id)
     assert (st.severity.label, st.severity.source, st.severity.needs_review) == ("SEV2", "rule_floor", True)
     assert st.alert.level == "warning" and st.alert.sound is False
-    assert st.bridge.status == "ready" and st.troubleshooting.plan.confidence == "low"  # template + runbook
+    assert st.bridge.status == "ready" and st.troubleshooting.status == "findings"  # template; no model: findings
 
 
 # ------------------------------------------------------------------ graph shape
@@ -162,7 +162,8 @@ async def test_a_worse_related_signal_re_triages_and_starts_only_missing_agents(
         first = await run(be, [event(c, "playout", side=Side.B, on_air=False, duration_delta_s=1080)])
         inc = first[0].incident_id
         before = await be.store.get(inc)
-        assert before.severity.label == "SEV3" and set(before.agents) == {"troubleshooting_agent", "executor_agent"}
+        # no model and no T1: findings only, so the executor never starts
+        assert before.severity.label == "SEV3" and set(before.agents) == {"troubleshooting_agent"}
         c.advance(5)
         await run(be, feed_loss(c))  # SEV2 floor on the same channel
         st = await be.store.get(inc)

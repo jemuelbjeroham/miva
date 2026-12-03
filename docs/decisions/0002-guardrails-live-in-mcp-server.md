@@ -9,7 +9,7 @@ the MCP server, so every MCP client is guarded without having to remember to be.
 are internal HTTP routes (`/internal/*`, bearer `MCP_INTERNAL_TOKEN`, backend only), never MCP tools, so no model
 can call them. The approving speaker is resolved from the transport by the backend, never from model output.
 
-**Consequences:** the MCP server is stateful (pending tokens, counters); move them to Firestore before running more
+**Consequences:** the MCP server is stateful (pending tokens, counters); move them to Redis / Neo4j before running more
 than one instance. In Cloud Run, mcp-server ingress is internal-only.
 
 Alternative rejected: a stateless MCP adapter layer behind a backend dispatcher. Anything that reached the MCP

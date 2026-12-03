@@ -35,7 +35,7 @@ _CHUNK_FIELDS = (
 )
 _INCIDENT_FIELDS = (
     "short_description", "description", "severity", "channel", "side", "status", "owning_team", "ticket_key",
-    "rule_id", "issue_kinds", "systems", "root_cause", "resolution", "citations", "opened_at", "closed_at",
+    "rule_id", "symptoms", "systems", "root_cause", "resolution", "citations", "opened_at", "closed_at",
 )  # fmt: skip
 
 
@@ -56,11 +56,13 @@ class Neo4jKnowledgeIndex:
         return v
 
     async def _search(
-        self, collection: str, v: list[float], n: int, levels: list[str], doc_types: list[str] | None = None
-    ) -> list[Candidate]:
+        self, collection: str, v: list[float], n: int, levels: list[str], doc_types: list[str] | None = None,
+        approved_only: bool = False,
+    ) -> list[Candidate]:  # fmt: skip
         c = BY_NAME[collection]
         n, fetch = int(n), int(n) * self.overfetch  # ints only: they are written into the query text
         where = "k.access_level IN $levels" + (" AND k.doc_type IN $doc_types" if doc_types else "")
+        where += " AND coalesce(k.approved, true)" if approved_only else ""
         rows = await self.g.read(
             f"CYPHER 25 MATCH (k:{c.label}) SEARCH k IN (VECTOR INDEX {c.name} FOR $v LIMIT {fetch}) SCORE AS score "
             f"WITH k, score WHERE {where} RETURN {_CHUNK_FIELDS} ORDER BY score DESC LIMIT {n}",
@@ -89,10 +91,12 @@ class Neo4jKnowledgeIndex:
         return await self._search(INCIDENT_CHUNKS.name, await self._vector(query), n, levels)
 
     async def document_candidates(
-        self, query: str, *, n: int, levels: list[str], doc_types: list[str]
+        self, query: str, *, n: int, levels: list[str], doc_types: list[str], approved_only: bool = False
     ) -> list[Candidate]:
         v = await self._vector(query)
-        per = await asyncio.gather(*(self._search(c, v, n, levels, doc_types) for c in DOCUMENT_COLLECTIONS))
+        per = await asyncio.gather(
+            *(self._search(c, v, n, levels, doc_types, approved_only) for c in DOCUMENT_COLLECTIONS)
+        )
         merged = sorted((x for xs in per for x in xs), key=lambda x: x.vector_score, reverse=True)
         return merged[:n]
 
@@ -181,8 +185,16 @@ class Neo4jKnowledgeIndex:
                 )
         return out
 
+    async def document_body(self, document_id: str, *, levels: list[str]) -> str:
+        rows = await self.g.read(
+            "MATCH (k:DocChunk {source_id: $id}) WHERE k.access_level IN $levels "
+            "RETURN k.text AS t ORDER BY k.chunk_index",
+            {"id": document_id, "levels": levels},
+        )
+        return "\n".join(r["t"] or "" for r in rows)
+
     async def aclose(self) -> None:
-        await self.g.__aexit__(None, None, None)
+        return None  # the graph client belongs to the composition root (shared), which closes it
 
 
 def _ms(t0: float) -> int:

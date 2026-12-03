@@ -1,4 +1,4 @@
-"""Append-only audit log. In-memory for tests; Firestore `audit` collection in production (TODO)."""
+"""Append-only audit log. In-memory for tests; the graph (Neo4j) in production (TODO)."""
 
 from datetime import UTC, datetime
 from typing import Any

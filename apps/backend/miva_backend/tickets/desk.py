@@ -63,7 +63,10 @@ class TicketDesk:
     def __init__(self, store: StateStore, gateway: TicketGateway, matcher: IssueMatcher) -> None:
         self.store, self.gateway, self.matcher = store, gateway, matcher
 
-    async def raise_for(self, incident_id: str, report: OperatorReport | None = None) -> TicketSection:
+    async def raise_for(
+        self, incident_id: str, report: OperatorReport | None = None, *, force_new: bool = False
+    ) -> TicketSection:
+        """`force_new`: a person said this is not a duplicate: raise a new ticket even if an open one looks alike."""
         st = await self.store.get(incident_id)
         if st is None:
             raise ValueError(f"unknown incident {incident_id}")
@@ -75,7 +78,7 @@ class TicketDesk:
 
         issue = issue_text(st, report)
         candidates = await self.gateway.open_on_channel(incident_id, st.channel) if st.channel else []
-        match, score = await self._best_match(incident_id, issue, candidates)
+        match, score = (None, 0.0) if force_new else await self._best_match(incident_id, issue, candidates)
         if match is not None:
             await self._note(incident_id, match.id, st, report)
             section = TicketSection(

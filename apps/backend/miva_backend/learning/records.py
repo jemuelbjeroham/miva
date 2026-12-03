@@ -35,7 +35,7 @@ def to_past_incident(st: IncidentState) -> PastIncident:
 
 # What a detector rule says about the issue and the system (rules added later by the learning loop are tagged from
 # the text by the ingestion service instead).
-RULE_ISSUE = {
+RULE_SYMPTOM = {
     "asset_duration_mismatch": ["truncated_asset"],
     "source_feed_loss": ["no_signal"],
     "audio_silence": ["silence"],
@@ -111,7 +111,7 @@ def to_incident_record(st: IncidentState) -> IncidentRecord:
         fault_domain=det.fault_domain.value if det and det.fault_domain else None,  # type: ignore[arg-type]
         owning_team=det.owning_team.value if det and det.owning_team else None,
         rule_id=rule,
-        issue_kinds=RULE_ISSUE.get(rule or "", []),
+        symptoms=RULE_SYMPTOM.get(rule or "", []),
         systems=RULE_SYSTEM.get(rule or "", []),
         root_cause=approved.root_cause if approved else None,
         resolution=(approved.resolution if approved and approved.resolution else note),

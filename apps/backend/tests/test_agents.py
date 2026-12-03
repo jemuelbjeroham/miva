@@ -117,11 +117,13 @@ async def test_troubleshooting_plan_is_checked_by_code():
     assert st.troubleshooting.plan.summary.startswith("Side A lost")
 
 
-async def test_a_citation_the_agent_never_retrieved_is_dropped():
+async def test_a_plan_nothing_retrieved_supports_is_held_back_as_findings():
     store = MemoryStateStore()
     inc = await incident(store)
     out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=FakeLLM({TroubleshootTurn: answer(plan())})).run(inc)
-    assert out.status == "ready" and out.plan.citations == [] and out.evidence["doc_searches"] == 0
+    assert out.status == "findings" and out.plan is None and out.evidence["doc_searches"] == 0
+    assert out.findings.summary.startswith("No action taken: no approved runbook or similar past incident")
+    assert out.findings.citations == []  # the invented ids never survive
 
 
 async def test_the_document_search_cap_is_enforced_by_code():
@@ -168,12 +170,12 @@ async def test_the_model_can_answer_with_findings_itself():
     assert len(out.findings.not_found) == 2  # the model's line + the search code saw come back empty
 
 
-async def test_without_a_model_the_plan_comes_from_the_runbook():
+async def test_without_a_model_or_t1_the_runbook_is_found_but_nothing_is_run():
     store = MemoryStateStore()
     inc = await incident(store)
     out = await TroubleshootingAgent(store, gatherer(), TOOLS, llm=FakeLLM()).run(inc)
-    assert out.status == "ready" and out.plan.confidence == "low" and out.plan.citations == ["RB-SOURCE-001"]
-    assert out.plan.steps[0].tool == "get_source_feed_health" and "model failed" in out.error
+    assert out.status == "findings" and out.plan is None and "model failed" in out.error
+    assert "not confident enough to act" in out.findings.summary and out.findings.citations == ["RB-SOURCE-001"]
 
 
 async def test_no_model_and_no_runbook_posts_findings_from_the_evidence():

@@ -2,7 +2,7 @@
 
 offline: hash embeddings and captions as image text (no network): the deterministic part
   - segregation_accuracy: the document came apart into the expected number of tables and images
-  - tagging_recall: expected channels / issues / systems were found and tied to the source
+  - tagging_recall: expected channels / symptoms / systems were found and tied to the source
   - redaction_leaks: personal data that reached a stored chunk (must be 0)
   - chunk_bounds: every chunk within the configured maximum, none empty
   - labels_ok: expected eval labels present; nothing that must stay graph-only was embedded
@@ -83,7 +83,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
                 r.checks["segregation"] = res.tables == exp.get("tables", res.tables) and res.images == exp.get(
                     "images", res.images
                 )
-            want = [(f, v) for f in ("channels", "issues", "systems") for v in exp.get(f, [])]
+            want = [(f, v) for f in ("channels", "symptoms", "systems") for v in exp.get(f, [])]
             if want:
                 r.checks["tagging"] = all(v in m.get(f, []) for f, v in want)
             text = _texts(store)

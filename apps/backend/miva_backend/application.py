@@ -43,11 +43,19 @@ from .clients.voice import VoiceAgentClient
 from .conversations.scheduler import CompactionScheduler
 from .conversations.service import ChatPolicy, Conversations
 from .conversations.store import ConversationStore, MemoryConversationStore, RedisConversationStore
+from .correlator.engine import Correlator
+from .correlator.rules import CorrelationRules
 from .detector.engine import DetectorEngine
 from .detector.rule_editor import RuleEditor
 from .detector.rules import load_rules
 from .events.bus import EventBus
+from .graphstore.alarms import MemoryAlarmRepo, Neo4jAlarmRepo
+from .graphstore.durable import DurableStateStore
+from .graphstore.history import IncidentHistory, MemoryIncidentHistory
+from .graphstore.neo4j_history import Neo4jIncidentHistory
+from .graphstore.topology import MemoryTopologyRepo, Neo4jTopologyRepo
 from .ingest.health_poller import HealthPoller
+from .ingest.topology_loader import SimulatorInventory, TopologyLoader, TopologySource
 from .ingest.window import EventWindow, health_to_event, utcnow
 from .learning.memory import IncidentMemory, LocalIncidentMemory
 from .multiviewer.feed import MultiviewerFeed, SimulatorMultiviewer
@@ -66,12 +74,17 @@ from .rag.neo4j_index import Neo4jKnowledgeIndex
 from .rag.reranker import CrossEncoderReranker, LexicalReranker, Reranker
 from .rag.retriever import KnowledgeRetriever
 from .rag.store import KnowledgeBase, LocalKnowledgeBase
-from .state.archive import FirestoreArchive, IncidentArchive, MemoryArchive, NullArchive
+from .state.archive import HistoryArchive, IncidentArchive, MemoryArchive, NullArchive
 from .state.redis_store import RedisStateStore
 from .state.store import MemoryStateStore, StateStore
 from .tickets.desk import TicketDesk
 from .tickets.gateway import TicketGateway
 from .tickets.matcher import CrossEncoderMatcher, IssueMatcher, LexicalMatcher
+from .triage.desk import TriageDesk
+from .triage.gate import DuplicateGate
+from .triage.notices import MemoryNotices, Notices, RedisNotices
+from .watcher.lock import LocalLock, RedisLeaderLock
+from .watcher.watcher import IncidentWatcher
 
 log = get_logger(__name__)
 _UNSET: Any = object()
@@ -107,6 +120,9 @@ class BackendApp:
         multiviewer: MultiviewerFeed | None = None,
         knowledge_ingestion: Any = _UNSET,
         retriever: Any = _UNSET,  # KnowledgeRetriever | None (None: no retrieval at all)
+        history: Any = _UNSET,  # IncidentHistory | None (None: no durable history)
+        graph: Any = _UNSET,  # GraphClient | None (None: no Neo4j)
+        topology_source: TopologySource | None = None,  # default: the simulator's inventory
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -121,6 +137,8 @@ class BackendApp:
         self.multiviewer_override = multiviewer
         self.knowledge_ingestion_override = knowledge_ingestion
         self.retriever_override = retriever
+        self.history_override, self.graph_override = history, graph
+        self.topology_source_override = topology_source
         self._tasks: list[asyncio.Task] = []
         self._closers: list[Callable] = []
 
@@ -146,18 +164,42 @@ class BackendApp:
             await store.close()
             return MemoryStateStore(s.timeline_max, self.cfg.detector.correlate_s)
 
+    async def _graph(self) -> GraphClient | None:
+        """One Neo4j client for the whole backend (history, topology, alarms, retrieval). None: not configured.
+        Unreachable at startup: kept anyway (the driver reconnects); history writes queue until it answers."""
+        if self.graph_override is not _UNSET:
+            return self.graph_override
+        cfg = self.cfg
+        wanted = cfg.state.history == "neo4j" or cfg.knowledge.retrieval == "neo4j"
+        if not wanted or cfg.neo4j_password is None:
+            log.warning("no Neo4j configured (NEO4J_PASSWORD): no durable incident history, no graph knowledge")
+            return None
+        graph = GraphClient.from_settings(cfg)
+        try:
+            await graph.__aenter__()
+            await graph.ensure_schema(cfg.knowledge.embedding_dim)
+            self.graph_up = True
+        except Exception as e:  # noqa: BLE001
+            log.error("Neo4j unreachable at startup: history writes queue until it answers", extra={"error": str(e)})
+        self._closers.append(lambda: graph.__aexit__(None, None, None))
+        return graph
+
+    def _history(self) -> IncidentHistory | None:
+        if self.history_override is not _UNSET:
+            return self.history_override
+        kind = self.cfg.state.history
+        if kind == "memory":
+            return MemoryIncidentHistory()
+        if kind == "neo4j" and self.graph is not None:
+            return Neo4jIncidentHistory(self.graph, access_level=self.cfg.knowledge.incident_access_level)
+        return None
+
     def _archive(self) -> IncidentArchive:
         if self._overrides["archive"] is not None:
             return self._overrides["archive"]
-        kind = self.cfg.state.archive
-        if kind == "memory":
-            return MemoryArchive()
-        if kind == "firestore":
-            try:
-                return FirestoreArchive(self.cfg.state.firestore_collection, project=self.cfg.google_cloud_project)
-            except Exception:  # noqa: BLE001 - no credentials / emulator locally
-                log.warning("Firestore unavailable: incident history is not persisted")
-        return NullArchive()
+        if isinstance(self.store, DurableStateStore):
+            return HistoryArchive(self.store)
+        return MemoryArchive() if self.cfg.state.history == "memory" else NullArchive()
 
     def _incidents(self) -> IncidentMemory:
         if self.incidents_override is not None:
@@ -200,7 +242,20 @@ class BackendApp:
     async def __aenter__(self) -> BackendApp:
         cfg = self.cfg
         self.policy = Policy.load(cfg.policy_dir)
-        self.store = await self._store()
+        self.graph_up = False
+        self.graph = await self._graph()
+        inner = await self._store()
+        self.history = self._history()
+        if self.history is not None:
+            durable = DurableStateStore(inner, self.history, retry_s=cfg.state.history_retry_s)
+            self.store = durable
+            if cfg.state.recover_on_start and (self.graph_up or self.history.name != "neo4j"):
+                try:
+                    await durable.recover()
+                except Exception:  # noqa: BLE001 - recovery is best effort; the live flow starts anyway
+                    log.error("incident recovery from the graph failed", exc_info=True)
+        else:
+            self.store = inner
         self._closers.append(self.store.close)
         self.archive = self._archive()
         self.bus = EventBus()
@@ -284,6 +339,39 @@ class BackendApp:
         self.summarizer = Summarizer(
             self.store, self._llm("summarizer", cfg.gemini_summarizer_model), max_chars=a.transcript_max_chars
         )
+        # T1: topology (graph + in-memory cache) and the correlator (no model)
+        cc = cfg.correlator
+        self.alarm_repo = Neo4jAlarmRepo(self.graph) if self.graph is not None else MemoryAlarmRepo()
+        self.correlator = (
+            Correlator(
+                CorrelationRules.load(cfg.policy_dir / "correlation_rules.yaml"),
+                self.window,
+                self.alarm_repo,
+                clock=self.clock,
+                observe_s=cc.observe_s,
+                episode_gap_s=cc.episode_gap_s,
+            )  # fmt: skip
+            if cc.enabled
+            else None
+        )
+        source = self.topology_source_override
+        if source is None and cc.topology_enabled:
+            inventory = SimulatorInventory(cfg.simulator_url)
+            self._closers.append(inventory.aclose)
+            source = inventory
+        self.topology_loader = (
+            TopologyLoader(
+                source,
+                Neo4jTopologyRepo(self.graph) if self.graph is not None else MemoryTopologyRepo(),
+                self.correlator.set_topology,
+                refresh_s=cc.topology_refresh_s,
+            )
+            if source is not None and self.correlator is not None
+            else None
+        )
+        if self.topology_loader is not None and self.topology_source_override is not None:
+            await self.topology_loader.load_once()  # an injected source (tests) is loaded before the first signal
+
         self.controller = IncidentController(
             self.store,
             classifier,
@@ -306,6 +394,7 @@ class BackendApp:
             activity=self.activity,
             execute_plans=a.execute_plans,
             max_replans=a.max_replans,
+            correlator=self.correlator,
         )
         self.handoff = HandoffDesk(
             HandoffRouter(jev, yes=cfg.handoff.yes, no=cfg.handoff.no),
@@ -334,6 +423,40 @@ class BackendApp:
             OnCallRoster.load(cfg.policy_dir),
             tools,
             dedupe_s=op.page_dedupe_s,
+            clock=self.clock,
+        )
+        # duplicate check (new / duplicate / ask the SRE) + the always-running incident watcher
+        redis = self.store.inner if isinstance(self.store, DurableStateStore) else self.store
+        notice_store = (
+            RedisNotices(redis.r, prefix=cfg.state.key_prefix, keep=cfg.triage.keep_notices)
+            if isinstance(redis, RedisStateStore)
+            else MemoryNotices(cfg.triage.keep_notices)
+        )
+        self.notices = Notices(notice_store, self.bus.publish, self.clock)
+        gateway = TicketGateway(tools)
+        self.triage = TriageDesk(
+            self.controller,
+            DuplicateGate(self.store, self.matcher, cfg.triage, jev=jev, tickets=gateway),
+            self.notices,
+            cfg.triage,
+            tickets=self.ticket_desk,
+            correlator=self.correlator,
+            clock=self.clock,
+        )
+        if cfg.triage.enabled:
+            self.controller.triage = self.triage
+        self.watcher = IncidentWatcher(
+            self.store,
+            cfg.watcher,
+            controller=self.controller,
+            correlator=self.correlator,
+            notices=self.notices,
+            triage=self.triage if cfg.triage.enabled else None,
+            tickets=gateway,
+            pager=self.oncall,
+            lock=RedisLeaderLock(redis.r, f"{cfg.state.key_prefix}:leader:watcher", cfg.watcher.leader_ttl_s)
+            if isinstance(redis, RedisStateStore)
+            else LocalLock(),
             clock=self.clock,
         )
         self.operator_context = OperatorContext(self.store, self.window, max_lines=op.logs_max_lines)
@@ -373,6 +496,10 @@ class BackendApp:
 
         if self.background:
             self._spawn(self.compaction.run(), "chat-compaction")
+            if cfg.watcher.enabled:
+                self._spawn(self.watcher.run(), "incident-watcher")
+            if self.topology_loader is not None and self.topology_source_override is None:
+                self._spawn(self.topology_loader.run(), "topology-loader")
             self._spawn(self._tick_loop(), "detector-tick")
             self._spawn(self._relay_changes(), "state-relay")
             if cfg.operator.multiviewer_enabled:
@@ -386,6 +513,8 @@ class BackendApp:
             extra={
                 "state": type(self.store).__name__,
                 "archive": type(self.archive).__name__,
+                "history": self.history.name if self.history else None,
+                "graph": self.graph_up,
                 "jev": jev is not None,
                 "ticket_matcher": self.matcher.name,
                 "retrieval": self.retriever.index.name if self.retriever else None,
@@ -419,13 +548,10 @@ class BackendApp:
             why = "retrieval=local" if k.retrieval != "neo4j" else "no NEO4J_PASSWORD or no Gemini for query vectors"
             log.info("knowledge retrieval: local index", extra={"why": why})
             return local
-        try:
-            graph = await GraphClient.from_settings(cfg).__aenter__()
-        except Exception as e:  # noqa: BLE001 - the backend still runs; troubleshooting uses the local knowledge
-            log.error("Neo4j unavailable: knowledge retrieval falls back to the local index", extra={"error": str(e)})
+        if self.graph is None or not self.graph_up:
+            log.error("Neo4j unavailable: knowledge retrieval falls back to the local index")
             return local
-        index = Neo4jKnowledgeIndex(graph, GeminiEmbedder(cfg), overfetch=k.overfetch)
-        self._closers.append(index.aclose)
+        index = Neo4jKnowledgeIndex(self.graph, GeminiEmbedder(cfg), overfetch=k.overfetch)
         log.info(
             "knowledge retrieval: neo4j", extra={"uri": k.neo4j_uri, "embedding_model": cfg.gemini_embedding_model}
         )
@@ -462,19 +588,20 @@ class BackendApp:
                 await t
         self.waiters.cancel_all()
         await self.controller.drain()
+        await self.triage.drain()
         for close in reversed(self._closers):
             with contextlib.suppress(Exception):
                 await close()
 
     # ------------------------------------------------------------------ work
     async def ingest(self, event: LogEvent) -> list[SignalOutcome]:
-        return [await self.controller.on_signal(s) for s in self.engine.ingest(event)]
+        return [await self.controller.on_detection(s) for s in self.engine.ingest(event)]
 
     async def ingest_health(self, sample: HealthSample) -> None:
         await self.ingest(health_to_event(sample))
 
     async def tick(self) -> list[SignalOutcome]:
-        return [await self.controller.on_signal(s) for s in self.engine.tick()]
+        return [await self.controller.on_detection(s) for s in self.engine.tick()]
 
     async def _tick_loop(self) -> None:
         while True:

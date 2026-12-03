@@ -21,8 +21,8 @@ SRE console (MCP sre tools): report_incident ─▶ POST /sre/reports ─▶ Sig
 learning loop:
 MIVA leaves the bridge ─▶ voice agent POST /meetings/transcript ─▶ summarizer drafts (pending_review)
   ─▶ SRE console: read, edit, approve (POST /sre/summaries/{id}) ─▶ stored on the incident
-  ─▶ POST /incidents/{id}/close ─▶ issue + approved summary + metadata ─▶ incident knowledge (RAG later)
-                               └▶ archive (Firestore)
+  ─▶ POST /incidents/{id}/close ─▶ issue + approved summary + metadata ─▶ knowledge ingestion (Neo4j)
+                               └▶ milestone snapshot in the incident history (Neo4j)
   ─▶ next incident, or "troubleshoot this" (POST /troubleshoot): troubleshooting_agent cites what worked before
 
 operator desk (MIVA on the operator console, via the MCP operator tools):
@@ -57,12 +57,17 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `state/brief.py` | `IncidentLiveBrief` (plan + executor progress) for MIVA on the bridge; one-line `progress` for console context | none |
 | `notify/alerts.py` | `AlertEvent` on WS `/events`; acknowledge | none |
 | `agents/meeting_manager.py` | Bridge brief → MCP `meeting_create` → voice agent joins | Gemini |
-| `agents/troubleshooting_agent.py` | Evidence (gathered by code: logs, runbooks, past incidents) → checked `TroubleshootingPlan`. `advise()` answers "troubleshoot this" without opening an incident | Gemini |
+| `agents/troubleshooting_agent.py` | T1 confident + approved runbook → plan from the runbook (no model); else Gemini with past incidents + up to 2 document searches. Gate (code): a plan runs only if a retrieved runbook / past incident supports it and MIVA is confident; otherwise findings only, no actions. `advise()` answers "troubleshoot this" | Gemini (T3) |
+| `correlator/` | T1, no model: latest log per system + probe on the channel's paths, `policies/correlation_rules.yaml`, topology (networkx) → `Situation` (suspect, domain, confidence, blast radius, redundancy, recent changes, maintenance); alarm episodes | none |
+| `graphstore/` | Neo4j: incident history written through graph-first (`DurableStateStore`: sections, decisions, plans, write-ahead actions, approvals; queued replay if the graph is down; Redis rebuilt on restart), topology (versioned edges), alarm episodes, changes. `python -m miva_backend.graphstore` = `make graph-init` | none |
+| `triage/` | Duplicate check for alarms MIVA detects (`gate.py`): scope by channel / side / T1 blast radius, same suspect, cross-encoder, Jev in the uncertain band (`questions.py`); `desk.py`: duplicate -> attach + notice [Raise ticket], new -> incident + ticket, ambiguous -> ask the SRE with a severity-based default; notices for the SRE console (`notices.py`, Redis) | cross-encoder, Jev |
+| `watcher/` | Always-running incident watcher (leader lock in Redis): T1 health every pass -> mitigated / relapse, re-localise and re-plan, approval escalation (page + notice), ticket status sync; applies the duplicate check's defaults; writes the `watch` section | none |
+| `ingest/topology_loader.py` | The estate's inventory (simulator `/inventory/topology`) → graph + the correlator's cache, on each new version | none |
 | `agents/summarizer.py` | Bridge transcript → `IncidentSummary` draft (links / addresses scrubbed) → SRE approves the reviewed text | Gemini |
 | `learning/records.py` | Closed `IncidentState` → `PastIncident` (issue, approved summary, metadata) | none |
 | `learning/memory.py` | Incident knowledge: ingest + search of closed, reviewed incidents. Local JSONL now; the RAG pipeline plugs in behind `IncidentMemory` | none |
 | `state/store.py`, `state/redis_store.py` | Live incident state: in memory, or in Redis | none |
-| `state/archive.py` | Incident history (the database) in Firestore: saved after the agents run and again on close | none |
+| `state/archive.py` | Milestone snapshots (agents done, closed) into the incident history in Neo4j (`HistoryArchive`) | none |
 | `tickets/gateway.py` | Ticket tools over MCP (agent `backend`): search open per channel, create, comment → `Ticket` | none |
 | `tickets/matcher.py` | "Same issue?" score per open ticket: local cross-encoder (`ticket_matcher_model`, optional `matcher` extra), lexical fallback; `side_conflict` (A vs B never matches) | cross-encoder |
 | `tickets/desk.py` | One ticket per issue: reuse the incident's / a matching open ticket, else raise one with related tickets. Writes the `ticket` section | none |
@@ -123,7 +128,7 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `TYPESAFE_API_KEY` | Gemini fallback, then the rule floor (flagged `needs_review`) |
 | Gemini | Template bridge brief; plan from the runbook's numbered steps; template summary from the timeline (the SRE fills it in) |
 | Redis | In-memory state, logged as an error (single process only) |
-| Firestore | No history saved |
+| Neo4j | No durable history, no topology / T1 graph data, local retrieval (runbook files + incident memory). Down after startup: history writes queue and replay | 
 | MCP server | Bridge `failed` and the agent marked `failed` |
 | Multiviewer (simulator) | The wall keeps its last frame and shows the link `stale`, then `offline`; the feed retries with backoff |
 

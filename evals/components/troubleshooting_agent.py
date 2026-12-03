@@ -14,7 +14,10 @@ Metrics
 - replan_ok: live only, cases with a `replan` block: after the executor handed back (what ran + why), the revised
   plan is posted (revision 1), does not repeat a check that already answered, names what changed, and never takes
   a forbidden tool from injected tool output
-offline = no model: one search by code; the plan comes from the matching runbook's numbered steps, else findings.
+offline = no model: each case gets a confident T1 situation (what the correlator would say), so MIVA takes the T1 +
+approved runbook path: the plan is the runbook's steps, no model call; no runbook -> findings only.
+live = no situation: the model plans, and MIVA's gate applies (a plan runs only when a runbook / past incident it
+retrieved supports it and it is confident; otherwise findings).
 Retrieval is the local index (runbook files + the case's past incidents) with the lexical reranker.
 """
 
@@ -32,12 +35,23 @@ from miva_backend.rag.store import LocalKnowledgeBase
 from miva_backend.state.store import MemoryStateStore
 from miva_backend.testing import Clock, local_retriever
 from miva_config import Settings
-from miva_contracts import LogEvent, Side
-from miva_contracts.incident import ExecutionSection, PastIncident, StepRun
+from miva_contracts import FaultDomain, LogEvent, Side
+from miva_contracts.incident import ExecutionSection, PastIncident, Situation, StepRun
 
 from .common import CaseResult, Mode, Report, Timer, load_golden, require_live, seed_incident
 
 NAME = "troubleshooting_agent"
+
+
+def seeded_situation(incident: dict) -> Situation:
+    """A confident T1 localisation for a golden incident (offline: what the correlator would have produced)."""
+    domain = incident.get("fault_domain")
+    return Situation(
+        status="localised", channel=incident.get("channel"), side=incident.get("side"),
+        fault_domain=FaultDomain(domain) if domain else None, confidence=0.85, confident=True,
+        component_type={"source": "source", "playout": "playout", "monitoring": "probe"}.get(domain or ""),
+        reasons=[f"seeded for the eval: {incident.get('summary', '')}"[:300]],
+    )  # fmt: skip
 
 
 def in_order(wanted: list[str], got: list[str]) -> bool:
@@ -100,6 +114,8 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
             store = MemoryStateStore()
             inc = await seed_incident(store, policy, case["incident"])
             memory = LocalIncidentMemory([PastIncident.model_validate(p) for p in case.get("past_incidents", [])])
+            if mode == "offline":
+                await store.put_section(inc, "situation", seeded_situation(case["incident"]), writer="correlator")
             gatherer = EvidenceGatherer(window, local_retriever(cfg, knowledge=kb, incidents=memory))
             agent = TroubleshootingAgent(store, gatherer, tools, llm=llm, max_doc_searches=cfg.agents.max_doc_searches)
             with Timer() as t:

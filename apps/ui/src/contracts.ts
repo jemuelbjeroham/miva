@@ -187,7 +187,7 @@ export interface SreSnapshot {
 
 /** Pushed on the backend WS /events. The console refetches the snapshot on any of these. */
 export interface ConsoleEvent {
-  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch" | "summary" | "conversation";
+  type: "incident" | "activity" | "approval" | "bridge" | "channel" | "kill_switch" | "summary" | "conversation" | "triage";
   incident_id: string | null;
   ts: string;
 }
@@ -232,6 +232,54 @@ export interface SummaryForReview {
   draft: IncidentSummary;
   utterances: number;
   drafted_at: string;
+}
+
+// ------------------------------------------------------------------ triage notices (duplicate check + watcher)
+export type TriageAction = "raise_ticket" | "same" | "new" | "dismiss";
+
+/** An open incident a new alarm was compared with. */
+export interface TriageMatch {
+  incident_id: string;
+  ticket_id: string | null;
+  channel: string | null;
+  severity: Severity | null;
+  summary: string; // UNTRUSTED
+  score: number; // 0..1
+  source: "exact" | "same_component" | "cross_encoder" | "jev" | "rules";
+  reasons: string[];
+}
+
+/** GET /sre/triage: what MIVA decided about an alarm it detected, or saw on an open incident (the watcher). */
+export interface TriageNotice {
+  id: string;
+  kind: "ignored" | "opened" | "ambiguous" | "mitigated" | "relapsed" | "escalated" | "ticket_closed";
+  status: "open" | "resolved";
+  created_at: string;
+  updated_at: string;
+  detector: string | null;
+  channel: string | null;
+  side: "A" | "B" | null;
+  severity: Severity | null;
+  summary: string; // UNTRUSTED
+  incident_id: string | null;
+  ticket_id: string | null;
+  match: TriageMatch | null;
+  candidates: TriageMatch[];
+  confidence: number | null;
+  reasons: string[];
+  count: number;
+  actions: TriageAction[];
+  default_action: TriageAction | null;
+  default_at: string | null;
+  decision: TriageAction | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  outcome: string | null;
+}
+
+/** POST /sre/triage/{id}: the SRE's button. Who decided comes from the session. */
+export interface TriageDecision {
+  action: TriageAction;
 }
 
 /** POST /sre/summaries/{incident_id}: the summary being approved, as drafted or as edited. Reviewer = session. */

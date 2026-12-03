@@ -14,7 +14,13 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
   conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).
   Composition root: `miva_backend/application.py`.
-  Live incident state in Redis (one writer per section), history in Firestore. Fakes: `miva_backend/testing/`.
+  Live incident state in Redis (one writer per section); the durable history in Neo4j, written through graph-first
+  (`graphstore/`: incidents, decisions, plans, write-ahead actions, approvals; Redis rebuilt from it on restart).
+  Topology + T1 correlation (`correlator/`, no model) localise faults. Duplicate check (`triage/`: an alarm MIVA
+  detects is a duplicate -> attached + console notice, new -> incident + ticket, ambiguous -> the SRE decides;
+  cross-encoder, Jev only in the uncertain band). Incident watcher (`watcher/`: always running, one leader; health,
+  mitigated / relapse, ticket status, approval escalation, re-plans; writes the `watch` section).
+  Fakes: `miva_backend/testing/`.
 - `apps/voice-agent` (`miva_voice`): Meet bot + diarization + transcript + keyframes + Gemini Live on wake word;
   console push-to-talk and chat (`console/`: WS /voice and WS /chat, same tools, ticket intake + operator
   confirmation in code, approval cards).

@@ -17,7 +17,7 @@ dependencies = [
   "langchain-core>=0.3",
   "langchain-google-genai>=2",
   "miva-observability",
-  "google-cloud-firestore>=2.16",
+  "networkx>=3.3",
   "google-apps-meet",
   "mcp",
   "tenacity>=8",

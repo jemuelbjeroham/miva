@@ -302,7 +302,7 @@ async def test_a_reviewed_close_is_sent_to_knowledge_ingestion_with_its_metadata
     assert rec.incident_id == inc and rec.source == "learning_loop"
     assert rec.short_description.startswith("CH-04 side A lost") and "Switched to B" in rec.description
     assert (rec.channel, rec.severity, rec.fault_domain, rec.rule_id) == ("CH-04", "SEV1", "source", "source_feed_loss")
-    assert rec.issue_kinds == ["no_signal"] and rec.root_cause.startswith("Loose fibre")
+    assert rec.symptoms == ["no_signal"] and rec.root_cause.startswith("Loose fibre")
     # no executor run in this test: the reviewed summary's "what worked" are the work notes
     assert [(n.author, n.text) for n in rec.work_notes] == [
         ("bridge", "worked: get_source_feed_health on A showed no input"),

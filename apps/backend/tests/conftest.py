@@ -3,7 +3,7 @@ from miva_backend.application import BackendApp
 from miva_backend.classifiers.severity import GeminiSeverity
 from miva_backend.state.archive import MemoryArchive
 from miva_backend.state.store import MemoryStateStore
-from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok
+from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok, search_then_plan
 from miva_config import Settings
 from miva_contracts import Severity
 from miva_contracts.incident import (
@@ -25,6 +25,9 @@ def cfg() -> Settings:
     s.ticketing.matcher = "lexical"  # never load the cross-encoder's weights in unit tests
     s.knowledge.reranker = "lexical"  # ... nor the reranker's
     s.knowledge.retrieval = "local"  # never reach a Neo4j from unit tests
+    s.state.history = "none"  # durable history: its own tests (test_graphstore.py)
+    s.triage.enabled = False  # the duplicate check + tickets for detected incidents: test_triage.py
+    s.neo4j_password = None
     return s
 
 
@@ -46,7 +49,7 @@ def fake_llms() -> dict:
     return {
         "severity": FakeLLM({GeminiSeverity: GeminiSeverity(label="SEV2", reason="unclear")}),
         "meeting": FakeLLM({BridgeBrief: BridgeBrief(title="SEV1 CH-04: feed lost", description="d", impact="black")}),
-        "troubleshooting": FakeLLM({TroubleshootTurn: TroubleshootTurn(action="plan", plan=plan())}),
+        "troubleshooting": FakeLLM({TroubleshootTurn: search_then_plan(plan())}),
         "rule_editor": FakeLLM(),
         "summarizer": FakeLLM(
             {

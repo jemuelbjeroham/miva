@@ -22,8 +22,8 @@ def test_ndcg_uses_graded_gains_and_the_ideal_order():
 
 
 def test_label_rules_grade_any_item_and_recall_counts_the_corpus():
-    corpus = {"INC-1": ["issue:lipsync"], "INC-2": ["issue:lipsync"], "INC-3": ["issue:black"]}
-    j = Judgment("q", ids={"INC-1": 3}, labels={"issue:lipsync": 1})
+    corpus = {"INC-1": ["symptom:lipsync"], "INC-2": ["symptom:lipsync"], "INC-3": ["symptom:black"]}
+    j = Judgment("q", ids={"INC-1": 3}, labels={"symptom:lipsync": 1})
     m = query_metrics(["INC-1", "INC-3"], j, corpus, ks=(2,))
     assert m["recall@2"] == 0.5 and m["precision@2"] == 0.5  # INC-2 is relevant (label) but was not returned
 

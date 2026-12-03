@@ -1,0 +1,55 @@
+# T1 fault localisation (miva_backend/correlator, no model). Reviewed like code; versioned.
+#
+# For the channel side an incident is on, the correlator reads the latest line per system from the detector window
+# (contribution link, source input, playout, frame_sync, audio, encoder, output probe) and computes these facts:
+#   link_lost            a contribution link upstream of the path reports no lock
+#   input_lost           the path's source reports its input signal lost
+#   input_silent         the path's source reports silent input audio
+#   input_ok             none of the three above
+#   component_fault      a component in the chain reports a fault, or one that should report is missing (crashed)
+#   chain_healthy        not component_fault
+#   output_alarm         the output probe shows a symptom (black, freeze, silence, lipsync, macroblocking, loudness)
+#   output_symptoms_any  [..] the output probe shows at least one of these
+#   probe_offline        the path has logs but its probe has reported nothing in the window
+# Rules are tried in order; every rule whose `when` holds is recorded (matched_rule_ids), the first one sets the
+# situation. `suspect`: link | source | first_faulty_component | probe | last_component.
+# Rules that hold but point at different domains within `conflict_margin` of the best mark a conflict (and lower
+# the confidence by that margin): T3 (the model) is then needed.
+version: 1
+confident_at: 0.7          # a situation at or above this is "confident" (MIVA may plan and act on it, with approvals)
+conflict_margin: 0.15
+change_lookback_h: 6       # changes on the suspect or upstream this recent are correlated
+change_boost: 0.05         # ...and add this much confidence
+symptom_thresholds:
+  lipsync_ms: 45           # |offset| at or above: lipsync
+  cc_errors: 1             # continuity errors at or above: macroblocking
+  loudness_lufs: -16       # at or above: loudness
+
+rules:
+  - id: contribution_link_lost
+    when: { link_lost: true }
+    then: { fault_domain: source, suspect: link, confidence: 0.95 }
+
+  - id: input_and_output_lost
+    when: { input_lost: true, output_alarm: true }
+    then: { fault_domain: source, suspect: source, confidence: 0.9 }
+
+  - id: input_silent_reaches_output
+    when: { input_silent: true, output_symptoms_any: [silence] }
+    then: { fault_domain: source, suspect: source, confidence: 0.85 }
+
+  - id: component_reports_fault
+    when: { component_fault: true, input_ok: true }
+    then: { fault_domain: playout, suspect: first_faulty_component, confidence: 0.85 }
+
+  - id: probe_offline
+    when: { probe_offline: true, chain_healthy: true }
+    then: { fault_domain: monitoring, suspect: probe, confidence: 0.9 }
+
+  - id: probe_alone
+    when: { output_alarm: true, chain_healthy: true, input_ok: true }
+    then: { fault_domain: monitoring, suspect: probe, confidence: 0.75 }
+
+  - id: output_only
+    when: { output_alarm: true, input_ok: true }
+    then: { fault_domain: playout, suspect: last_component, confidence: 0.5 }

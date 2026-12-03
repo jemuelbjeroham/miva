@@ -129,16 +129,58 @@ class DetectorSettings(BaseModel):
     correlate_s: float = 600.0  # a signal on a channel with an incident opened this recently joins that incident
 
 
+class CorrelatorSettings(BaseModel):
+    """T1 correlation and localisation (no model). Rules: policies/correlation_rules.yaml."""
+
+    enabled: bool = True
+    observe_s: float = 30.0  # the latest line per system within this window describes a path "now"
+    episode_gap_s: float = 600.0  # a repeat after this long starts a new alarm episode
+    topology_enabled: bool = True  # load the estate's topology (simulator /inventory/topology) into graph + cache
+    topology_refresh_s: float = 60.0  # poll the inventory; the graph changes only on a new version
+
+
+class TriageSettings(BaseModel):
+    """Duplicate check (miva_backend/triage): is an alarm MIVA detected a new issue, or one already open?
+    Exact repeats and the same T1 suspect are decided by code; otherwise the cross-encoder scores the open incidents
+    in scope, and Jev is asked only in the uncertain band. Code decides from the scores (thresholds here)."""
+
+    enabled: bool = True
+    duplicate_at: float = 0.85  # cross-encoder score at or above: the same issue (ignored, attached to it)
+    new_below: float = 0.30  # cross-encoder score at or below: a new issue (incident + ticket)
+    jev_yes: float = 0.7  # Jev noul at or above: yes
+    jev_no: float = 0.3  # Jev noul at or below: no (in between: unsettled -> ask the SRE)
+    jev_timeout_s: float = 8.0
+    ask_default_high_s: float = 90.0  # ambiguous, on air / SEV1-2: open the new incident after this (no 2nd bridge)
+    ask_default_low_s: float = 300.0  # ambiguous, otherwise: attach to the open incident after this
+    fold_s: float = 300.0  # repeat duplicates of the same incident within this fold into one notice
+    severity_wait_s: float = 15.0  # a new incident's ticket waits this long for its severity (ticket priority)
+    keep_notices: int = 200
+
+
+class WatcherSettings(BaseModel):
+    """The incident watcher (miva_backend/watcher): always running, one leader, over every open incident."""
+
+    enabled: bool = True
+    interval_s: float = 10.0  # one pass over every open incident
+    healthy_hold_s: float = 60.0  # healthy this long -> mitigated
+    flap_window_s: float = 900.0  # unhealthy again within this long of mitigation -> relapse (same incident)
+    approval_escalate_s: float = 180.0  # an approval waiting longer is escalated (page + console notice)
+    ticket_sync_s: float = 60.0  # how often the ticket's status is read from the ticket system
+    leader_ttl_s: float = 30.0  # the leader lock (Redis) expires if the leader dies
+
+
 class StateSettings(BaseModel):
-    """Incident state: Redis for fast shared access, Firestore for history."""
+    """Incident state: Redis for fast shared access, Neo4j for the durable history (written through, graph first)."""
 
     backend: Literal["redis", "memory"] = "redis"  # memory = single process, tests and offline dev
     redis_url: str = "redis://localhost:6379/0"
     key_prefix: str = "miva"
     open_ttl_s: int = 6 * 3600  # an incident stays "open" for merging repeat signals this long
     timeline_max: int = 500
-    archive: Literal["firestore", "memory", "none"] = "firestore"
-    firestore_collection: str = "incidents"
+    # neo4j: every incident's history in the graph (needs NEO4J_PASSWORD); memory: tests / one process; none: off
+    history: Literal["neo4j", "memory", "none"] = "neo4j"
+    history_retry_s: float = 5.0  # the graph was down: queued writes are replayed this often
+    recover_on_start: bool = True  # refill Redis with the graph's open incidents when Redis lost them
 
 
 class AgentSettings(BaseModel):
@@ -401,6 +443,9 @@ class Settings(BaseSettings):
     conversation: ConversationSettings = Field(default_factory=ConversationSettings)
     tools: ToolSettings = Field(default_factory=ToolSettings)
     detector: DetectorSettings = Field(default_factory=DetectorSettings)
+    correlator: CorrelatorSettings = Field(default_factory=CorrelatorSettings)
+    triage: TriageSettings = Field(default_factory=TriageSettings)
+    watcher: WatcherSettings = Field(default_factory=WatcherSettings)
     state: StateSettings = Field(default_factory=StateSettings)
     ticketing: TicketingSettings = Field(default_factory=TicketingSettings)
     operator: OperatorSettings = Field(default_factory=OperatorSettings)

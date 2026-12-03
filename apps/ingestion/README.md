@@ -21,13 +21,13 @@ same embedder (`miva_graph.embedding`), so queries and chunks are embedded the s
 ```
 (:Incident {severity, root_cause, resolution, plan_summary, ticket, team, access_level, …})<-[:CHUNK_OF]-(:IncidentChunk)
 (:Incident)<-[:NOTE_ON]-(:WorkNote {seq, at, author, text})        work notes: never embedded, read with the incident
-   -[:AFFECTS]->(:Channel) -[:HAS_ISSUE]->(:Issue) -[:INVOLVES]->(:System) -[:ORIGINATED_AT]->(:Component)
+   -[:AFFECTS]->(:Channel) -[:HAS_SYMPTOM]->(:Symptom) -[:INVOLVES]->(:System) -[:ORIGINATED_AT]->(:Component)
    -[:OWNED_BY]->(:Team) -[:TRACKED_IN]->(:Ticket) -[:CITES]->(:Document)
 (:Document)<-[:CHUNK_OF]-(:DocChunk)-[:NEXT]->(:DocChunk)
 (:Document)<-[:IN_DOCUMENT]-(:DocImage {data: raw bytes})<-[:DESCRIBES]-(:ImageDescription)
 (:Document)<-[:IN_DOCUMENT]-(:DocTable {rows_json, markdown})<-[:PART_OF_TABLE]-(:TableChunk)
-(:Document)-[:ABOUT_CHANNEL|ABOUT_ISSUE|ABOUT_SYSTEM {mentions}]->(…)
-every chunk -[:MENTIONS]->(:Channel | :Issue | :System | :Incident)      (:IngestionRun)-[:INGESTED]->(source)
+(:Document)-[:ABOUT_CHANNEL|ABOUT_SYMPTOM|ABOUT_SYSTEM {mentions}]->(…)
+every chunk -[:MENTIONS]->(:Channel | :Symptom | :System | :Incident)      (:IngestionRun)-[:INGESTED]->(source)
 ```
 - **Placeholders:** an incident or document named before it is ingested (a citation, an "INC-…" in a manual) is
   created as a placeholder and filled in later, so the relations hold whichever arrives first.
@@ -48,11 +48,11 @@ operations, SREs up to engineering, only MIVA's own troubleshooting workflow rea
 Every chunk carries `ChunkMetadata` (`libs/contracts/miva_contracts/knowledge.py`):
 - **Source and position:** collection, source and parent ids, chunk index and count, chunker, field, section, page,
   doc type.
-- **Filters:** channels, sides, issue kinds, systems, fault domains, incident ids, severity, team, ticket, when it
+- **Filters:** channels, sides, symptoms, systems, fault domains, incident ids, severity, team, ticket, when it
   happened.
 - **Provenance:** content hash, character and token counts, embedding model and dimensions, pipeline version.
 - **Access:** `access_level` (also as the label `access:<level>`).
-- **Eval fields:** `labels` (for example `issue:lipsync`, `channel:CH-04`, `doc:RB-PLY-LIPSYNC`,
+- **Eval fields:** `labels` (for example `symptom:lipsync`, `channel:CH-04`, `doc:RB-PLY-LIPSYNC`,
   `incident:INC-1001`) and `eval_split` (dev/test, a stable hash of the source).
 
 Retrieval evals judge relevance by label, so recall@k and precision@k need no hand-marked chunk ids

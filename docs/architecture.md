@@ -24,7 +24,9 @@
 | simulator → backend | HTTP `POST /ingest/batch` every 2 s (Pub/Sub push later) | `LogEvent`: per-component logs (source, playout, frame_sync, audio, encoder, probe, link) + one-off lines when something breaks or an alarm raises |
 | backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
 | backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
-| backend → Firestore | Firestore API | incident history (`IncidentState`, again on close with summary + closure) |
+| backend → Neo4j (history) | bolt, write-through graph-first (`graphstore/`), queued replay if down | every section as JSON on the `Incident` node + projections: `Decision`, `Plan`/`PlanStep`, `Action` (write-ahead, idempotency key), `Approval`, `Ticket`, `Meeting`, `Review`; milestone snapshots; open incidents rebuilt into Redis on restart |
+| backend → Neo4j (topology, T1) | bolt | `Channel`/`Path`/`Component`/`Probe`/`Source` with time-versioned `HAS_PATH`/`INCLUDES`/`FEEDS`/`MONITORS` (valid_from / valid_to); `Alarm` episodes; `Change` |
+| backend → simulator (inventory) | HTTP `GET /inventory/topology` (polled, new version only) | `Topology` (the CMDB stand-in) |
 | backend → incident knowledge | `IncidentMemory` port (local JSONL; the fallback when no Neo4j) | `PastIncident`: issue + approved summary + metadata of closed, reviewed incidents |
 | backend → Neo4j (retrieval) | bolt (`libs/graph`), read transactions (`rag/neo4j_index.py`) | Cypher 25 vector `SEARCH` per collection with the access filter in the query; incidents + `WorkNote`s; `DocImage` / `DocTable` of matched sections |
 | MCP → backend (retrieval) | HTTP `POST /knowledge/search/incidents`, `/knowledge/search/documents` + `MEET_BOT_TOKEN` | `IncidentSearchRequest` / `DocumentSearchRequest` (`caller` = the MCP endpoint's agent) → `IncidentSearchResult` / `DocumentSearchResult` |
@@ -207,22 +209,52 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
 - **Evals:** `evals/ranking.py` is the metrics adapter (recall@k, precision@k, nDCG@k, MRR, hit@k, graded relevance
   from ids or the chunks' eval labels, TREC run / qrels export); `make eval COMPONENT=retrieval [MODE=live]`.
 
+## Duplicate check and incident watcher
+- **Duplicate check** (`triage/`, detector alarms only; operator / SRE reports keep their own join): the same rule
+  repeating on the channel is attached silently. Otherwise T1 looks (no episode written) and the gate compares
+  the alarm with the open incidents in scope (same channel and side, or T1's blast radius; an incident whose
+  ticket is closed in the ticket system is not a candidate): the same T1 suspect -> duplicate; cross-encoder
+  ≥ 0.85 -> duplicate, ≤ 0.30 -> new; in between Jev answers two nouls (`same_problem`, `new_symptom`) and a
+  table in code decides; still unsettled -> ambiguous.
+  - duplicate: attached to the incident as evidence (severity can only go up); notice "ignored" with
+    [Not a duplicate: raise ticket] (an override opens the incident and forces a new ticket).
+  - new: incident + ticket (priority from its severity); notice "opened".
+  - ambiguous: notice with [Same as INC-x] / [New issue]. Nobody answers: on air or SEV1-2 → opened
+    provisionally after 90 s with no second bridge until confirmed ([Confirm new issue] / [Same as …: merge]);
+    otherwise attached after 5 min. Repeats fold into the same notice.
+- **Incident watcher** (`watcher/`, always running, one leader through a Redis lock): every 10 s, every open
+  incident: health of its scope (T1 observations) → mitigated after 60 s healthy, relapse back to its status and a
+  re-plan; T1 again (look only) → a changed localisation is written, findings + newly confident → re-plan;
+  approvals waiting > 3 min → page + notice; the ticket's status every minute → closed outside MIVA is noted.
+  It writes the `watch` section (graph, bridge brief, consoles' context) and applies the duplicate check's
+  defaults. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), the SRE console's
+  "MIVA notices" widget.
+
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine
    (`policies/detection_rules.yaml`, no LLM) → `Signal`. One signal per (rule, channel) per cooldown.
 2. **Open or merge:** a repeat or related signal on a channel with an open incident joins it; a worse rule floor
    re-triages it and starts only the agents that have not run.
+2b. **Localise (T1, no model):** the correlator reads the latest line per system on the channel's paths and the
+   output probe, applies `policies/correlation_rules.yaml` over the topology, and writes the `situation`: suspect
+   component, fault domain, confidence (confident at ≥ 0.7), blast radius, redundancy, recent upstream changes; a
+   maintenance window suppresses it. Repeats extend one alarm episode in the graph.
 3. **Severity:** Jev answers four judgments (on air now / soon / redundancy lost / monitoring only); a truth
    table in code picks SEV1–4; unsettled → Gemini → conservative label; never below the rule's floor.
 4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
    `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
    (logs + the 5 most similar past incidents with work notes + up to 2 document searches → checked
    `TroubleshootingPlan`, or findings only when no supporting document is relevant enough).
-5. **Plan → execute → re-plan:** the executor runs the plan step by step through its own MCP endpoint. Reads run
+5. **Act only when MIVA knows (code, not prompt):** T1 confident + an approved runbook that covers it → the plan
+   is the runbook's steps, no model call (T3 is skipped). Otherwise Gemini plans from the evidence and its document
+   searches. A plan is posted ready to run only if a runbook or past incident it retrieved supports it AND MIVA is
+   confident (T1 confident or the plan's own confidence high); anything else becomes findings only (what it found,
+   what it could not), shared on the incident, and nothing runs until a person asks.
+6. **Plan → execute → re-plan:** the executor runs the plan step by step through its own MCP endpoint. Reads run
    at once; every action returns `pending_approval` and waits for Approve / Reject in the SRE console's live view
    (the backend relays it to MCP `/internal/approvals` with the console seat as approver). A failed step or one
    whose result does not match the plan hands back to the troubleshooting agent for a revised plan.
-6. **Learn:** when MIVA leaves the bridge the voice agent posts the transcript; the `summarizer` drafts an
+7. **Learn:** when MIVA leaves the bridge the voice agent posts the transcript; the `summarizer` drafts an
    `IncidentSummary` (pending review). An SRE reads, edits and approves it in the SRE console; it is stored on the
    incident. Closing the incident (refused while a summary waits for review) puts the issue + approved summary +
    metadata (rule, channel, severity, domain, team, duration, plan citations) into incident knowledge and archives

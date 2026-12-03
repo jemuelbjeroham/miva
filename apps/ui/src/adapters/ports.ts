@@ -20,6 +20,8 @@ import type {
   SreSnapshot,
   SummaryForReview,
   IncidentSummary,
+  TriageAction,
+  TriageNotice,
   TicketFormView,
   TimeRange,
   VoiceApprovalResult,
@@ -142,6 +144,10 @@ export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
   summaries(signal?: AbortSignal): Promise<SummaryForReview[]>;
   /** Approve a summary (as drafted or edited). It is then stored on the incident and learned when it closes. */
   approveSummary(incidentId: string, summary: IncidentSummary): Promise<void>;
+  /** What MIVA decided about the alarms it detected and the incidents it watches, newest first. */
+  triage(signal?: AbortSignal): Promise<TriageNotice[]>;
+  /** The SRE's answer to a notice (raise a ticket, same / new issue, dismiss). Who decided: the session. */
+  decideTriage(noticeId: string, action: TriageAction): Promise<TriageNotice>;
 }
 
 /** Where the SRE dashboard layout is kept (this browser now; the user's profile on the backend later). */
