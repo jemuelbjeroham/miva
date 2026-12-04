@@ -10,6 +10,7 @@ from concurrent.futures import Executor
 from ..core.bus import EventBus
 from ..core.clock import Clock
 from ..core.events import KeyframeSaved, ShareState
+from ..core.pagegone import page_gone
 from ..core.topics import KEYFRAME, SHARE
 from .detector import ChangeDetector, signature
 from .sources import FrameSource
@@ -61,6 +62,9 @@ class KeyframeCapture:
                 await self.step()
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as e:
+                if page_gone(e):
+                    log.warning("keyframe capture stopped: the meeting page is closed")
+                    return
                 log.exception("keyframe capture step failed")
             await self.clock.sleep(self.poll)

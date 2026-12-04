@@ -10,6 +10,7 @@ from playwright.async_api import Page
 from ..core.bus import EventBus
 from ..core.clock import Clock
 from ..core.events import ActiveSpeakers, Participant, RosterSnapshot
+from ..core.pagegone import page_gone
 from ..core.topics import ACTIVE_SPEAKERS, ROSTER
 from .selectors import SelectorProfile
 
@@ -93,6 +94,9 @@ class MeetDomWatcher:
                 await self.step()
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as e:
+                if page_gone(e):
+                    log.warning("dom watcher stopped: the meeting page is closed")
+                    return
                 log.exception("dom watcher step failed")
             await asyncio.sleep(self.poll_s)

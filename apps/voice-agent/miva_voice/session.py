@@ -3,6 +3,7 @@ All objects are built and wired in application.py (composition root); this class
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -54,9 +55,16 @@ class SessionParts:
 
 class MeetingSession:
     def __init__(
-        self, parts: SessionParts, *, meet_url: str, incident_id: str | None, session_id: str | None = None
+        self,
+        parts: SessionParts,
+        *,
+        meet_url: str,
+        incident_id: str | None,
+        session_id: str | None = None,
+        on_page_closed: Callable[[MeetingSession], Awaitable[None]] | None = None,
     ) -> None:
         self.p = parts
+        self.on_page_closed = on_page_closed  # the app leaves (and reports the call) when Meet closes under us
         self.meet_url, self.incident_id = meet_url, incident_id
         self.session_id = session_id or new_session_id()
         self.supervisor = Supervisor(self.session_id)
@@ -72,6 +80,7 @@ class MeetingSession:
                 assert ctx is not None
                 await self.p.bridge.install(ctx)
                 self.page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                self.page.on("close", lambda _page: self._page_closed())
                 await self.p.bridge.attach(self.page)
                 self.page_parts = await self.p.wire_page(self.page)
                 for name, w in self.p.workers.items():  # start listeners BEFORE joining: no audio is lost
@@ -84,6 +93,13 @@ class MeetingSession:
             except BaseException:
                 await self.stop()
                 raise
+
+    def _page_closed(self) -> None:
+        """Meet's page closed (meeting ended, tab or browser closed): the session is over, end it properly."""
+        if not self.active or self.on_page_closed is None:
+            return
+        log.warning("meeting page closed: ending the session", extra={"session_id": self.session_id})
+        self._closing = asyncio.get_running_loop().create_task(self.on_page_closed(self))
 
     async def stop(self) -> None:
         with bind_context(session_id=self.session_id, incident_id=self.incident_id):
