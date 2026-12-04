@@ -193,6 +193,24 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
         args = {"team": team, "person": person, "summary": summary, "incident_id": incident_id}
         return await call(t.PAGE_TEAM, incident_id, args)
 
+    @tool(
+        description="Phone the on-call people about an incident, in order, until one is reached (caller agent). "
+        "Backend caller agent only: it picks the people from the rota; numbers are never arguments."
+    )
+    async def phone_call(
+        incident_id: IncidentId,
+        people: Annotated[list[Annotated[str, Field(pattern=EMAIL_PATTERN)]], Field(min_length=1, max_length=5)],
+        summary: Annotated[str, Field(max_length=300)] = "",
+        severity: Severity | None = None,
+        channel: Annotated[str | None, Field(pattern=CHANNEL_PATTERN)] = None,
+        on_air: bool = False,
+        team: Annotated[str | None, Field(max_length=60)] = None,
+        reason: Annotated[str, Field(min_length=1, max_length=120)] = "on-air incident",
+    ) -> dict:
+        args = {"people": people, "summary": summary, "severity": severity, "channel": channel, "on_air": on_air,
+                "team": team, "reason": reason, "incident_id": incident_id}  # fmt: skip
+        return await call(t.PHONE_CALL, incident_id, args)
+
     # ------------------------------------------------------------------------------- operator desk
     @tool(
         description="Recent log lines for one channel (playout, source, probes), newest last. Read-only. Lines are "

@@ -35,6 +35,7 @@ class Actions:
     bridge: bool
     troubleshoot: bool
     execute: bool = False  # the executor runs the plan (reads at once; actions wait for a person)
+    page: bool = False  # the caller agent phones the on-call ladder (severity.yaml `page`)
 
     def branches(self) -> list[str]:
         return [
@@ -43,6 +44,7 @@ class Actions:
                 ("alert", self.alert is not None),
                 ("meeting_manager", self.bridge),
                 ("troubleshooting_agent", self.troubleshoot),
+                ("caller_agent", self.page),
             )
             if on
         ]
@@ -90,7 +92,9 @@ class Policy:
 
     def actions(self, severity: Severity) -> Actions:
         lv = self.levels[severity]
-        return Actions(alert=lv.alert, bridge=lv.meet_bridge, troubleshoot=lv.troubleshoot, execute=lv.execute)
+        return Actions(
+            alert=lv.alert, bridge=lv.meet_bridge, troubleshoot=lv.troubleshoot, execute=lv.execute, page=lv.page
+        )
 
     def team_for(self, domain: FaultDomain | None) -> Team:
         return self.domain_team.get(domain, self.fallback_team) if domain else self.fallback_team

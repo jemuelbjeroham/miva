@@ -1,0 +1,10 @@
+# TEMPLATE for policies/phone_directory.yaml, which holds REAL numbers and is gitignored (never commit it).
+#   cp policies/phone_directory.example.yaml policies/phone_directory.yaml
+# Who the caller agent (apps/caller-agent) may phone, keyed by the email people.yaml / oncall.yaml use, so the rest
+# of MIVA only ever names a person, never a number. Numbers in E.164 (+country code, digits; spaces are dropped).
+# caller_id: MIVA's own number (a voice number on the Twilio account). Leave it out to use the account's first one;
+# `python -m miva_caller number --buy` buys one and writes it here.
+caller_id: "+15550100000"
+people:
+  - { email: lena@example.com, name: Lena, phone: "+15550100001" }
+  - { email: asha@example.com, name: Asha, phone: "+15550100002" }

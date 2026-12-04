@@ -1,0 +1,28 @@
+[project]
+name = "miva-caller-agent"
+version = "0.1.0"
+description = "MIVA caller agent: phones the on-call person about an on-air incident (Twilio), escalating down the rota."
+requires-python = ">=3.12"
+dependencies = [
+  "miva-contracts",
+  "miva-config",
+  "miva-observability",
+  "fastapi>=0.111",
+  "uvicorn[standard]>=0.30",
+  "httpx>=0.27",
+  "pyyaml>=6",
+  "python-multipart>=0.0.9",  # Twilio webhooks post form data
+  "twilio>=9.14",  # TwiML builder + X-Twilio-Signature validator (REST calls go through httpx, async)
+]
+
+[tool.uv.sources]
+miva-contracts = { workspace = true }
+miva-config = { workspace = true }
+miva-observability = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["miva_caller"]

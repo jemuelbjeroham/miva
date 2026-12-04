@@ -16,6 +16,7 @@ Endpoints
 - POST /knowledge/search/documents       <- documents: vector top 10 -> rerank -> top 5 + their images and tables
                                            (service token; `caller` = the MCP endpoint / "system", sets access levels)
 - POST /meetings/roster                <- voice agent: who is on the bridge now (changes + heartbeat; ended)
+- POST /calls/events                   <- caller agent: an on-call phone call's progress -> timeline + activity
 - POST /meetings/transcript             <- voice agent, when MIVA leaves a bridge -> summarizer (202)
 - GET  /sre/triage?limit=               -> TriageNotice list, newest first: what the duplicate check and the watcher
                                            decided (ignored as a duplicate, opened, asked, mitigated, relapsed, ...)
@@ -101,6 +102,7 @@ from miva_contracts.auth import (
     WsTicket,
     WsTicketRequest,
 )
+from miva_contracts.caller import PhoneCallEvent
 from miva_contracts.console import (
     ActivityItem,
     ApprovalDecision,
@@ -487,6 +489,20 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         backend.bus.publish(ConsoleEvent(type="bridge", incident_id=body.incident_id, ts=body.ts))
         log.info("bridge roster", extra={"incident_id": body.incident_id, "participants": len(body.participants),
                                           "ended": body.ended, "miva_state": body.miva_state})  # fmt: skip
+
+    @app.post("/calls/events", status_code=204, dependencies=[Depends(service_token)])
+    async def call_event(body: PhoneCallEvent, request: Request) -> None:
+        """The caller agent's progress on an on-call phone call: the incident timeline and MIVA's activity."""
+        backend = be(request)
+        iid = body.call.incident_id
+        try:
+            await backend.store.add_timeline(iid, "caller_agent", body.message)
+        except UnknownIncident:
+            log.warning("call event for an unknown incident", extra={"incident_id": iid})
+            return
+        outcome = {"reached": "ok", "acknowledged": "ok", "unreached": "failed", "failed": "failed"}
+        await backend.activity.note(iid, "Caller", body.message, outcome=outcome.get(body.call.state, "running"))
+        log.info("call event", extra={"incident_id": iid, "call_id": body.call.call_id, "state": body.call.state})
 
     @app.post("/meetings/transcript", status_code=202, dependencies=[Depends(service_token)])
     async def meeting_transcript(body: MeetingTranscript, request: Request) -> dict:

@@ -6,7 +6,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 ## Repo layout (uv workspace)
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph
   (remediation graph: plan → executor_agent via MCP, actions approved on the SRE console → re-plan), Jev handoff
-  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer), alerts, activity feed,
+  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer, caller_agent), alerts, activity feed,
   retrieval (`rag/`: past incidents + documents from Neo4j, vector top 10 → cross-encoder rerank → top 5 + work
   notes / section images and tables; access levels per caller in `policies/knowledge_access.yaml`; the
   troubleshooting agent searches documents at most twice and posts findings only when none is relevant), learning
@@ -34,6 +34,11 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
 - `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher (per-agent access, policy, limits, audit), one MCP
   endpoint per agent. Ticketing adapters (simulated / Jira / ServiceNow). Internal routes for approvals/cancel/kill switch.
+- `apps/caller-agent` (`miva_caller`, :8040): phones the on-call ladder about an incident that pages (Twilio,
+  `TWILIO_*` in `.env`). It is reached only through MCP `phone_call` from the backend `caller_agent`, which picks
+  the people from `oncall.yaml` in code. Numbers live only in the gitignored `policies/phone_directory.yaml`. It
+  speaks a fixed brief, with "press 1" to acknowledge when `caller.public_url` is set, and escalates down the
+  ladder. Composition root: `miva_caller/application.py`.
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
@@ -96,8 +101,8 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Commands
 - `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval` (`MODE=live`, `COMPONENT=`)
-- One component: `make backend` · `make voice` · `make mcp` · `make sim` · `make ui` · `make ui-test`
-- `make deploy SERVICE=backend|voice-agent|mcp-server|simulator|ui`
+- One component: `make backend` · `make voice` · `make mcp` · `make caller` · `make sim` · `make ui` · `make ui-test`
+- `make deploy SERVICE=backend|voice-agent|mcp-server|caller-agent|simulator|ui`
 
 ## Definition of done (per task)
 Code + tests pass + `ruff` clean + docs updated if behaviour changed + no new tool without a policy entry.

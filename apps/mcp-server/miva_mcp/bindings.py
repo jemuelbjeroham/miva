@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from miva_contracts import CreateMeetingRequest
+from miva_contracts.caller import PhoneCallRequest
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import IncidentReport
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
@@ -18,6 +19,7 @@ from .adapters.interfaces import (
     MeetingScheduler,
     OperatorDesk,
     Pager,
+    PhoneCaller,
     PodControl,
     Ticketing,
     Troubleshooter,
@@ -39,6 +41,7 @@ TICKET_CREATE = "ticket_create"
 TICKET_UPDATE = "ticket_update"
 TICKET_SEARCH = "ticket_search"
 PAGE_TEAM = "page_team"
+PHONE_CALL = "phone_call"
 CHECK_LOGS_OF_CHANNEL = "check_logs_of_channel"
 CREATE_TICKET = "create_ticket"
 CALL_ONCALL_SRE = "call_oncall_sre"
@@ -59,6 +62,7 @@ class MivaAdapters:
     scheduler: MeetingScheduler | None = None
     tickets: Ticketing | None = None
     pager: Pager | None = None
+    phone: PhoneCaller | None = None  # the caller agent (or simulated)
     desk: OperatorDesk | None = None  # the backend's operator desk (operator / SRE console tools)
     pods: PodControl | None = None  # the simulated estate's pods
     troubleshooter: Troubleshooter | None = None  # the backend's troubleshooting agent
@@ -114,6 +118,10 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
     async def page_team(team: str, person: str, summary: str, incident_id: str) -> dict:
         return await _need(a.pager, "paging").page(team, person, incident_id, summary)
 
+    async def phone_call(**kw) -> dict:
+        req = PhoneCallRequest.model_validate(kw)
+        return (await _need(a.phone, "the caller agent").call(req)).model_dump(mode="json")
+
     async def check_logs_of_channel(channel: str, minutes: float = 10, limit: int = 40) -> dict:
         return (await _need(a.desk, "the operator desk").channel_logs(channel, minutes, limit)).model_dump(mode="json")
 
@@ -168,6 +176,7 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         TICKET_UPDATE: ticket_update,
         TICKET_SEARCH: ticket_search,
         PAGE_TEAM: page_team,
+        PHONE_CALL: phone_call,
         CHECK_LOGS_OF_CHANNEL: check_logs_of_channel,
         CREATE_TICKET: create_ticket,
         CALL_ONCALL_SRE: call_oncall_sre,

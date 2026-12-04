@@ -18,6 +18,7 @@ from miva_contracts.operator import (
 from miva_contracts.retrieval import DocumentSearchResult, IncidentSearchResult, SearchStats
 from miva_mcp import bindings as t
 from miva_mcp.adapters.pager import SimulatedPager
+from miva_mcp.adapters.phone import SimulatedPhone
 from miva_mcp.adapters.ticketing import SimulatedTicketing
 from miva_mcp.bindings import MivaAdapters
 from miva_mcp.guardrails.access import AccessPolicyError, ToolAccess
@@ -89,8 +90,15 @@ def knowledge():
 
 
 @pytest.fixture
-def app(desk, knowledge):
-    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), desk=desk, knowledge=knowledge)
+def phone():
+    return SimulatedPhone()
+
+
+@pytest.fixture
+def app(desk, knowledge, phone):
+    adapters = MivaAdapters(
+        tickets=SimulatedTicketing(), pager=SimulatedPager(), phone=phone, desk=desk, knowledge=knowledge
+    )
     return create_app(Settings(_env_file=None), observability=False, adapters=adapters)
 
 
@@ -202,6 +210,17 @@ async def test_page_team_reaches_the_pager_for_the_backend(app):
     args = {"incident_id": "INC-1", "team": "playout_sre", "person": "lena@example.com", "summary": "CH-04 black"}
     _, out = await _call(app, "backend", t.PAGE_TEAM, args)
     assert out["ok"] and out["output"]["delivered"] and out["output"]["page_id"] == "PG-0001"
+
+
+async def test_phone_call_is_the_backends_and_names_people_never_numbers(app, phone):
+    args = {"incident_id": "INC-1", "people": ["lena@example.com", "asha@example.com"], "severity": "SEV1",
+            "channel": "CH-04", "on_air": True, "summary": "black"}  # fmt: skip
+    _, out = await _call(app, "backend", t.PHONE_CALL, args)
+    assert out["ok"] and out["output"]["accepted"] and phone.requests[0].people[0] == "lena@example.com"
+    bad, _ = await _call(app, "backend", t.PHONE_CALL, {**args, "people": ["+447700900123"]})
+    assert bad.is_error and len(phone.requests) == 1  # a number is not a person: refused by the schema
+    for agent in ("operator", "meeting", "sre", "executor"):
+        assert t.PHONE_CALL not in await _tools(app, agent)
 
 
 def test_the_executor_runs_reads_at_once_and_every_action_waits_for_a_person():

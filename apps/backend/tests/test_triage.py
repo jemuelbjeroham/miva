@@ -149,7 +149,7 @@ async def test_on_air_and_unanswered_opens_provisionally_without_a_second_bridge
         prov = await be.store.get(opened.incident_id)
         meetings = [c for c in be.meeting.tools.calls if c[0] == "meeting_create"]
     assert q.incident_id is None and opened.incident_id != first.incident_id
-    assert opened.actions == ["new", "same", "dismiss"] and "bridge starting" in confirmed.outcome
+    assert opened.actions == ["new", "same", "dismiss"] and "bridge and on-call call starting" in confirmed.outcome
     assert prov.bridge is not None and len(meetings) == 2  # the first incident's bridge, then this one's
 
 

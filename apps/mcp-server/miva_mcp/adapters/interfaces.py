@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from miva_contracts import CreatedMeeting, CreateMeetingRequest, MeetActionResult, WebSearchResponse
+from miva_contracts.caller import PhoneCallRequest, PhoneCallResult
 from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import IncidentReport, IncidentReportOutcome, TroubleshootAdvice
 from miva_contracts.operator import (
@@ -45,6 +46,13 @@ class Pager(Protocol):
     """Sends a page to one on-call person. Who to page is decided by the backend (policies/oncall.yaml)."""
 
     async def page(self, team: str, person: str, incident_id: str, summary: str) -> dict: ...
+
+
+class PhoneCaller(Protocol):
+    """Phones people down an on-call ladder (the caller agent). Who is on the ladder is decided by the backend;
+    numbers live only in the caller agent's private directory."""
+
+    async def call(self, req: PhoneCallRequest) -> PhoneCallResult: ...
 
 
 class MeetBridge(Protocol):

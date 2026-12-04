@@ -22,6 +22,7 @@ from .adapters.google_calendar import GoogleCalendarScheduler
 from .adapters.knowledge import BackendKnowledge
 from .adapters.operator_desk import BackendOperatorDesk
 from .adapters.pager import SimulatedPager
+from .adapters.phone import CallerAgentPhone, SimulatedPhone
 from .adapters.simulator import SimulatorEstate
 from .adapters.tavily import TavilyWebSearch
 from .adapters.ticketing import build_ticketing
@@ -48,6 +49,7 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         scheduler=GoogleCalendarScheduler(cfg),
         tickets=build_ticketing(cfg),
         pager=SimulatedPager(),
+        phone=CallerAgentPhone(cfg) if cfg.caller.enabled else SimulatedPhone(),
         desk=BackendOperatorDesk(cfg),
         pods=SimulatorEstate(cfg),
         troubleshooter=BackendTroubleshooter(cfg),

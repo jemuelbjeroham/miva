@@ -327,14 +327,25 @@ class TriageDesk:
         return n
 
     async def _confirm(self, incident_id: str, by: str) -> str:
-        """A provisional incident confirmed as new: the bridge it held back, if its severity wants one."""
+        """A provisional incident confirmed as new: the bridge and the on-call phone call it held back, if its
+        severity wants them."""
         c = self.controller
         st = await c.store.get(incident_id)
         await c.store.add_timeline(incident_id, "triage", f"confirmed as a new issue by {by}")
-        if st and st.severity and c.policy.actions(st.severity.label).bridge and st.bridge is None:
+        started = []
+        actions = c.policy.actions(st.severity.label) if st and st.severity else None
+        if st and actions and actions.bridge and st.bridge is None:
             c.start_bridge(incident_id, requested_by=by)
-            return f"confirmed {incident_id}; bridge starting"
-        return f"confirmed {incident_id}"
+            started.append("bridge")
+        if (
+            st
+            and actions
+            and actions.page
+            and "caller_agent" not in st.agents
+            and c.start_call(incident_id, requested_by=by)
+        ):
+            started.append("on-call call")
+        return f"confirmed {incident_id}" + (f"; {' and '.join(started)} starting" if started else "")
 
     async def apply_defaults(self) -> int:
         """Ambiguous notices nobody answered in time get their default (the watcher calls this every pass)."""

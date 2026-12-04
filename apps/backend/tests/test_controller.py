@@ -46,6 +46,7 @@ async def test_sev1_runs_alert_bridge_and_troubleshooting_in_parallel(make_backe
         "meeting_manager": "done",
         "troubleshooting_agent": "done",
         "executor_agent": "done",  # the plan was handed to the executor (no tools faked here: steps are manual)
+        "caller_agent": "done",  # SEV1 pages: the on-call ladder is phoned
     }
     assert st.execution.status == "done" and {r.status for r in st.execution.steps} == {"manual"}
     assert [f.type for f in frames if f.type == "alert"] == ["alert"]
@@ -92,7 +93,12 @@ async def test_a_failing_or_slow_agent_does_not_stop_the_others(make_backend, cf
         out = await run(be, feed_loss(be.clock))
         st = await be.store.get(out[0].incident_id)
     runs = {k: v.status for k, v in st.agents.items()}
-    assert runs == {"alert_notifier": "done", "meeting_manager": "failed", "troubleshooting_agent": "timed_out"}
+    assert runs == {
+        "alert_notifier": "done",
+        "meeting_manager": "failed",
+        "troubleshooting_agent": "timed_out",
+        "caller_agent": "failed",  # its tool failed too; the others carried on
+    }
     assert "mcp exploded" in st.agents["meeting_manager"].error
     assert st.alert.level == "critical"  # the alert still went out
 
@@ -169,7 +175,8 @@ async def test_a_worse_related_signal_re_triages_and_starts_only_missing_agents(
         st = await be.store.get(inc)
         tools = be.meeting.tools
     assert st.severity.label == "SEV2" and st.alert.level == "warning" and st.bridge.status == "ready"
-    assert len(tools.calls) == 1  # one bridge
+    assert [c[0] for c in tools.calls].count("meeting_create") == 1  # one bridge
+    assert [c[0] for c in tools.calls].count("phone_call") == 1  # SEV2 now pages: one call
     assert st.agents["troubleshooting_agent"].started_at == before.agents["troubleshooting_agent"].started_at
 
 

@@ -15,6 +15,7 @@ dependencies = [
     "miva-graph",
     "miva-auth",
     "miva-ingestion",
+    "miva-caller-agent",
 ]
 
 [tool.uv.sources]
@@ -28,6 +29,7 @@ miva-simulator = { workspace = true }
 miva-graph = { workspace = true }
 miva-auth = { workspace = true }
 miva-ingestion = { workspace = true }
+miva-caller-agent = { workspace = true }
 
 [tool.uv.workspace]
 members = [
@@ -41,6 +43,7 @@ members = [
   "apps/mcp-server",
   "sim/broadcast-simulator",
   "apps/ingestion",
+  "apps/caller-agent",
 ]
 
 [dependency-groups]

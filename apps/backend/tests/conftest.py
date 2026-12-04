@@ -3,7 +3,7 @@ from miva_backend.application import BackendApp
 from miva_backend.classifiers.severity import GeminiSeverity
 from miva_backend.state.archive import MemoryArchive
 from miva_backend.state.store import MemoryStateStore
-from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok, search_then_plan
+from miva_backend.testing import Clock, FakeJev, FakeLLM, FakeTools, FakeVoice, meeting_ok, phone_ok, search_then_plan
 from miva_config import Settings
 from miva_contracts import Severity
 from miva_contracts.incident import (
@@ -76,7 +76,7 @@ def make_backend(cfg):
             archive=MemoryArchive(),
             jev=FakeJev({"on_air_impact_now": 0.95}),
             llms=fake_llms(),
-            tools=FakeTools({"meeting_create": meeting_ok()}),
+            tools=FakeTools({"meeting_create": meeting_ok(), "phone_call": phone_ok()}),
             voice=FakeVoice(),
             clock=Clock(),
             background=False,

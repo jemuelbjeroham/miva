@@ -42,7 +42,12 @@ def test_policy_invitees_are_picked_by_code():
     sev1 = POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1)
     assert sev1 == by_role("video_engineer", "shift_lead") and {"asha@example.com", "ravi@example.com"} <= set(sev1)
     assert POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV3) == by_role("video_engineer")  # no shift lead
-    assert POLICY.actions(Severity.SEV1).branches() == ["alert", "meeting_manager", "troubleshooting_agent"]
+    assert POLICY.actions(Severity.SEV1).branches() == [
+        "alert",
+        "meeting_manager",
+        "troubleshooting_agent",
+        "caller_agent",
+    ]
     assert POLICY.actions(Severity.SEV3).branches() == ["troubleshooting_agent"]
     assert POLICY.actions(Severity.SEV4).branches() == []
 

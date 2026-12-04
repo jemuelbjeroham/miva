@@ -222,6 +222,7 @@ class AgentSettings(BaseModel):
 
     alert_timeout_s: float = 5.0
     meeting_timeout_s: float = 60.0
+    caller_timeout_s: float = 30.0  # caller_agent: hand the call to the caller agent (it rings on its own)
     troubleshooting_timeout_s: float = 90.0
     evidence_log_lines: int = 60  # recent channel logs given to the troubleshooting agent
     knowledge_top_k: int = 3  # local retrieval (no Neo4j): runbooks kept per document search
@@ -358,6 +359,31 @@ class KnowledgeSettings(BaseModel):
     max_section_tables: int = 3
     table_markdown_chars: int = 3000
     image_data_max_bytes: int = 1_500_000  # bigger images go to the model as their description only
+
+
+class CallerSettings(BaseModel):
+    """Caller agent (apps/caller-agent, :8040): MIVA phones the on-call person when an incident pages
+    (policies/severity.yaml `page`: SEV1 / SEV2). Numbers: policies/phone_directory.yaml (gitignored; template
+    phone_directory.example.yaml). Twilio account: TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN in .env."""
+
+    # MCP `phone_call` -> the caller agent service. False: the MCP server only logs the call (simulated).
+    enabled: bool = False
+    provider: Literal["simulated", "twilio"] = "twilio"  # the caller agent's telephony (twilio needs the .env keys)
+    directory_file: Path = REPO_ROOT / "policies" / "phone_directory.yaml"
+    twilio_api_url: str = "https://api.twilio.com/2010-04-01"
+    # HTTPS base Twilio can reach (a tunnel locally, the Cloud Run URL deployed) for call-status and keypad
+    # webhooks. None: the call speaks the brief only (no "press 1"), and its status is polled from Twilio.
+    public_url: str | None = None
+    voice: str = "Polly.Amy"  # Twilio <Say> voice
+    language: str = "en-GB"
+    say_times: int = 2  # the brief is spoken this many times (people pick up mid-sentence)
+    ring_timeout_s: int = 30  # ring this long before trying the next person
+    max_call_s: int = 180  # Twilio hangs up after this (TimeLimit)
+    keypad_wait_s: int = 8  # after the brief, wait this long for "press 1"
+    status_poll_s: float = 3.0  # no webhooks: poll the call's status this often
+    dedupe_s: float = 900.0  # one call request per incident in this window (a repeat is reported, not placed)
+    max_requests_per_incident: int = 3
+    request_timeout_s: float = 15.0  # MCP -> caller agent, caller agent -> Twilio / backend
 
 
 class ContextSettings(BaseModel):
@@ -527,6 +553,7 @@ class Settings(BaseSettings):
     voice_agent_url: str = "http://localhost:8010"
     mcp_url: str = "http://localhost:8020"
     simulator_url: str = "http://localhost:8001"
+    caller_agent_url: str = "http://localhost:8040"
     mcp_host: str = "127.0.0.1"  # MCP DNS-rebinding guard; 0.0.0.0 in containers
     # Browser origins of the consoles (apps/ui) allowed to call the backend directly (CORS), e.g. /conversations
     ui_origins: list[str] = Field(
@@ -557,6 +584,7 @@ class Settings(BaseSettings):
     operator: OperatorSettings = Field(default_factory=OperatorSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
+    caller: CallerSettings = Field(default_factory=CallerSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -587,6 +615,8 @@ class Settings(BaseSettings):
     neo4j_password: SecretStr | None = None  # knowledge graph + vector store (NEO4J_PASSWORD)
     auth_secret: SecretStr | None = None  # signs WebSocket tickets / act-as assertions (backend + voice agent)
     sso_client_secret: SecretStr | None = None  # the OIDC client secret, when SSO is enabled
+    twilio_account_sid: SecretStr | None = None  # caller agent (caller.provider = "twilio")
+    twilio_auth_token: SecretStr | None = None  # also checks the X-Twilio-Signature of Twilio's webhooks
 
     @field_validator(
         "google_api_key",
@@ -607,6 +637,8 @@ class Settings(BaseSettings):
         "neo4j_password",
         "auth_secret",
         "sso_client_secret",
+        "twilio_account_sid",
+        "twilio_auth_token",
         mode="before",
     )
     @classmethod

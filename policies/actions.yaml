@@ -60,3 +60,9 @@ tools:
   # documents come back is decided by the backend from the calling agent's endpoint (policies/knowledge_access.yaml).
   search_past_incidents:   { tier: read_only }
   search_documents:        { tier: read_only }
+
+  # ---- Caller agent (2026-12-04): MIVA phones the on-call ladder when an incident pages (severity.yaml `page`).
+  # No approval: it runs at 3 a.m. by design. Bounded in code: the backend picks the people from oncall.yaml, the
+  # caller agent allows one request per incident per caller.dedupe_s and caller.max_requests_per_incident, numbers
+  # come only from its private phone_directory.yaml, and the kill switch stops it like any tool.
+  phone_call:              { tier: low }

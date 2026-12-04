@@ -77,6 +77,15 @@ def meeting_ok(url: str = "https://meet.google.com/abc-defg-hij") -> ActionResul
     return ActionResult(ok=True, tool="meeting_create", output={"meet_url": url, "event_id": "evt-1"})
 
 
+def phone_ok(accepted: bool = True, detail: str = "calling Lena", deduped: bool = False) -> ActionResult:
+    """What MCP `phone_call` returns (the caller agent's PhoneCallResult) when the call was handed over."""
+    call = {"call_id": "CALL-0000000001", "incident_id": "INC-x", "state": "calling",
+            "created_at": "2026-12-04T00:00:00Z", "updated_at": "2026-12-04T00:00:00Z"}  # fmt: skip
+    return ActionResult(
+        ok=True, tool="phone_call", output={"accepted": accepted, "deduped": deduped, "detail": detail, "call": call}
+    )
+
+
 class FakeVoice:
     def __init__(self, fail: bool = False) -> None:
         self.joins: list[JoinRequest] = []

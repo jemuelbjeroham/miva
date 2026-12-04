@@ -46,6 +46,7 @@ async def test_a_sev1_run_logs_from_every_component(make_backend, caplog):
         "meeting_manager",
         "troubleshooting_agent",
         "executor_agent",
+        "caller_agent",
     }
     assert all(isinstance(r.ms, int) for r in finished)
     assert not [r for r in caplog.records if secret in r.getMessage() or secret in str(r.__dict__)]

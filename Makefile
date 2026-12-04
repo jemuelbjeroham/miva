@@ -1,10 +1,10 @@
-# Components: backend | voice-agent | mcp-server | simulator | ui
+# Components: backend | voice-agent | mcp-server | caller-agent | simulator | ui
 SERVICE ?= backend
 DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE))
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test sim sim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -32,6 +32,10 @@ voice:
 	uv run --package miva-voice-agent uvicorn miva_voice.main:app --reload --port 8010
 mcp:
 	uv run --package miva-mcp-server uvicorn miva_mcp.main:app --reload --port 8020
+caller:  ## caller agent: phones the on-call ladder (Twilio keys in .env, numbers in policies/phone_directory.yaml)
+	uv run --package miva-caller-agent uvicorn miva_caller.main:app --reload --port 8040
+call-test:  ## a REAL test call: make call-test EMAIL=you@example.com (must be in policies/phone_directory.yaml)
+	uv run --package miva-caller-agent python -m miva_caller call $(EMAIL) --on-air
 sim-media:  ## download + build the simulator video library (needs ffmpeg; see sim/broadcast-simulator/media/manifest.yaml)
 	uv run --package miva-simulator python -m miva_simulator.media_fetch
 sim:

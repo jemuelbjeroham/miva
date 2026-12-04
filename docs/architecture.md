@@ -35,6 +35,9 @@
 | ingestion → Gemini | google-genai | `gemini-embedding-2` (768-d) for every chunk; `gemini_image_description_model` reads document images into text |
 | voice agent → backend | HTTP `POST /meetings/transcript` + `MEET_BOT_TOKEN` | `MeetingTranscript` when MIVA leaves a bridge (names and roles, no addresses) |
 | voice agent → backend | HTTP `POST /meetings/roster` + `MEET_BOT_TOKEN` | `BridgeRoster`: who is in the call (display names), MIVA's state; on change, every 30 s, and `ended` on leave. The consoles' live bridges list them, and keep a mitigated incident's bridge while its call is on |
+| MCP → caller agent | HTTP `POST /calls` + `MEET_BOT_TOKEN` (tool `phone_call`, agent backend) | `PhoneCallRequest`: the on-call ladder as emails (never numbers), severity, channel, on-air, UNTRUSTED summary → `PhoneCallResult` |
+| caller agent → Twilio | HTTPS REST (account SID + auth token); signed webhooks back when `caller.public_url` is set | outbound call with inline TwiML (the brief; "press 1" with a public URL); status polled or pushed |
+| caller agent → backend | HTTP `POST /calls/events` + `MEET_BOT_TOKEN` | `PhoneCallEvent`: calling / answered / acknowledged / unreached → the incident timeline and MIVA's activity |
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
@@ -290,6 +293,27 @@ engine ─▶ policies/context_profiles.yaml for the audience:
 Selection is deterministic code. Sections are built from MIVA's state; the voice agent fences the whole pack as
 untrusted before a model sees it. Found in the live run that motivated it: the dashboard showed three open
 incidents and the SRE console's MIVA said none (it was only given facts for the channels on the screen).
+
+## Caller agent (apps/caller-agent, see its README)
+An incident that pages (`severity.yaml` `page`: SEV1 / SEV2) starts the backend `caller_agent` next to the bridge
+and the plan. It is code, not a model:
+
+1. It finds the owning team, then that team's primary and secondary from `oncall.yaml`.
+2. It calls MCP `phone_call`, which gets policy, the kill switch, limits and the audit like any other tool.
+3. The MCP server hands the call to the caller agent service.
+
+The caller agent looks up numbers in its private `policies/phone_directory.yaml` (gitignored) and phones the people
+in order through Twilio. MIVA speaks a fixed brief built from the incident's fields; the summary is cleaned before
+it is read out.
+
+- **No public URL:** a person counts as reached when they answer.
+- **With `caller.public_url`:** the person presses 1 to take the incident. The keypad webhook checks Twilio's
+  signature.
+- **No answer, busy or failed:** MIVA phones the next person.
+
+Progress comes back as `POST /calls/events` and goes on the incident timeline. A provisional incident holds its
+call, as it holds its bridge, until a person confirms it. Re-triage never places a second call, and the caller
+agent dedupes per incident. `caller.enabled` is False by default, so the MCP server only logs the call.
 
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine

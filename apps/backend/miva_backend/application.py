@@ -27,6 +27,7 @@ from miva_graph.embedding import GeminiEmbedder
 from miva_observability import get_logger
 
 from .activity.feed import Activity, ActivityLog, MemoryActivityLog, RedisActivityLog
+from .agents.caller_agent import CallerAgent
 from .agents.compaction_agent import CompactionAgent, Limits
 from .agents.evidence import EvidenceGatherer
 from .agents.executor_agent import ExecutorAgent, ExecutorLimits
@@ -409,6 +410,8 @@ class BackendApp:
         if self.topology_loader is not None and self.topology_source_override is not None:
             await self.topology_loader.load_once()  # an injected source (tests) is loaded before the first signal
 
+        self.roster = OnCallRoster.load(cfg.policy_dir)
+        self.caller = CallerAgent(self.store, tools, self.policy, self.roster)
         self.controller = IncidentController(
             self.store,
             classifier,
@@ -426,12 +429,14 @@ class BackendApp:
                 a.troubleshooting_timeout_s,
                 a.summarizer_timeout_s,
                 a.executor_timeout_s,
+                caller_s=a.caller_timeout_s,
             ),
             executor=self.executor,
             activity=self.activity,
             execute_plans=a.execute_plans,
             max_replans=a.max_replans,
             correlator=self.correlator,
+            caller=self.caller,
         )
         self.handoff = HandoffDesk(
             HandoffRouter(jev, yes=cfg.handoff.yes, no=cfg.handoff.no),
@@ -457,7 +462,7 @@ class BackendApp:
         self.oncall = OnCallPager(
             self.store,
             self.policy,
-            OnCallRoster.load(cfg.policy_dir),
+            self.roster,
             tools,
             dedupe_s=op.page_dedupe_s,
             clock=self.clock,

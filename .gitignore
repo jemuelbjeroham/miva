@@ -23,3 +23,5 @@ sim/broadcast-simulator/media/.live/
 
 # Real people (bridge invites, on-call): never in the public repo. See miva_config/people.py
 policies/people.local.yaml
+# Real phone numbers for the caller agent (template: policies/phone_directory.example.yaml)
+policies/phone_directory.yaml

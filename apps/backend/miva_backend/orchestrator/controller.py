@@ -47,6 +47,7 @@ from miva_contracts.incident import (
 from miva_observability import bind_context, get_logger
 
 from ..activity.feed import Activity, NullActivity
+from ..agents.caller_agent import CallerAgent
 from ..agents.executor_agent import ExecutorAgent
 from ..agents.meeting_manager import MeetingManager
 from ..agents.summarizer import Summarizer
@@ -80,6 +81,7 @@ AGENT_OF = {
     "alert": "alert_notifier",
     "meeting_manager": "meeting_manager",
     "troubleshooting_agent": "troubleshooting_agent",
+    "caller_agent": "caller_agent",
 }
 
 # agent -> how MIVA's activity feed names it
@@ -89,6 +91,7 @@ DISPLAY = {
     "troubleshooting_agent": "Troubleshooting",
     "executor_agent": "Executor",
     "summarizer": "Summarizer",
+    "caller_agent": "Caller",
 }
 
 
@@ -106,6 +109,7 @@ class Budgets:
     troubleshooting_s: float = 90.0
     summarizer_s: float = 90.0
     executor_s: float = 1200.0  # a whole plan run, approvals included
+    caller_s: float = 30.0  # hand the call to the caller agent (it rings and escalates on its own)
 
 
 class CloseRefused(RuntimeError):
@@ -132,6 +136,7 @@ class IncidentController:
         execute_plans: bool = True,
         max_replans: int = 1,
         correlator: Correlator | None = None,
+        caller: CallerAgent | None = None,
     ) -> None:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
@@ -140,6 +145,7 @@ class IncidentController:
         self.executor, self.activity = executor, activity or NullActivity()
         self.execute_plans, self.max_replans = execute_plans, max_replans
         self.correlator = correlator
+        self.caller = caller
         self.triage: TriageDesk | None = None  # set by the composition root (it needs the ticket desk)
         self.graph = build_graph(self._nodes())
         self.remediation = build_remediation_graph(
@@ -298,6 +304,24 @@ class IncidentController:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         log.info("bridge started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
+        return task
+
+    def start_call(self, incident_id: str, *, requested_by: str) -> asyncio.Task | None:
+        """Phone the on-call ladder now (a provisional incident was confirmed), in the background, recorded like any
+        agent run. None when there is no caller agent."""
+        if self.caller is None:
+            return None
+        caller = self.caller
+        budget = self.budgets.caller_s
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                await self._guard(incident_id, "caller_agent", budget, lambda: caller.run(incident_id))
+
+        task = asyncio.create_task(work(), name=f"call-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        log.info("on-call call started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
         return task
 
     async def start_execution(self, incident_id: str, *, requested_by: str) -> str:
@@ -536,6 +560,7 @@ class IncidentController:
             alert=self._alert,
             meeting_manager=self._meeting,
             troubleshooting_agent=self._troubleshooting,
+            caller_agent=self._caller,
             finalize=self._finalize,
         )
 
@@ -596,8 +621,10 @@ class IncidentController:
             for b in actions.branches()
             if (b != "meeting_manager" or self.meeting)
             and (b != "troubleshooting_agent" or self.troubleshooting)
-            and AGENT_OF[b] not in already  # re-triage: never a second bridge or a second plan
-            and not (b == "meeting_manager" and s.hold_bridge)  # provisional: no bridge until a person confirms
+            and (b != "caller_agent" or self.caller)
+            and AGENT_OF[b] not in already  # re-triage: never a second bridge, plan or call
+            # provisional (duplicate question open): no bridge and no phone call until a person confirms
+            and not (b in ("meeting_manager", "caller_agent") and s.hold_bridge)
         ]
         await self.store.set_status(
             s.incident_id, IncidentStatus.ESCALATED if actions.bridge else IncidentStatus.TRIAGED
@@ -628,6 +655,14 @@ class IncidentController:
         assert self.meeting is not None
         name = await self._guard(
             s.incident_id, "meeting_manager", self.budgets.meeting_s, lambda: self.meeting.run(s.incident_id)
+        )
+        return {"trail": [name]}
+
+    async def _caller(self, s: IncidentGraphState) -> dict:
+        assert self.caller is not None
+        caller = self.caller
+        name = await self._guard(
+            s.incident_id, "caller_agent", self.budgets.caller_s, lambda: caller.run(s.incident_id)
         )
         return {"trail": [name]}
 

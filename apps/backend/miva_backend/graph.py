@@ -5,6 +5,7 @@ tests inject stubs, so every agent also runs standalone.
                            alert                   (SEV1 critical / SEV2 warning)
                            meeting_manager         (bridge: SEV1 / SEV2)
                            troubleshooting_agent   (SEV1-3: the remediation graph below)
+                           caller_agent            (page: SEV1 / SEV2: phones the on-call ladder)
              -> finalize (archive to the graph) -> END
 
 Remediation graph (the troubleshooting branch; also started on its own by a handoff to the executor):
@@ -34,7 +35,7 @@ from pydantic import BaseModel, Field
 
 log = get_logger(__name__)
 
-BRANCHES = ("alert", "meeting_manager", "troubleshooting_agent")
+BRANCHES = ("alert", "meeting_manager", "troubleshooting_agent", "caller_agent")
 
 
 class IncidentGraphState(BaseModel):
@@ -65,6 +66,7 @@ class AgentNodes:
     alert: Node = _placeholder("alert")
     meeting_manager: Node = _placeholder("meeting_manager")
     troubleshooting_agent: Node = _placeholder("troubleshooting_agent")
+    caller_agent: Node = _placeholder("caller_agent")
     finalize: Node = _placeholder("finalize")
 
 

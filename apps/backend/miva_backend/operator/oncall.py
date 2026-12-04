@@ -11,7 +11,7 @@ instance within the window.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -32,16 +32,24 @@ NAME = "oncall_pager"
 @dataclass(frozen=True)
 class OnCallRoster:
     primary: dict[Team, str]
+    secondary: dict[Team, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, policy_dir: Path) -> OnCallRoster:
         data = yaml.safe_load((policy_dir / "oncall.yaml").read_text()) or {}
-        primary = {Team(k): v["primary"] for k, v in (data.get("teams") or {}).items()}
+        teams = data.get("teams") or {}
+        primary = {Team(k): v["primary"] for k, v in teams.items()}
+        secondary = {Team(k): v["secondary"] for k, v in teams.items() if v.get("secondary")}
         log.info("on-call rota loaded", extra={"teams": len(primary)})
-        return cls(primary)
+        return cls(primary, secondary)
 
     def person_for(self, team: Team) -> str | None:
         return self.primary.get(team)
+
+    def ladder(self, team: Team) -> list[str]:
+        """Who to phone, in order: the team's primary, then its secondary (once each)."""
+        out = [p for p in (self.primary.get(team), self.secondary.get(team)) if p]
+        return list(dict.fromkeys(out))
 
 
 class OnCallPager:

@@ -5,8 +5,8 @@
 # The agent comes from the endpoint the caller connected to, never from a model.
 agents:
   backend:
-    description: "Backend incident agents: meeting manager, ticket desk, on-call pager"
-    tools: [meeting_create, ticket_search, ticket_create, ticket_update, page_team]
+    description: "Backend incident agents: meeting manager, ticket desk, on-call pager, caller agent"
+    tools: [meeting_create, ticket_search, ticket_create, ticket_update, page_team, phone_call]
   meeting:
     description: "MIVA on a Meet bridge (wake word)"
     tools:
