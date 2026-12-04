@@ -65,7 +65,25 @@ def test_disagreement_only_against_the_same_side():
     c2 = Clock()
     e2 = engine(c2)
     e2.ingest(event(c2, "playout", side=Side.A, output="ok"))
-    assert [s.detector for s in e2.ingest(event(c2, "probe", side=Side.A, black=True))] == ["probe_disagreement"]
+    fired = []
+    for _ in range(10):  # the probe reports once a second; 10 s of black that the playout does not see
+        fired += [s.detector for s in e2.ingest(event(c2, "probe", side=Side.A, black=True))]
+        c2.advance(1)
+    assert fired == ["probe_disagreement"]
+
+
+def test_a_fade_to_black_is_not_a_probe_disagreement():
+    # Found in the live run: one black reading on CH-01 (a dark moment in the clip) opened an incident with the
+    # estate healthy. Programme fades last up to 6 s: only a sustained disagreement is a monitoring fault.
+    c = Clock()
+    e = engine(c)
+    e.ingest(event(c, "playout", output="ok"))
+    fired = []
+    for _ in range(6):
+        fired += [s.detector for s in e.ingest(event(c, "probe", black=True))]
+        e.ingest(event(c, "playout", output="ok"))
+        c.advance(1)
+    assert "probe_disagreement" not in fired
 
 
 def test_absence_fires_after_silence_but_not_for_never_seen_systems():

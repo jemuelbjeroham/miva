@@ -55,6 +55,9 @@ rules:
     claim: { black: true }
     contradiction_system: playout
     contradiction: { output: ok }
+    # The probe reports once a second. Programme fades to black last up to 6 s (the probe's own black alarm waits
+    # 10 s for the same reason), so 10 disagreeing readings in the window, not one.
+    min_count: 10
     fault_domain: monitoring
     min_severity: SEV4
     window_s: 15

@@ -97,17 +97,24 @@ def _rate(rule: RateRule, events: list[LogEvent], now: datetime) -> Match | None
 def _disagreement(rule: DisagreementRule, events: list[LogEvent], now: datetime) -> Match | None:
     scoped = [e for e in events if e.ts >= now - timedelta(seconds=rule.window_s)]
     claims = [e for e in scoped if e.system == rule.claim_system and _has(e, rule.claim)]
-    for c in reversed(claims):
-        # The other system's LATEST report on the same side must say healthy: a stale "ok" from before an
-        # outage is not a contradiction, and side B's healthy source says nothing about side A's probe.
+    # A claim is contradicted when the other system's LATEST report on the same side, as of that claim, says
+    # healthy: a stale "ok" from before an outage is not a contradiction, and side B's healthy playout says
+    # nothing about side A's probe. Fires once `min_count` claims in the window are contradicted.
+    contradicted: list[tuple[LogEvent, LogEvent]] = []
+    for c in claims:
         peers = [
             e
             for e in scoped
-            if e.system == rule.contradiction_system and (c.side is None or e.side is None or e.side == c.side)
+            if e.system == rule.contradiction_system
+            and e.ts <= c.ts
+            and (c.side is None or e.side is None or e.side == c.side)
         ]
         if peers and _has(peers[-1], rule.contradiction):
-            return Match(rule=rule, evidence=[c, peers[-1]], first_ts=claims[0].ts)
-    return None
+            contradicted.append((c, peers[-1]))
+    if len(contradicted) < rule.min_count:
+        return None
+    c, peer = contradicted[-1]
+    return Match(rule=rule, evidence=[c, peer], value=len(contradicted), first_ts=contradicted[0][0].ts)
 
 
 def evaluate(rule: DetectionRule, events: list[LogEvent], now: datetime) -> Match | None:
