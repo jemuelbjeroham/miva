@@ -13,6 +13,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   loop (`learning/`: closed + reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
   bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
   conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).
+  Context engine (`context/`): the live picture kept ready for the console agents; per reply it inserts only the
+  sections the audience may have and needs (always / on screen / mentioned / focus, `policies/context_profiles.yaml`),
+  served at `POST /context/pack`.
   Composition root: `miva_backend/application.py`.
   Live incident state in Redis (one writer per section); the durable history in Neo4j, written through graph-first
   (`graphstore/`: incidents, decisions, plans, write-ahead actions, approvals; Redis rebuilt from it on restart).
@@ -52,9 +55,11 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   (Langfuse / OTLP / console). Every service starts it once (`Observability("<service>")`).
 
 ## Hard rules
-1. **Runtime AI = Google Gemini only** (`google-genai` SDK / Gemini Live API; LangChain + LangGraph with
+1. **Runtime AI = Google Gemini first** (`google-genai` SDK / Gemini Live API; LangChain + LangGraph with
    `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
-   only for severity and routing classification. Never add Anthropic or OpenAI SDKs to runtime code.
+   only for severity and routing classification. **OpenAI is the configured fallback** for the text agents and the
+   console chat only (`langchain-openai` / `openai`, `miva_config` `AgentModels`), used when Gemini refuses. Live
+   voice, transcription, embeddings and screen reading stay Gemini-only. Never add the Anthropic SDK to runtime code.
    (The `mcp` protocol SDK is allowed: it is a transport, not a model. One more exception: a local
    cross-encoder (sentence-transformers, optional `matcher` extra) scores duplicate tickets and reranks retrieved
    knowledge; it runs offline.)
@@ -71,8 +76,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 7. **Broadcast systems are simulated.** Never add real vendor endpoints, employer names, hostnames or data.
 8. Secrets live in `.env` (local) / Secret Manager (cloud) only, and nothing else goes in `.env`. Never commit keys.
    Non-secret config (project, models, limits, URLs) lives in `libs/config/miva_config/config.py`.
-9. Model IDs live only in `config.py` (`gemini_*_model`). Check current names in Google's docs before changing;
-   never write a model ID anywhere else in the code.
+9. Model IDs live only in `config.py`: each text agent's `{provider, model}` primary and fallback in `AgentModels`
+   (`Settings.models`), Gemini-only parts in `gemini_*_model`. Check current names in Google's / OpenAI's docs
+   before changing; never write a model ID anywhere else in the code.
 
 ## Conventions
 - Python 3.12, FastAPI, Pydantic v2, `async` I/O, type hints everywhere, `ruff` clean.

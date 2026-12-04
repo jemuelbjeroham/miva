@@ -6,6 +6,7 @@ from pydantic import SecretStr
 
 SECRET_FIELDS = {
     "google_api_key",
+    "openai_api_key",
     "typesafe_api_key",
     "mcp_internal_token",
     "google_chat_webhook_url",
@@ -34,17 +35,33 @@ def test_secret_values_are_masked():
 
 def test_models_are_configured():
     s = Settings(_env_file=None)
-    for f in (
-        "gemini_live_model",
-        "gemini_troubleshooting_model",
-        "gemini_meeting_model",
-        "gemini_severity_model",
-        "gemini_rule_editor_model",
-        "gemini_scribe_model",
-        "gemini_executor_model",
-        "gemini_embedding_model",
-    ):
+    for f in ("gemini_live_model", "gemini_embedding_model", "gemini_screen_model", "gemini_transcribe_model"):
         assert getattr(s, f), f
+    for role in ("severity", "meeting", "troubleshooting", "executor", "summarizer", "rule_editor", "compaction",
+                 "scribe", "chat"):  # fmt: skip
+        m = s.models.for_role(role)
+        assert m.primary.provider == "gemini" and m.primary.model, role  # Gemini first (CLAUDE.md rule 1)
+        assert m.fallback is not None and m.fallback.provider == "openai", role
+
+
+def test_fallbacks_nano_for_all_but_troubleshooting():
+    s = Settings(_env_file=None).models
+    assert s.troubleshooting.fallback.model == "gpt-6-luna"
+    assert {s.for_role(r).fallback.model for r in ("executor", "severity", "meeting", "chat")} == {"gpt-5-nano"}
+
+
+def test_an_agent_model_is_changed_from_the_environment(monkeypatch):
+    monkeypatch.setenv("MODELS__EXECUTOR__PRIMARY__PROVIDER", "openai")
+    monkeypatch.setenv("MODELS__EXECUTOR__PRIMARY__MODEL", "gpt-5-nano")
+    ex = Settings(_env_file=None).models.executor
+    assert (ex.primary.provider, ex.primary.model) == ("openai", "gpt-5-nano")
+
+
+def test_unknown_agent_is_an_error():
+    import pytest
+
+    with pytest.raises(KeyError):
+        Settings(_env_file=None).models.for_role("nobody")
 
 
 def test_env_var_overrides_config(monkeypatch):

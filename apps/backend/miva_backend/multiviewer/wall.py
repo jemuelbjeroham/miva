@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 
 from miva_contracts import IncidentStatus, TimelineEntry
 from miva_contracts.console import (
-    Bridge,
     LayoutRef,
     OperatorSnapshot,
     Seat,
@@ -24,6 +23,7 @@ from miva_contracts.console import (
 )
 from miva_contracts.incident import IncidentState
 
+from ..console.rosters import RosterStore, live_bridge
 from ..ingest.window import EventWindow
 from ..state.store import StateStore
 from .feed import MultiviewerFeed
@@ -37,9 +37,17 @@ DEFAULT_SEAT = Seat(seat_id="console:operator", room="MCR 1", desk="Desk 1", dis
 
 class OperatorWall:
     def __init__(
-        self, feed: MultiviewerFeed, store: StateStore, window: EventWindow, *, seat: Seat = DEFAULT_SEAT
+        self,
+        feed: MultiviewerFeed,
+        store: StateStore,
+        window: EventWindow,
+        *,
+        seat: Seat = DEFAULT_SEAT,
+        rosters: RosterStore | None = None,
+        roster_stale_s: float = 120.0,
     ) -> None:
         self.feed, self.store, self.window, self.seat = feed, store, window, seat
+        self.rosters, self.roster_stale_s = rosters, roster_stale_s  # who is on each bridge
         self._open: dict[str, IncidentState] = {}
         self._open_at = 0.0
 
@@ -76,21 +84,13 @@ class OperatorWall:
             layout = WallLayout(
                 id="none", name="Waiting for the multiviewer", multiviewer_id=link.id, columns=1, rows=1, cells=[]
             )
-        bridges = []
-        for s in (await self._open_by_channel()).values():
-            b = s.bridge
-            if b and b.status == "ready" and b.meet_url:
-                bridges.append(
-                    Bridge(
-                        incident_id=s.incident_id,
-                        severity=s.severity.label if s.severity else "SEV3",  # type: ignore[arg-type]
-                        title=b.title or s.summary[:120],
-                        meet_url=b.meet_url,
-                        started_at=s.opened_at,
-                        participants=[],
-                        miva_state="listening" if b.miva_joined else "away",
-                    )
-                )
+        now = datetime.now(UTC)
+        rosters = await self.rosters.all() if self.rosters is not None else {}
+        bridges = [
+            b for s in (await self._open_by_channel()).values()
+            if (b := live_bridge(s, rosters.get(s.incident_id), s.severity.label if s.severity else "SEV3", now,
+                                 self.roster_stale_s))
+        ]  # fmt: skip
         return OperatorSnapshot(
             generated_at=datetime.now(UTC),
             seat=self.seat,

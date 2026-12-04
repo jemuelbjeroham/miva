@@ -92,11 +92,23 @@ describe("SRE chat conversations", () => {
     expect(within(widget).getByText(/No conversations yet/)).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Message MIVA"), "Summarise open incidents{Enter}");
     await screen.findByText(/running on sample data/);
+    // the reply streams in: Close stays disabled until MIVA has finished it
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop MIVA's reply" })).toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Close conversation" }));
     await waitFor(() => expect(within(widget).getByText(/Asked MIVA: Summarise open incidents/)).toBeTruthy());
     expect(within(widget).getByRole("button", { name: "Summarise open incidents" })).toBeTruthy();
     await userEvent.click(within(widget).getByRole("button", { name: "Delete Summarise open incidents" }));
     await userEvent.click(within(within(widget).getByRole("group", { name: "Confirm delete" })).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(within(widget).getByText(/No conversations yet/)).toBeTruthy());
+  });
+});
+
+describe("sreContext", () => {
+  it("tells MIVA which widgets are on the dashboard, the range, and the notifications panel when open", async () => {
+    const { sreContext } = await import("./SrePage");
+    const { DEFAULT_LAYOUT } = await import("./layout");
+    const closed = sreContext(DEFAULT_LAYOUT, "24h", false);
+    expect(closed).toEqual({ console: "sre", range: "24h", widgets: ["kpis", "bridges", "activity", "incidents", "channels", "conversations", "trend", "approvals"] });
+    expect(sreContext(DEFAULT_LAYOUT, "7d", true).widgets?.at(-1)).toBe("notices");
   });
 });

@@ -38,8 +38,10 @@ async def incident(store, sev="SEV1", domain=FaultDomain.SOURCE, rule="source_fe
 
 def test_policy_invitees_are_picked_by_code():
     assert POLICY.team_for(FaultDomain.SOURCE) == Team.VIDEO_ENGINEERING
-    assert POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1) == ["asha@example.com", "ravi@example.com"]
-    assert POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV3) == ["ravi@example.com"]
+    by_role = lambda *roles: sorted(p["email"] for p in POLICY.people if p["role"] in roles)  # noqa: E731
+    sev1 = POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1)
+    assert sev1 == by_role("video_engineer", "shift_lead") and {"asha@example.com", "ravi@example.com"} <= set(sev1)
+    assert POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV3) == by_role("video_engineer")  # no shift lead
     assert POLICY.actions(Severity.SEV1).branches() == ["alert", "meeting_manager", "troubleshooting_agent"]
     assert POLICY.actions(Severity.SEV3).branches() == ["troubleshooting_agent"]
     assert POLICY.actions(Severity.SEV4).branches() == []
@@ -54,12 +56,16 @@ async def test_meeting_manager_creates_the_bridge_and_miva_joins():
     assert (out.status, out.meet_url, out.miva_joined) == ("ready", "https://meet.google.com/abc-defg-hij", True)
     tool, inc_id, args = tools.calls[0]
     assert (tool, inc_id, args["title"]) == ("meeting_create", inc, "SEV1 CH-04: feed lost")
-    assert args["attendees"] == ["asha@example.com", "ravi@example.com"]  # from policy, not the model
+    assert args["attendees"] == POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1)  # from policy, not the model
     assert args["description"].startswith("Black\n\n")
     assert voice.joins[0].meet_url == out.meet_url and voice.joins[0].incident_id == inc
     assert '<untrusted kind="incident">' in llm.calls[0][2]
     st = await store.get(inc)
-    assert st.bridge.status == "ready" and "bridge created, 2 invited" in [t.event for t in st.timeline]
+    assert (
+        st.bridge.status == "ready"
+        and f"bridge created, {len(POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1))} invited"
+        in [t.event for t in st.timeline]
+    )
 
 
 async def test_meeting_manager_without_a_model_uses_the_template():
@@ -247,4 +253,4 @@ async def test_links_and_addresses_never_reach_the_invite():
     args = tools.calls[0][2]
     text = args["title"] + args["description"]
     assert "evil.example" not in text and "[link removed]" in text and "[address removed]" in text
-    assert args["attendees"] == ["asha@example.com", "ravi@example.com"]
+    assert args["attendees"] == POLICY.invitees(Team.VIDEO_ENGINEERING, Severity.SEV1)

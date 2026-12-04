@@ -26,7 +26,8 @@ export interface UiConfig {
 type Env = Record<string, string | undefined>;
 
 export function readConfig(env: Env = import.meta.env as Env): UiConfig {
-  const dataSource = env.VITE_DATA_SOURCE === "live" ? "live" : "mock";
+  // Live MIVA by default. Sample data (incidents, bridges, chats) only when asked for: VITE_DATA_SOURCE=mock.
+  const dataSource = env.VITE_DATA_SOURCE === "mock" ? "mock" : "live";
   return {
     dataSource,
     // Talk always uses the real microphone and the voice agent, even while the console data is sample data.

@@ -30,7 +30,7 @@ from .activity.feed import Activity, ActivityLog, MemoryActivityLog, RedisActivi
 from .agents.compaction_agent import CompactionAgent, Limits
 from .agents.evidence import EvidenceGatherer
 from .agents.executor_agent import ExecutorAgent, ExecutorLimits
-from .agents.llm import GeminiStructured, StructuredLLM, gemini_available
+from .agents.llm import StructuredLLM, agent_llm, gemini_available
 from .agents.meeting_manager import MeetingManager
 from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
@@ -46,6 +46,11 @@ from .clients.knowledge import KnowledgeIngestClient, KnowledgeIngestion
 from .clients.mcp import McpToolClient, NoTools, ToolCaller, ToolCatalog
 from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
+from .console.history import MemoryHistory, RedisHistory, UserHistory
+from .console.overview import SreOverview
+from .console.rosters import MemoryRosters, RedisRosters
+from .context.engine import ContextEngine
+from .context.profiles import load_profiles
 from .conversations.scheduler import CompactionScheduler
 from .conversations.service import ChatPolicy, Conversations
 from .conversations.store import ConversationStore, MemoryConversationStore, RedisConversationStore
@@ -266,11 +271,12 @@ class BackendApp:
             return RedisActivityLog(self.store.r, prefix=self.cfg.state.key_prefix, keep=keep)
         return MemoryActivityLog(keep)
 
-    def _llm(self, role: str, model: str) -> StructuredLLM | None:
+    def _llm(self, role: str) -> StructuredLLM | None:
+        """The agent's model from config (`models.<role>`: primary + fallback, Gemini or OpenAI), or the test's."""
         llms = self._overrides["llms"]
         if llms is not None:
             return llms.get(role)
-        return GeminiStructured(model, self.cfg, role=role) if gemini_available(self.cfg) else None
+        return agent_llm(role, self.cfg)
 
     async def __aenter__(self) -> BackendApp:
         cfg = self.cfg
@@ -308,9 +314,7 @@ class BackendApp:
             )
             if jev is not None:
                 self._closers.append(jev.aclose)
-        classifier = SeverityClassifier(
-            jev, self._llm("severity", cfg.gemini_severity_model), yes=cfg.jev_yes, no=cfg.jev_no
-        )
+        classifier = SeverityClassifier(jev, self._llm("severity"), yes=cfg.jev_yes, no=cfg.jev_no)
 
         tools = self._overrides["tools"]
         if tools is None:
@@ -333,7 +337,7 @@ class BackendApp:
             self.store,
             tools,
             self.policy,
-            llm=self._llm("meeting", cfg.gemini_meeting_model),
+            llm=self._llm("meeting"),
             voice=voice,
             join_bridge=a.join_bridge,
         )
@@ -351,7 +355,7 @@ class BackendApp:
             self.store,
             gatherer,
             known_tools(cfg),
-            llm=self._llm("troubleshooting", cfg.gemini_troubleshooting_model),
+            llm=self._llm("troubleshooting"),
             max_doc_searches=a.max_doc_searches,
             images_to_model=a.doc_images_to_model,
         )
@@ -368,12 +372,10 @@ class BackendApp:
             waiters=self.waiters,
             tiers=tool_tiers(cfg),
             activity=self.activity,
-            llm=self._llm("executor", cfg.gemini_executor_model),
+            llm=self._llm("executor"),
             limits=ExecutorLimits(a.approval_wait_s, a.step_output_chars),
         )
-        self.summarizer = Summarizer(
-            self.store, self._llm("summarizer", cfg.gemini_summarizer_model), max_chars=a.transcript_max_chars
-        )
+        self.summarizer = Summarizer(self.store, self._llm("summarizer"), max_chars=a.transcript_max_chars)
         # T1: topology (graph + in-memory cache) and the correlator (no model)
         cc = cfg.correlator
         self.alarm_repo = Neo4jAlarmRepo(self.graph) if self.graph is not None else MemoryAlarmRepo()
@@ -438,7 +440,7 @@ class BackendApp:
             self.troubleshooting,
             self.activity,
         )
-        self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor", cfg.gemini_rule_editor_model))
+        self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor"))
 
         # operator desk (console voice): tickets with a duplicate check, on-call pages, bridges, context
         op = cfg.operator
@@ -468,6 +470,14 @@ class BackendApp:
             else MemoryNotices(cfg.triage.keep_notices)
         )
         self.notices = Notices(notice_store, self.bus.publish, self.clock)
+        self.rosters = RedisRosters(redis.r, prefix=cfg.state.key_prefix) if isinstance(redis, RedisStateStore) \
+            else MemoryRosters()  # fmt: skip
+        self.user_history = UserHistory(
+            RedisHistory(redis.r, prefix=cfg.state.key_prefix)
+            if isinstance(redis, RedisStateStore)
+            else MemoryHistory(),
+            self.clock,
+        )
         gateway = TicketGateway(tools)
         self.triage = TriageDesk(
             self.controller,
@@ -498,7 +508,8 @@ class BackendApp:
         # the operator console's wall: the multiviewer's sources + MIVA's incidents and logs
         self.multiviewer = self.multiviewer_override or SimulatorMultiviewer(cfg.simulator_url)
         self._closers.append(self.multiviewer.aclose)
-        self.wall = OperatorWall(self.multiviewer, self.store, self.window)
+        self.wall = OperatorWall(self.multiviewer, self.store, self.window, rosters=self.rosters,
+                                 roster_stale_s=cfg.meet.roster_stale_s)  # fmt: skip
 
         # human in the loop: console Approve / Reject -> MCP /internal/approvals (approver = the console seat)
         gateway = self.approvals_override
@@ -509,13 +520,35 @@ class BackendApp:
             self._closers.append(internal.aclose)
             gateway = internal
         self.approval_relay = ApprovalRelay(gateway, console_seat("console:sre", op.sre_console_role), self.waiters)
+        # the SRE console's snapshot (GET /sre/overview): incidents, bridges, waiting approvals, channels, KPIs
+        self.sre_overview = SreOverview(
+            self.store,
+            self.activity.log,
+            self.waiters.known,
+            self.multiviewer.sources,
+            actions_enabled=getattr(gateway, "actions_enabled", None),
+            clock=self.clock,
+            rosters=self.rosters,
+            roster_stale_s=cfg.meet.roster_stale_s,
+        )
+        # the context engine: the live picture kept ready for the console agents, inserted per reply as needed
+        self.context_engine = ContextEngine(
+            self.sre_overview,
+            load_profiles(cfg.policy_dir),
+            cfg.context,
+            store=self.store,
+            operator_context=self.operator_context,
+            notices=notice_store,
+            clock=self.clock,
+        )
+        self.bus.listeners.append(lambda _frame: self.context_engine.invalidate())
 
         # console chat conversations: stored here, compacted by the compaction agent every 20 min and on close
         ch = cfg.chat
         self.conversation_store = self._conversation_store()
         self._closers.append(self.conversation_store.close)
         self.compaction_agent = CompactionAgent(
-            self._llm("compaction", cfg.gemini_compaction_model),
+            self._llm("compaction"),
             Limits(ch.compaction_max_chars, ch.summary_max_chars, ch.title_max_chars, ch.description_max_chars),
         )
         self.conversations = Conversations(
@@ -531,6 +564,7 @@ class BackendApp:
 
         if self.background:
             self._spawn(self.compaction.run(), "chat-compaction")
+            self._spawn(self.context_engine.run(), "context-engine")
             if cfg.watcher.enabled:
                 self._spawn(self.watcher.run(), "incident-watcher")
             if self.topology_loader is not None and self.topology_source_override is None:

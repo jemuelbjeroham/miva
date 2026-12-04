@@ -15,7 +15,9 @@ import type {
   IncidentSummary,
   SummaryDecision,
   SummaryForReview,
+  DismissAllResult,
   TriageAction,
+  UserActivity,
   TriageDecision,
   TriageNotice,
   TimeRange,
@@ -196,8 +198,9 @@ export class HttpSreData implements SreDataSource {
     return this.http.get(`/sre/overview?range=${encodeURIComponent(range)}`, signal);
   }
 
+  /** The snapshot's approvals are the executor's waiting actions: decided where the executor waits on them. */
   async decide(token: string, approved: boolean): Promise<void> {
-    await this.http.post(`/sre/approvals/${encodeURIComponent(token)}`, { approved });
+    await this.http.post(`/sre/executor/approvals/${encodeURIComponent(token)}`, { approved });
   }
 
   async acknowledgeAlert(incidentId: string): Promise<void> {
@@ -212,6 +215,20 @@ export class HttpSreData implements SreDataSource {
     const body: TriageDecision = { action };
     const r = await this.http.post(`/sre/triage/${encodeURIComponent(noticeId)}`, body);
     return (await r.json()) as TriageNotice;
+  }
+
+  async dismissAllTriage(): Promise<DismissAllResult> {
+    const r = await this.http.post("/sre/triage/dismiss-all", {});
+    return (await r.json()) as DismissAllResult;
+  }
+
+  async revertTriage(noticeId: string): Promise<TriageNotice> {
+    const r = await this.http.post(`/sre/triage/${encodeURIComponent(noticeId)}/revert`, {});
+    return (await r.json()) as TriageNotice;
+  }
+
+  myHistory(signal?: AbortSignal): Promise<UserActivity[]> {
+    return this.http.get("/me/history?limit=100", signal);
   }
 
   summaries(signal?: AbortSignal): Promise<SummaryForReview[]> {

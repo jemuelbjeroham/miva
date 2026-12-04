@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import yaml
 from miva_backend.agents.evidence import EvidenceGatherer
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.agents.troubleshooting_agent import TroubleshootingAgent
 from miva_backend.application import known_tools
 from miva_backend.ingest.window import EventWindow
@@ -85,13 +85,13 @@ async def check_replan(store, agent, inc: str, rp: dict, exp: dict, r: CaseResul
 
 async def evaluate(mode: Mode, cfg: Settings) -> Report:
     report = Report(NAME, mode)
-    policy = Policy.load(cfg.policy_dir)
+    policy = Policy.load(cfg.policy_dir, local_people=False)
     tools, reads = known_tools(cfg), read_only_tools(cfg)
     kb = LocalKnowledgeBase.from_dir(cfg.agents.knowledge_dir)
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = GeminiStructured(cfg.gemini_troubleshooting_model, cfg, role="troubleshooting")
+        llm = build_llm(cfg.models.troubleshooting.primary, cfg, role="troubleshooting")
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

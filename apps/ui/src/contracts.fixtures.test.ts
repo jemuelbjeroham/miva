@@ -12,6 +12,8 @@ import { describe, expect, it } from "vitest";
 import type { ActivityItem, AlertEvent, ChatEvent, ChatOutFrame, ChatTurn, ConsoleEvent, ConversationInfo } from "./contracts";
 import { MockSreData, MockVoice, draftSpec } from "./adapters/mock/mockAdapters";
 import { voiceContext } from "./operator/OperatorPage";
+import { sreContext } from "./sre/SrePage";
+import { DEFAULT_LAYOUT } from "./sre/layout";
 import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
@@ -54,6 +56,14 @@ async function activityStream(): Promise<ActivityItem[]> {
   feed.subscribe((i) => items.push(i));
   await feed.decide("SAMPLE-restart-ch04", true);
   return items;
+}
+
+/** Dismiss all on the sample notices, then a revert: the result and the person's history. */
+async function triageHistory(): Promise<Record<string, unknown>> {
+  const sre = new MockSreData(() => NOW, 0, 0);
+  const dismissed = await sre.dismissAllTriage();
+  await sre.revertTriage("TRI-0002");
+  return { "dismiss_all.json": dismissed, "user_history.json": await sre.myHistory() };
 }
 
 async function payloads(): Promise<Record<string, unknown>> {
@@ -99,8 +109,10 @@ async function payloads(): Promise<Record<string, unknown>> {
     "user_create.json": { username: "sam", display_name: "Sam Reyes", role: "sre", password: "a-long-password", email: null },
     "user_update.json": { role: "operator", disabled: false },
     "triage_decision.json": { action: "raise_ticket" },
+    ...(await triageHistory()),
     "ui_log_batch.json": { records: logs.records, dropped: 0 },
     "voice_context_frame.json": { type: "context", ...voiceContext("CH-04-A", await feed.list(), new Set()) },
+    "sre_voice_context_frame.json": { type: "context", ...sreContext(DEFAULT_LAYOUT, "7d", true) },
     "voice_form_frame.json": await voiceFrame("form"),
     "voice_ticket_frame.json": await voiceFrame("ticket"),
     "voice_interrupted_frame.json": { type: "interrupted" },

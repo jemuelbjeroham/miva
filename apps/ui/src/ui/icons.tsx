@@ -37,6 +37,12 @@ export const Close = ({ size = 14, ...p }: P) => (
     <path d="M6 6l12 12M18 6 6 18" />
   </svg>
 );
+export const Bell = ({ size = 16, ...p }: P) => (
+  <svg {...base(size, p)}>
+    <path d="M6 9a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 14 6 9" />
+    <path d="M10 19a2 2 0 0 0 4 0" />
+  </svg>
+);
 export const Mic = ({ size = 18, ...p }: P) => (
   <svg {...base(size, p)} strokeWidth={2.2}>
     <rect x="9" y="3" width="6" height="12" rx="3" />

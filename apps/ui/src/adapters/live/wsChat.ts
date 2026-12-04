@@ -5,7 +5,8 @@
  *   browser -> agent  ChatOutFrame: context (first frame, and on every change), message, close, confirm,
  *                     form_edit, approval_decision
  *   agent -> browser  ChatInFrame: conversation (header; with the turns so far when opened), state, transcript
- *                     (MIVA's replies), form, ticket, approval, approval_result
+ *                     (MIVA's replies: `final: false` frames stream the reply so far, the `final: true` one ends
+ *                     it), form, ticket, approval, approval_result
  * The same agent, tools, ticket form and approval cards as voice. The conversation is stored on the backend and
  * survives the socket: reopening it with its id brings the turns back. The seat comes from the transport.
  */
@@ -44,6 +45,7 @@ export type ChatSocketFactory = (url: string) => WebSocket;
 export class WsChat implements ChatLink {
   private conv = new Callbacks<[ConversationInfo, ConversationTurn[] | null]>();
   private replies = new Callbacks<[ChatReply]>();
+  private partials = new Callbacks<[string]>();
   private states = new Callbacks<[ChatState, string | undefined]>();
   private forms = new Callbacks<[TicketFormView]>();
   private tickets = new Callbacks<[ReportOutcome]>();
@@ -119,6 +121,9 @@ export class WsChat implements ChatLink {
   }
   onReply(cb: (reply: ChatReply) => void): Unsubscribe {
     return this.replies.add(cb);
+  }
+  onPartial(cb: (textSoFar: string) => void): Unsubscribe {
+    return this.partials.add(cb);
   }
   onState(cb: (state: ChatState, detail?: string) => void): Unsubscribe {
     return this.states.add(cb);
@@ -212,7 +217,9 @@ export class WsChat implements ChatLink {
         this.emitState(msg.state === "thinking" ? "thinking" : "ready");
         break;
       case "transcript":
-        if (msg.role === "miva" && msg.final) this.replies.emit({ role: "miva", text: msg.text });
+        if (msg.role !== "miva") break;
+        if (msg.final) this.replies.emit({ role: "miva", text: msg.text });
+        else this.partials.emit(msg.text); // the whole reply so far, streamed while MIVA writes it
         break;
       case "form":
         this.forms.emit(msg.form);

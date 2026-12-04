@@ -13,33 +13,33 @@ import { DEFAULT_LAYOUT } from "../sre/layout";
 const NOW = Date.parse("2026-11-29T22:04:00Z");
 
 describe("config + composition root", () => {
-  it("defaults to mock data and the local service ports", () => {
+  it("defaults to live data and the local service ports", () => {
     const c = readConfig({});
-    expect(c).toMatchObject({ dataSource: "mock", backendUrl: "http://localhost:8000", voiceUrl: "http://localhost:8010" });
+    expect(c).toMatchObject({ dataSource: "live", backendUrl: "http://localhost:8000", voiceUrl: "http://localhost:8010" });
     expect(readConfig({ VITE_DATA_SOURCE: "live", VITE_BACKEND_URL: "https://b.example/" }).backendUrl).toBe("https://b.example");
     expect(toWs("https://b.example")).toBe("wss://b.example");
   });
 
   it("the operator wall is live on sample data too (the SRE console stays on samples)", () => {
-    const a = createAdapters(readConfig({}));
+    const a = createAdapters(readConfig({ VITE_DATA_SOURCE: "mock" }));
     expect(a.sources).toBeInstanceOf(HttpSourceFeed);
     expect(a.operator).toBeInstanceOf(HttpOperatorData);
     expect(a.sre).toBeInstanceOf(MockSreData);
-    const sample = createAdapters(readConfig({ VITE_OPERATOR_SOURCE: "mock" }));
+    const sample = createAdapters(readConfig({ VITE_DATA_SOURCE: "mock", VITE_OPERATOR_SOURCE: "mock" }));
     expect(sample.sources).toBeInstanceOf(MockSourceFeed);
     expect(sample.operator).toBeInstanceOf(MockOperatorData);
   });
 
-  it("picks live adapters only when asked", () => {
-    expect(createAdapters(readConfig({})).mode).toBe("mock");
-    const live = createAdapters(readConfig({ VITE_DATA_SOURCE: "live" }));
+  it("picks live adapters by default, sample data only when asked", () => {
+    expect(createAdapters(readConfig({ VITE_DATA_SOURCE: "mock" })).mode).toBe("mock");
+    const live = createAdapters(readConfig({}));
     expect(live.mode).toBe("live");
     expect(live.sre).toBeInstanceOf(HttpSreData);
     expect(live.chat).toBeInstanceOf(WsChat);
     expect(live.conversations).toBeInstanceOf(HttpConversations);
     // chat reaches the real MIVA with voice, also on sample data; sample chat only when voice is sample too
-    expect(createAdapters(readConfig({})).chat).toBeInstanceOf(WsChat);
-    expect(createAdapters(readConfig({ VITE_VOICE_SOURCE: "mock" })).chat).toBeInstanceOf(MockChatLink);
+    expect(createAdapters(readConfig({ VITE_DATA_SOURCE: "mock" })).chat).toBeInstanceOf(WsChat);
+    expect(createAdapters(readConfig({ VITE_DATA_SOURCE: "mock", VITE_VOICE_SOURCE: "mock" })).chat).toBeInstanceOf(MockChatLink);
   });
 });
 
@@ -91,7 +91,7 @@ describe("HttpSreData", () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     await new HttpSreData("http://api", fetcher).decide("PA 1", false);
     const [url, init] = fetcher.mock.calls[0];
-    expect(url).toBe("http://api/sre/approvals/PA%201");
+    expect(url).toBe("http://api/sre/executor/approvals/PA%201");
     expect(init).toMatchObject({ method: "POST", credentials: "include" });
     expect(JSON.parse(init.body)).toEqual({ approved: false });
   });

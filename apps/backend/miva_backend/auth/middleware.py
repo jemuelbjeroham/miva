@@ -44,7 +44,7 @@ RULES: list[tuple[set[str], re.Pattern, str]] = [
         ({"POST"}, r"^/troubleshoot$", "sre.act"),
         ({"GET"}, r"^/sre/(summaries|triage|overview)$", "sre.view"),
         ({"POST"}, r"^/sre/summaries/[^/]+$", "summaries.approve"),
-        ({"POST"}, r"^/sre/triage/[^/]+$", "triage.decide"),
+        ({"POST"}, r"^/sre/triage/[^/]+(/revert)?$", "triage.decide"),
         ({"POST"}, r"^/sre/executor/approvals/[^/]+$", "approvals.decide"),
         ({"POST"}, r"^/sre/approvals/[^/]+$", "approvals.decide"),
         ({"POST"}, r"^/incidents/[^/]+/close$", "incidents.close"),
@@ -58,7 +58,7 @@ RULES: list[tuple[set[str], re.Pattern, str]] = [
         ({"GET", "POST", "PATCH", "DELETE"}, r"^/admin/.*$", "users.manage"),
     ]
 ]
-SESSION_ONLY = {"/auth/me", "/auth/logout", "/auth/password", "/auth/ws-ticket"}  # any signed-in user
+SESSION_ONLY = {"/auth/me", "/auth/logout", "/auth/password", "/auth/ws-ticket", "/me/history"}  # any signed-in user
 PUBLIC = {"/auth/config", "/auth/login", "/auth/sso/login", "/auth/sso/callback"}
 
 

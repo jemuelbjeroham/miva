@@ -75,7 +75,12 @@ def test_alert_ack_records_the_transport_identity(client):
 
 def test_events_socket_streams_the_alert(client):
     with client.websocket_connect("/events") as ws:
-        time.sleep(0.05)
+        # The server subscribes to the bus after accepting: wait for it, or the alert can go out before (flaky hang).
+        for _ in range(200):
+            if client.backend.bus.subscribers:
+                break
+            time.sleep(0.01)
+        assert client.backend.bus.subscribers
         client.post("/ingest/batch", json=loss_batch(client.backend.clock))
         for _ in range(50):
             frame = ws.receive_json()

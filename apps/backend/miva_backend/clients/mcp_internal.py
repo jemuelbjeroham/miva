@@ -43,5 +43,11 @@ class MCPInternalClient:
         r.raise_for_status()
         return bool(r.json().get("rejected"))
 
+    async def actions_enabled(self) -> bool:
+        """The kill switch: True while MIVA may act (armed), False once someone pulled it."""
+        r = await self._client.get("/internal/kill-switch", timeout=3.0)
+        r.raise_for_status()
+        return bool(r.json().get("actions_enabled"))
+
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -1,4 +1,5 @@
-"""When MIVA leaves a bridge: hand the call transcript to the backend (learning loop -> summarizer).
+"""When MIVA leaves a bridge: hand the call transcript to the backend (learning loop -> summarizer). While MIVA is on
+it: who is in the call (POST /meetings/roster, meet/roster_report.py).
 
 `MeetingReporter` is the port; `HttpMeetingReporter` posts a `MeetingTranscript` to the backend's
 POST /meetings/transcript with the shared bearer token. A failed post never fails leaving the call: the transcript
@@ -14,13 +15,14 @@ from typing import Protocol
 import httpx
 from miva_config import Settings
 from miva_contracts import Utterance
-from miva_contracts.incident import MeetingTranscript
+from miva_contracts.incident import BridgeRoster, MeetingTranscript
 
 log = logging.getLogger(__name__)
 
 
 class MeetingReporter(Protocol):
     async def meeting_ended(self, transcript: MeetingTranscript) -> bool: ...
+    async def bridge_roster(self, roster: BridgeRoster) -> bool: ...
 
 
 def build_transcript(
@@ -42,6 +44,7 @@ def build_transcript(
 class HttpMeetingReporter:
     def __init__(self, cfg: Settings, client: httpx.AsyncClient | None = None, timeout_s: float = 15.0) -> None:
         self.url = f"{cfg.backend_url.rstrip('/')}/meetings/transcript"
+        self.roster_url = f"{cfg.backend_url.rstrip('/')}/meetings/roster"
         tok = cfg.meet_bot_token.get_secret_value() if cfg.meet_bot_token else None
         self.headers = {"Authorization": f"Bearer {tok}"} if tok else {}
         self.http = client or httpx.AsyncClient(timeout=timeout_s)
@@ -68,6 +71,15 @@ class HttpMeetingReporter:
             "transcript handed to the backend",
             extra={"incident_id": transcript.incident_id, "utterances": len(transcript.utterances)},
         )
+        return True
+
+    async def bridge_roster(self, roster: BridgeRoster) -> bool:
+        """Who is on the bridge now (the consoles' live bridges). Raises on failure: the caller logs and goes on."""
+        r = await self.http.post(
+            self.roster_url, content=roster.model_dump_json(),
+            headers=self.headers | {"Content-Type": "application/json"}, timeout=5.0,
+        )  # fmt: skip
+        r.raise_for_status()
         return True
 
     async def aclose(self) -> None:

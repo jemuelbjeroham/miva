@@ -34,6 +34,7 @@
 | ingestion → Neo4j | bolt (`libs/graph`), one write transaction per source | graph + 4 vector collections: `incident_chunks`, `document_chunks`, `image_descriptions`, `table_chunks` |
 | ingestion → Gemini | google-genai | `gemini-embedding-2` (768-d) for every chunk; `gemini_image_description_model` reads document images into text |
 | voice agent → backend | HTTP `POST /meetings/transcript` + `MEET_BOT_TOKEN` | `MeetingTranscript` when MIVA leaves a bridge (names and roles, no addresses) |
+| voice agent → backend | HTTP `POST /meetings/roster` + `MEET_BOT_TOKEN` | `BridgeRoster`: who is in the call (display names), MIVA's state; on change, every 30 s, and `ended` on leave. The consoles' live bridges list them, and keep a mitigated incident's bridge while its call is on |
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
@@ -47,7 +48,7 @@
 | voice agent → backend | HTTP `GET /incidents/{id}/brief` + `MEET_BOT_TOKEN` | `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge, every wake) |
 | UI → voice agent | WS `/chat/{conversation_id \| new}` | `miva_contracts.chat` frames: message, close, plus the voice frames (context, transcript, ticket form, approval cards); `conversation` header with the stored turns |
 | UI → voice agent | WS `/voice/{session}` | PCM audio both ways + `miva_contracts.voice` frames: console context (selected source, wall channels, on-screen alarms), transcript, ticket form, Send / Cancel taps, ticket result. Seat from the transport |
-| voice agent → backend | HTTP `GET /operator/voice-context` + `MEET_BOT_TOKEN` | `OperatorVoiceContext`: open incidents, tickets, bridges, health for the channels on screen |
+| voice agent → backend | HTTP `POST /context/pack` + `MEET_BOT_TOKEN` | `ContextRequest` (audience, the person's view, their message) → `ContextPack`: the context engine's sections for this reply |
 | MCP server → backend | HTTP `/operator/reports`, `/operator/oncall`, `/operator/bridge`, `/channels/{ch}/logs` + `MEET_BOT_TOKEN` | operator tools hand their work to the backend's operator desk (`OperatorReport` → `ReportOutcome`, `OnCallPageResult`, `BridgeResult`, `ChannelLogs`) |
 | MCP server → ticket system | simulated store / Jira Cloud REST v3 / ServiceNow Table API (`ticketing.system`) | `TicketDraft` → `Ticket`; search open tickets per channel |
 | UI → backend (logs) | HTTP `POST /ui/logs` | `UiLogBatch` of `UiLogRecord` (session/trace/incident ids; counts and timings, never chat text) |
@@ -115,11 +116,26 @@ Both consoles also chat with MIVA (`WS /chat/{conversation_id | new}` on the voi
 The chat is the console's voice agent in text: the same profile and MCP endpoint (agent `operator` or `sre`), the
 same `ConsoleToolbox`, ticket form, ConfirmGate and approval cards (`console/controls.py` handles the taps for both
 channels). A typed "yes" counts like a spoken one for the operator's ticket or page; on the SRE console every action
-still waits for the Approve button, and typed text never approves. The model is Gemini (`gemini_chat_model`,
-google-genai with the same tool declarations as Live).
+still waits for the Approve button, and typed text never approves. The model is `models.chat` in
+`miva_config` (Gemini first, google-genai with the same tool declarations as Live; OpenAI `gpt-5-nano` as the
+fallback when Gemini refuses, only if no tool ran yet, so an action is never repeated).
+The reply streams: each model step is streamed (`generate_content_stream` / OpenAI `stream: true`); text goes to
+the browser as `transcript` frames with `final: false`, each carrying the WHOLE reply so far (at most every
+`chat.partial_every_s`), and the `final: true` frame ends it. Tool calls are collected from the same stream and run
+when the step ends, so MIVA can say what it is about to do and call the tool in one turn. Structured output (the
+backend agents: plans, verdicts, summaries) is not streamed: it is used only once it is complete and validated.
+
+**Agent models.** Every text agent's model is set in one place, `miva_config` `AgentModels` (`Settings.models`):
+a `primary` and a `fallback`, each `{provider: gemini | openai, model}`. `agents/llm.py` builds the client the
+provider names (`build_llm`) and wraps the two (`agent_llm` -> `FallbackLLM`): on a refusal (quota / rate limit,
+outage) the fallback answers, and after a quota refusal the primary rests until Google's retry time (at most
+`llm.fallback_cooldown_s`). Defaults: Gemini primaries; fallback `gpt-5-nano`, except the troubleshooting agent
+(`gpt-6-luna`). Without OPENAI_API_KEY the agents are Gemini-only. Live voice, transcription, embeddings and
+screen / image reading stay Gemini-only (`gemini_*_model`).
 ```
 browser ─ message ─▶ voice agent chat session ─▶ backend POST /conversations/{id}/turns (stored)
-                     context = backend facts + GET /conversations/{id}/context (summary + recent turns) ─▶ Gemini
+                     context = POST /context/pack (context engine) + GET /conversations/{id}/context
+                               (summary + recent turns) ─▶ Gemini
                      tool calls ─▶ ConsoleToolbox ─▶ MCP dispatcher (same checks and approvals as voice)
 backend: compaction_agent every 20 min folds older turns into the summary (keeps the last 8 word for word)
 close ─▶ voice agent finishes what is in flight ─▶ POST /conversations/{id}/close ─▶ compaction_agent writes the
@@ -247,8 +263,33 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
   re-plan; T1 again (look only) → a changed localisation is written, findings + newly confident → re-plan;
   approvals waiting > 3 min → page + notice; the ticket's status every minute → closed outside MIVA is noted.
   It writes the `watch` section (graph, bridge brief, consoles' context) and applies the duplicate check's
-  defaults. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), the SRE console's
-  "MIVA notices" widget.
+  defaults. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), POST /sre/triage/dismiss-all
+  (every open notice settled the way MIVA decided it: an ambiguous one takes its default, any other is dismissed),
+  POST /sre/triage/{id}/revert (once: a dismissed notice opens again; an ambiguous one's same / new issue swap).
+  On the SRE console they are a bell in the top bar with a side panel; its History tab is GET /me/history, what
+  the signed-in person did (decisions, Dismiss all, reverts, approvals), with Revert or "Ask MIVA".
+
+## Context engine (live context for the user-facing agents)
+`miva_backend/context/`. The console agents (the SRE console's MIVA and the operator console's MIVA, by chat and by
+voice) get their live context from one place, and only the part each needs.
+```
+refresh loop (context.refresh_s = 2 s, sooner on any console event) ─▶ live picture: the SRE snapshot (incidents,
+    approvals, bridges, channels, KPIs, trend, activity) + MIVA's triage notices, always ready
+voice agent, every chat reply / push-to-talk ─▶ POST /context/pack {audience, view, query}
+    view: the SRE dashboard's widgets + range (+ "notices" when the panel is open), or the operator's selected /
+          alarmed channels; the incident the person has open
+    query: what the person just typed (matched by code, never obeyed)
+engine ─▶ policies/context_profiles.yaml for the audience:
+    always      summary + the open-incident index (so "what is open?" is never answered blind)
+    on_screen   the sections behind the widgets on the person's dashboard
+    on_mention  words in the message ("approval", "bridge", "mttr", ...)
+    focus       detail for incidents (INC-…) and channels (CH-…) named or open on screen
+    allowed     the ceiling per audience (the operator's MIVA never gets approvals, KPIs or activity)
+    budget      lower-priority sections are left out first and named in `available`
+```
+Selection is deterministic code. Sections are built from MIVA's state; the voice agent fences the whole pack as
+untrusted before a model sees it. Found in the live run that motivated it: the dashboard showed three open
+incidents and the SRE console's MIVA said none (it was only given facts for the channels on the screen).
 
 ## Incident lifecycle
 1. **Detect:** simulator logs (pushed) + health (polled) → per-channel window → rule engine

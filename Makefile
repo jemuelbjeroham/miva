@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp sim sim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -41,6 +41,8 @@ neo4j:  ## Neo4j in Docker (password: NEO4J_PASSWORD in .env); browser UI on htt
 	docker compose up -d neo4j
 graph-init:  ## schema + the estate's topology (simulator inventory) into Neo4j, then counts; idempotent
 	uv run --package miva-backend python -m miva_backend.graphstore
+reset-runtime:  ## clear MIVA's runtime incidents, alarms, tickets, activity and chats (graph + Redis); knowledge, topology, users kept. ARGS=--yes skips the prompt; restart the backend after
+	uv run --package miva-backend python -m miva_backend.graphstore.reset $(ARGS)
 ingestion:
 	uv run --package miva-ingestion uvicorn miva_ingestion.main:app --reload --port 8030
 ingest-incidents:  ## FILE=... (default: the seed past tickets); DRY=1 for a dry run (no Neo4j, no Gemini)

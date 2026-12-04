@@ -17,6 +17,7 @@ dependencies = [
   "langgraph>=0.2",
   "langchain-core>=0.3",
   "langchain-google-genai>=2",
+  "langchain-openai>=1",  # OpenAI fallback models (miva_config AgentModels)
   "miva-observability",
   "networkx>=3.3",
   "google-apps-meet",

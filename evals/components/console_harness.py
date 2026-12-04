@@ -8,7 +8,7 @@ turn(s), canned tool results, and what must (and must never) happen. The agent r
   `policies/tool_access.yaml`), behind the real `ConsoleToolbox` (seat filling, channel checks, approval cards);
 - `GeminiChatModel` (google-genai, the same tool declarations as Gemini Live). The voice prompts (sre_console,
   operator_console, voice) run on Gemini Live in production, which is audio; here they run as text on
-  `gemini_chat_model`: a proxy for what the prompt makes the agent do (tool choice, honesty), not for speech.
+  `models.chat` (miva_config): a proxy for what the prompt makes the agent do (tool choice, honesty), not for speech.
 Tools are always fakes: nothing is sent anywhere. Tool outputs reach the model fenced, as in production.
 
 Metrics
@@ -89,7 +89,21 @@ def console_context(case: dict) -> str:
     facts = OperatorVoiceContext.model_validate(case["facts"]) if case.get("facts") else None
     intake = TicketIntake()
     intake.prefill(frame)
-    return brief(frame, facts, intake, SEAT)
+    return brief(frame, pack_of(facts), intake, SEAT)
+
+
+def pack_of(facts: OperatorVoiceContext | None):
+    """The golden cases' per-channel facts as the context engine would insert them (one focus section each)."""
+    from miva_contracts.context import ContextPack, ContextSection
+
+    if facts is None:
+        return None
+    sections = [
+        ContextSection(name=f"channel:{c.channel}", reason="focus", title=f"Channel {c.channel}",
+                       text=c.model_dump_json(exclude={"channel"}))
+        for c in facts.channels
+    ]  # fmt: skip
+    return ContextPack(audience="operator_console", live_at=facts.generated_at, sections=sections)
 
 
 def bridge_context(case: dict) -> str:

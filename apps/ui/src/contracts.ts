@@ -275,6 +275,28 @@ export interface TriageNotice {
   decided_by: string | null;
   decided_at: string | null;
   outcome: string | null;
+  reverted_by: string | null; // a person undid the decision (once)
+}
+
+/** POST /sre/triage/dismiss-all: every open notice settled the way MIVA decided it (ambiguous: its default). */
+export interface DismissAllResult {
+  decided: TriageNotice[];
+  skipped: string[];
+}
+
+/** GET /me/history: what the signed-in person did on the console, newest first. */
+export interface UserActivity {
+  id: string;
+  ts: string;
+  kind: "triage_decision" | "triage_revert" | "approval";
+  summary: string; // may quote an alarm summary (UNTRUSTED)
+  action: string | null;
+  via: "button" | "dismiss_all" | "revert";
+  notice_id: string | null;
+  incident_id: string | null;
+  tool: string | null;
+  revertible: boolean; // POST /sre/triage/{notice_id}/revert; otherwise the console offers "Ask MIVA"
+  reverted_at: string | null;
 }
 
 /** POST /sre/triage/{id}: the SRE's button. Who decided comes from the session. */
@@ -482,6 +504,8 @@ export interface VoiceContextFrame {
   incident_id?: string | null;
   channels?: string[]; // channels on this console (the wall)
   alarms?: ConsoleAlarm[]; // at most 20
+  widgets?: string[]; // the SRE dashboard's widgets (the context engine inserts what they show)
+  range?: TimeRange | null; // the SRE dashboard's time range
 }
 
 export type FormField = "channel" | "side" | "symptom" | "started" | "on_air" | "viewer_impact" | "tried" | "programme";

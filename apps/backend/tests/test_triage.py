@@ -206,3 +206,79 @@ def test_the_console_routes(make):
         assert r.status_code == 200 and r.json() == []
         assert c.post("/sre/triage/TRI-nope", json={"action": "dismiss"}).status_code == 409
         assert c.post("/sre/triage/TRI-nope", json={"action": "explode"}).status_code == 422
+
+
+# ------------------------------------------------------------------ dismiss all, revert, the person's history
+async def test_dismiss_all_keeps_what_miva_decided(make):
+    jev = FakeJev({**SEV_NOULS, "same_problem": 0.5, "new_symptom": 0.5})
+    async with make(jev=jev) as be:
+        first = await be.controller.on_detection(alarm("CH-04 side A: black picture detected"))
+        await settle(be)
+        await be.controller.on_detection(alarm("CH-04 side A: black detected, audio silent", rule="pl_black"))
+        decided, skipped = await be.triage.dismiss_all("console:sre-1")
+        await settle(be)
+        left = [n for n in await be.notices.store.recent() if n.status == "open"]
+    by_kind = {n.kind: n for n in decided}
+    assert by_kind["opened"].decision == "dismiss"  # the new incident stands
+    assert by_kind["ambiguous"].decision == "same"  # its default (off air: same issue)
+    assert by_kind["ambiguous"].outcome == f"attached to {first.incident_id}"
+    assert skipped == [] and left == []
+
+
+async def test_a_dismissed_notice_is_opened_again_by_revert_and_only_once(make):
+    from miva_backend.triage.desk import TriageError
+
+    async with make() as be:
+        await be.controller.on_detection(alarm("CH-04 side A: black detected on output"))
+        [n] = await be.notices.store.recent()
+        await be.triage.decide(n.id, "dismiss", "console:sre-1")
+        back = await be.triage.revert(n.id, "console:sre-1")
+        assert back.status == "open" and back.decision is None and back.reverted_by == "console:sre-1"
+        await be.triage.decide(n.id, "dismiss", "console:sre-1")
+        with pytest.raises(TriageError, match="ask MIVA"):
+            await be.triage.revert(n.id, "console:sre-1")
+
+
+async def test_reverting_same_issue_opens_the_alarm_as_a_new_incident_and_back(make, system):
+    jev = FakeJev({**SEV_NOULS, "same_problem": 0.5, "new_symptom": 0.5})
+    async with make(jev=jev) as be:
+        first = await be.controller.on_detection(alarm("CH-04 side A: black picture detected"))
+        await be.controller.on_detection(alarm("CH-04 side A: black detected, audio silent", rule="pl_black"))
+        [n] = [x for x in await be.notices.store.recent() if x.kind == "ambiguous"]
+        await be.triage.decide(n.id, "same", "console:sre-1")
+        undone = await be.triage.revert(n.id, "console:sre-1")
+        await settle(be)
+        new = await be.store.get(undone.incident_id)
+    assert undone.decision == "new" and undone.incident_id != first.incident_id and new is not None
+    assert "reverted to a new issue" in undone.outcome and new.ticket is not None
+
+
+async def test_reverting_new_issue_merges_it_back(make):
+    jev = FakeJev({**SEV_NOULS, "same_problem": 0.5, "new_symptom": 0.5})
+    async with make(jev=jev) as be:
+        first = await be.controller.on_detection(alarm("CH-04 side A: black picture detected"))
+        await be.controller.on_detection(alarm("CH-04 side A: black detected, audio silent", rule="pl_black"))
+        [n] = [x for x in await be.notices.store.recent() if x.kind == "ambiguous"]
+        opened = await be.triage.decide(n.id, "new", "console:sre-1")
+        await settle(be)
+        undone = await be.triage.revert(n.id, "console:sre-1")
+        gone = await be.store.get(opened.incident_id)
+    assert undone.decision == "same" and f"into {first.incident_id}" in undone.outcome
+    assert gone.status.value == "closed"
+
+
+def test_dismiss_all_revert_and_history_routes(make):
+    with TestClient(create_app(lambda: make(), observability=False)) as c:
+        be = c.app.state.backend
+        c.portal.call(be.controller.on_detection, alarm("CH-04 side A: black detected on output"))
+        c.portal.call(be.triage.drain)
+        r = c.post("/sre/triage/dismiss-all")
+        assert r.status_code == 200 and len(r.json()["decided"]) == 1
+        notice_id = r.json()["decided"][0]["id"]
+        [h] = c.get("/me/history").json()
+        assert h["via"] == "dismiss_all" and h["notice_id"] == notice_id and h["revertible"] is True
+        assert c.post(f"/sre/triage/{notice_id}/revert").status_code == 200
+        hist = c.get("/me/history").json()
+        assert [x["kind"] for x in hist] == ["triage_revert", "triage_decision"]
+        assert hist[1]["reverted_at"] and hist[1]["revertible"] is False
+        assert c.post(f"/sre/triage/{notice_id}/revert").status_code == 409  # it is open again: nothing to undo

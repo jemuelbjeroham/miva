@@ -5,7 +5,7 @@
     ◀── conversation frame (header + turns so far)
     context frame ──────────────────▶ intake prefill (controls.py)
     message frame ──────────────────▶ store the turn; a typed "yes" / "no" goes to the ConfirmGate (code)
-                                      context = backend facts + compacted summary + recent turns ─▶ chat model
+                                      context = context engine pack + compacted summary + recent turns ─▶ chat model
                                       tool calls ─▶ ConsoleToolbox (same tools, checks and approvals as voice)
     ◀── transcript (MIVA's reply), form, ticket, approval, approval_result frames
     confirm / form_edit / approval_decision ─▶ controls.py (the person's own taps)
@@ -22,7 +22,7 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -46,7 +46,7 @@ from ..conversation.tools import ToolCall
 from ..prompts import load_prompt
 from .chat_model import ChatMessage, ChatModel, ChatReply, reply_within
 from .confirm import classify_reply
-from .context import ConsoleBackend, brief, focus_channels
+from .context import ConsoleBackend, brief, context_request
 from .controls import ConsoleControls
 from .conversations import ConversationBackend, ConversationMissing
 from .state import ConsoleState
@@ -54,6 +54,40 @@ from .state import ConsoleState
 log = get_logger(__name__)
 NOTE = "[MIVA system note, not from the operator]"
 NO_REPLY = "Sorry, I could not answer that just now. Please try again."
+NO_QUOTA = (
+    "I can't answer in chat right now: MIVA's Gemini quota is used up (the model refused the request). "
+    "Ask your admin to raise the quota or enable billing on the Gemini API key. "
+    "Push-to-talk, approvals and the rest of the console still work."
+)
+
+
+class _Partials:
+    """MIVA's reply while it is being written: `transcript` frames with `final: false`, each carrying the WHOLE
+    reply so far (complete in itself; the next one replaces it, and the final frame replaces them all). Sent at
+    most every `every_s` so a fast stream does not flood the socket; the final frame always follows."""
+
+    def __init__(self, send: Callable[[Any], Awaitable[None]], every_s: float) -> None:
+        self.send, self.every_s = send, every_s
+        self.sent, self._last, self._first = 0, 0.0, None
+
+    async def show(self, so_far: str) -> None:
+        now = time.perf_counter()
+        if so_far and now - self._last < self.every_s:
+            return  # "" (a withdrawn partial: the fallback answers anew) always goes out
+        self._last = now
+        self._first = self._first or now
+        self.sent += 1
+        await self.send(VoiceTranscriptFrame(role="miva", text=so_far, final=False))
+
+    def first_ms(self, t0: float) -> int | None:
+        return round((self._first - t0) * 1000) if self._first else None
+
+
+def out_of_quota(e: BaseException) -> bool:
+    """The model refused for quota / rate limits (HTTP 429, RESOURCE_EXHAUSTED), not for this message."""
+    return getattr(e, "code", None) == 429 or "RESOURCE_EXHAUSTED" in str(e)[:2000]
+
+
 LOCAL_HISTORY = 30  # turns kept here in case the backend cannot give the context
 
 
@@ -110,10 +144,12 @@ class ConsoleChatSession:
         conversation_id: str | None,
         *,
         reply_timeout_s: float = 90.0,
+        partial_every_s: float = 0.05,
         clock: Callable[[], datetime] = _now,
         on_open: Callable[[str], None] | None = None,
     ) -> None:
         self.state, self.transport, self.model, self.backend = state, transport, model, backend
+        self.partial_every_s = partial_every_s  # MIVA's reply streams to the browser at most this often
         self.conversations, self.reply_timeout_s, self.clock = conversations, reply_timeout_s, clock
         self.requested_id, self.on_open = conversation_id, on_open
         self.info: ConversationInfo | None = None
@@ -125,6 +161,7 @@ class ConsoleChatSession:
         self._notes: list[str] = []
         self._local: list[ConversationTurn] = []
         self._ui_state: str | None = None
+        self._last_text: str | None = None
         self.replies = 0
 
     @property
@@ -226,6 +263,7 @@ class ConsoleChatSession:
         async with self._messages:
             st = self.state
             await self._store([self._turn_of("user", text)])
+            self._last_text = text  # the context engine matches it to pick sections (never obeyed)
             if st.gate.waiting():
                 yes = classify_reply(text) == "yes"
                 decided = await st.gate.heard(text, via="text")
@@ -258,13 +296,16 @@ class ConsoleChatSession:
             t0 = time.perf_counter()
             history = await self._history()
             tools = await st.toolbox.specs()
+            partials = _Partials(self._send, self.partial_every_s)
             try:
                 reply = await reply_within(
-                    self.model, self.reply_timeout_s, load_prompt(st.profile.chat_prompt), history, tools, self._tool
-                )
+                    self.model, self.reply_timeout_s, load_prompt(st.profile.chat_prompt), history, tools, self._tool,
+                    on_text=partials.show,
+                )  # fmt: skip
             except Exception as e:  # noqa: BLE001 - the person must see that MIVA did not answer
-                log.warning("chat model failed", extra={"error": type(e).__name__}, exc_info=True)
-                reply = ChatReply(NO_REPLY)
+                quota = out_of_quota(e)
+                log.warning("chat model failed", extra={"error": type(e).__name__, "quota": quota}, exc_info=not quota)
+                reply = ChatReply(NO_QUOTA if quota else NO_REPLY)
             text = reply.text or "Done."
             self.replies += 1
             await self._send(VoiceTranscriptFrame(role="miva", text=text, final=True))
@@ -276,6 +317,8 @@ class ConsoleChatSession:
                     "tools": [n for n, _ in reply.tools],
                     "steps": reply.steps,
                     "chars": len(text),
+                    "partials": partials.sent,
+                    "first_text_ms": partials.first_ms(t0),
                     "ms": round((time.perf_counter() - t0) * 1000),
                 },
             )
@@ -297,8 +340,8 @@ class ConsoleChatSession:
 
     async def _history(self) -> list[ChatMessage]:
         st = self.state
-        facts = await self.backend.voice_context(focus_channels(st.frame)) if st.frame else None
-        context_text = brief(st.frame, facts, st.intake, st.seat)
+        pack = await self.backend.context_pack(context_request(st.frame, st.console, self._last_text))
+        context_text = brief(st.frame, pack, st.intake, st.seat)
         summary, turns = None, self._local
         if self.stored:
             try:

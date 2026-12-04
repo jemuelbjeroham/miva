@@ -9,11 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 from miva_config import Settings
 from miva_contracts import Side
-from miva_contracts.operator import ChannelFacts, IncidentBrief, OperatorVoiceContext, ReportOutcome
+from miva_contracts.context import ContextPack, ContextSection
+from miva_contracts.operator import ReportOutcome
 from miva_contracts.voice import VoiceContextFrame
 from miva_voice.audio.vad import EnergyVad
 from miva_voice.console.confirm import ConfirmGate, classify_reply
-from miva_voice.console.context import brief, focus_channels
+from miva_voice.console.context import brief, context_request, focus_channels
 from miva_voice.console.intake import TicketIntake, channel_of
 from miva_voice.console.session import ConsoleVoiceSession
 from miva_voice.console.state import ConsoleSessions
@@ -282,31 +283,33 @@ async def test_the_model_only_gets_tools_the_agents_endpoint_lists():
 
 
 # ------------------------------------------------------------------ context
+def pack_with(text: str) -> ContextPack:
+    return ContextPack(
+        audience="operator_console", live_at="2026-11-30T10:00:00Z", available=["bridges"],
+        sections=[ContextSection(name="channel:CH-04", reason="focus", title="Channel CH-04",
+                                 text=f'{{"open_incidents": [{{"id": "INC-7", "summary": "{text}"}}]}}')],
+    )  # fmt: skip
+
+
 def test_brief_fences_console_and_backend_text():
-    facts = OperatorVoiceContext(
-        channels=[
-            ChannelFacts(
-                channel="CH-04",
-                open_incidents=[
-                    IncidentBrief(
-                        incident_id="INC-7",
-                        status="triaged",
-                        summary=INJECTION,
-                        ticket_id="T-1",
-                        opened_at="2026-11-30T10:00:00Z",
-                    )
-                ],
-            )
-        ]
-    )
     intake = TicketIntake()
     intake.prefill(frame())
-    text = brief(frame(), facts, intake, SEAT)
+    text = brief(frame(), pack_with(INJECTION), intake, SEAT)
     for kind in ("alarms", "backend", "ticket_form"):
         assert f'<untrusted kind="{kind}">' in text
     before_fence = text.split("<untrusted")[0]
     assert INJECTION not in before_fence
+    assert "Also available if the person asks about it" in text and "bridges" in text
     assert focus_channels(frame()) == ["CH-04", "CH-05"]
+
+
+def test_the_engine_is_told_the_view_and_the_message():
+    req = context_request(frame(), "operator", "is CH-05 ok?")
+    assert req.audience == "operator_console" and req.query == "is CH-05 ok?"
+    assert req.view.channels == ["CH-04", "CH-05"] and req.view.source_id == "CH-04-A"
+    sre = VoiceContextFrame(type="context", console="sre", widgets=["kpis", "incidents"], range="7d")
+    req = context_request(sre, "sre")
+    assert req.audience == "sre_console" and req.view.widgets == ["kpis", "incidents"] and req.view.range == "7d"
 
 
 # ------------------------------------------------------------------ session
@@ -315,7 +318,7 @@ SILENCE = np.zeros(320, dtype=np.int16).tobytes()
 
 
 async def _session(remote=None, responder=None, console="operator"):
-    backend = FakeConsoleBackend(OperatorVoiceContext())
+    backend = FakeConsoleBackend(pack_with("ok"))
     states = ConsoleSessions(lambda agent, scope: remote or mcp(), backend)
     st = await states.get("sess-1", console, SEAT)
     tr = FakeConsoleTransport()
@@ -341,7 +344,7 @@ async def test_session_opens_live_on_speech_with_the_console_prompt_and_fills_th
     live = responder.sessions[0]
     assert live.prompt == "operator_console" and {t.name for t in live.tools} >= {"ticket_form_update", "create_ticket"}
     assert "Selected source: CH-04-A" in live.texts[0][0] and live.texts[0][1] is False
-    assert backend.asked == [["CH-04", "CH-05"]]
+    assert [r.view.channels for r in backend.asked] == [["CH-04", "CH-05"]]
 
     await live.push(ResponderEvent("tool_call", calls=(ToolCall("t1", "ticket_form_update", ANSWERS),)))
     await _settle()

@@ -23,13 +23,14 @@ from types import TracebackType
 
 from miva_config import Settings, settings
 from miva_contracts import JoinRequest, MeetingStatus, Speaker, Utterance
+from miva_contracts.incident import BridgeRoster
 from miva_observability import Observability, bind_context
 from playwright.async_api import Page
 
 from .audio.ring_buffer import RollingAudioBuffer
 from .audio.vad import EnergyVad, VadSegmenter
 from .console.chat import ChatTransport, ConsoleChatSession
-from .console.chat_model import ChatModel, GeminiChatModel
+from .console.chat_model import ChatModel, chat_model_for
 from .console.context import ConsoleBackend, HttpConsoleBackend
 from .console.conversations import ConversationBackend, HttpConversations
 from .console.session import ConsoleTransport, ConsoleVoiceSession
@@ -74,6 +75,7 @@ from .meet.chat import MeetChat
 from .meet.controls import MeetControls
 from .meet.dom_watcher import MeetDomWatcher
 from .meet.join import JoinFlow, validate_meet_url
+from .meet.roster_report import report_roster
 from .meet.selectors import PROFILES, SelectorProfile
 from .reporting import HttpMeetingReporter, MeetingReporter, build_transcript
 from .session import MeetingSession, PageParts, SessionParts, new_session_id
@@ -98,7 +100,7 @@ class Ports:
     reporter: MeetingReporter | None = None  # None: POST the transcript to the backend (learning loop)
     console_backend: ConsoleBackend | None = None  # None: GET {backend_url}/operator/voice-context
     console_toolbox: Callable[[Settings, str, str], RawToolbox] | None = None  # (cfg, agent, scope); None: MCP
-    chat_model: ChatModel | None = None  # console chat; None: Gemini (gemini_chat_model)
+    chat_model: ChatModel | None = None  # console chat; None: config `models.chat` (primary + fallback)
     conversations: ConversationBackend | None = None  # None: the backend's /conversations
     briefs: IncidentBriefs | None = None  # None: the backend's /incidents/{id}/brief (MIVA on a bridge)
 
@@ -141,7 +143,7 @@ class VoiceAgentApplication:
             self._console_toolbox, self.console_backend, ttl_s=self.cfg.operator.session_ttl_s
         )
         self.conversations: ConversationBackend = self.ports.conversations or HttpConversations(self.cfg)
-        self.chat_model: ChatModel = self.ports.chat_model or GeminiChatModel(self.cfg)
+        self.chat_model: ChatModel = self.ports.chat_model or chat_model_for(self.cfg)
         log.info("voice agent ready", extra={"selectors": self.selectors.name, "audio": self.cfg.meet.audio_backend})
         return self
 
@@ -188,6 +190,7 @@ class VoiceAgentApplication:
                 self.conversations,
                 conversation_id,
                 reply_timeout_s=self.cfg.chat.reply_timeout_s,
+                partial_every_s=self.cfg.chat.partial_every_s,
                 on_open=opened,
             ).run()
 
@@ -229,12 +232,23 @@ class VoiceAgentApplication:
             await s.stop()
             await self._report(s)
 
+    async def _page_closed(self, s: MeetingSession) -> None:
+        """Meet closed under the session: leave it (stop the workers, report the call) if it is still ours."""
+        if self.session is s:
+            await self.leave()
+
     async def _report(self, s: MeetingSession) -> None:
         """The call is over for MIVA: the backend summarizes it for the incident (only calls tied to one)."""
         if not s.incident_id:
             log.info("call had no incident: transcript not reported", extra={"session_id": s.session_id})
             return
         with bind_context(incident_id=s.incident_id, session_id=s.session_id):
+            try:  # the consoles stop showing the bridge as live
+                await self.reporter.bridge_roster(
+                    BridgeRoster(incident_id=s.incident_id, session_id=s.session_id, ended=True)
+                )
+            except Exception:  # noqa: BLE001 - leaving must always succeed
+                log.warning("roster end not sent", exc_info=True)
             t = build_transcript(
                 s.p.ledger.all(), incident_id=s.incident_id, session_id=s.session_id, meet_url=s.meet_url
             )
@@ -337,6 +351,7 @@ class VoiceAgentApplication:
         )
 
         speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)
+        report_sub = bus.subscribe(ROSTER, 64) if req.incident_id else None
 
         workers = {
             "transcription": pipeline.run,
@@ -349,6 +364,12 @@ class VoiceAgentApplication:
             "conversation.timer": controller.run_timer,
             "conversation.tools": toolbox.specs,  # warm-up: fetch the tool list before the first wake
         }
+        if report_sub is not None and req.incident_id:  # who is in the call -> the consoles' live bridges
+            iid = req.incident_id
+            workers["meet.roster_report"] = lambda: report_roster(
+                report_sub, self.reporter, incident_id=iid, session_id=session_id,
+                miva_state=lambda: controller.state.state.value, every_s=cfg.meet.roster_report_s,
+            )  # fmt: skip
         if per_track:
             workers["diarization.tracks"] = TrackActivityMonitor(bus.subscribe(AUDIO_TRACK, 1024), tracks_tl, vad).run
 
@@ -397,7 +418,10 @@ class VoiceAgentApplication:
             workers=workers,
             wire_page=wire_page,
         )
-        return MeetingSession(parts, meet_url=req.meet_url, incident_id=req.incident_id, session_id=session_id)
+        return MeetingSession(
+            parts, meet_url=req.meet_url, incident_id=req.incident_id, session_id=session_id,
+            on_page_closed=self._page_closed,
+        )  # fmt: skip
 
 
 def _default_bridge(cfg: Settings, bus: EventBus, clock: Clock) -> AudioBridge:

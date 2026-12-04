@@ -109,6 +109,7 @@ export class MockConversations implements ConversationStore {
 export class MockChatLink implements ChatLink {
   private convCbs = new Set<(i: ConversationInfo, t: ConversationTurn[] | null) => void>();
   private replyCbs = new Set<(r: ChatReply) => void>();
+  private partialCbs = new Set<(textSoFar: string) => void>();
   private stateCbs = new Set<(s: ChatState, d?: string) => void>();
   private console: ConsoleKind = "operator";
   private id: string | null = null;
@@ -144,8 +145,10 @@ export class MockChatLink implements ChatLink {
     let reply = "";
     let widget: WidgetSpec | undefined;
     for await (const ev of this.replies[this.console].send([], text, undefined, ctx)) {
-      if (ev.type === "text") reply += ev.delta;
-      else if (ev.type === "widget") widget = ev.spec;
+      if (ev.type === "text") {
+        reply += ev.delta;
+        if (this.id === id) this.partialCbs.forEach((cb) => cb(reply)); // streamed, like the live chat
+      } else if (ev.type === "widget") widget = ev.spec;
     }
     if (this.id !== id) return; // closed or switched meanwhile
     const info = this.store.append(id, { role: "miva", text: reply });
@@ -179,6 +182,10 @@ export class MockChatLink implements ChatLink {
   onReply(cb: (r: ChatReply) => void): Unsubscribe {
     this.replyCbs.add(cb);
     return () => this.replyCbs.delete(cb);
+  }
+  onPartial(cb: (textSoFar: string) => void): Unsubscribe {
+    this.partialCbs.add(cb);
+    return () => this.partialCbs.delete(cb);
   }
   onState(cb: (s: ChatState, d?: string) => void): Unsubscribe {
     this.stateCbs.add(cb);

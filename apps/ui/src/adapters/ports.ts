@@ -20,8 +20,10 @@ import type {
   SreSnapshot,
   SummaryForReview,
   IncidentSummary,
+  DismissAllResult,
   TriageAction,
   TriageNotice,
+  UserActivity,
   AuthConfig,
   SessionInfo,
   UserCreate,
@@ -118,6 +120,9 @@ export interface ChatLink extends ConsoleCards {
   /** The conversation's header; `turns` is set when it was (re)opened, null on later header changes. */
   onConversation(cb: (info: ConversationInfo, turns: ConversationTurn[] | null) => void): Unsubscribe;
   onReply(cb: (reply: ChatReply) => void): Unsubscribe;
+  /** MIVA's reply while it is being written: the whole reply so far, each time it grows ("" = withdrawn, MIVA
+   * starts over). The final reply arrives in `onReply` and replaces it. */
+  onPartial(cb: (textSoFar: string) => void): Unsubscribe;
   onState(cb: (state: ChatState, detail?: string) => void): Unsubscribe;
 }
 
@@ -171,6 +176,12 @@ export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
   triage(signal?: AbortSignal): Promise<TriageNotice[]>;
   /** The SRE's answer to a notice (raise a ticket, same / new issue, dismiss). Who decided: the session. */
   decideTriage(noticeId: string, action: TriageAction): Promise<TriageNotice>;
+  /** Settle every open notice the way MIVA decided it. Each one lands in the person's history. */
+  dismissAllTriage(): Promise<DismissAllResult>;
+  /** Undo the person's decision on a notice (once): a dismissed one opens again; same / new issue swap. */
+  revertTriage(noticeId: string): Promise<TriageNotice>;
+  /** What the signed-in person did on the console, newest first. */
+  myHistory(signal?: AbortSignal): Promise<UserActivity[]>;
 }
 
 /** Where the SRE dashboard layout is kept (this browser now; the user's profile on the backend later). */

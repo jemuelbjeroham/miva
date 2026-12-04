@@ -29,6 +29,8 @@ class VoiceContextFrame(_Wire):
     source_id: Annotated[str | None, Field(max_length=64)] = None
     incident_id: Annotated[str | None, Field(max_length=64)] = None
     channels: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=64)  # on the wall
+    widgets: list[Annotated[str, Field(max_length=80)]] = Field(default_factory=list, max_length=40)  # SRE dashboard
+    range: Literal["1h", "24h", "7d"] | None = None  # SRE dashboard time range
     alarms: list[ConsoleAlarm] = Field(default_factory=list, max_length=20)
 
 

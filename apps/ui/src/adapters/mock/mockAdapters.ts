@@ -7,7 +7,10 @@ import type {
   ConsoleFrame,
   FormField,
   IncidentSummary,
+  DismissAllResult,
   TriageAction,
+  TriageNotice,
+  UserActivity,
   PendingAction,
   ReportOutcome,
   Severity,
@@ -27,6 +30,14 @@ const sleep = (ms: number, signal?: AbortSignal) =>
       reject(new DOMException("aborted", "AbortError"));
     });
   });
+
+/** Same rule as the backend's triage desk `revertible()`. */
+export function mockRevertible(n: TriageNotice): boolean {
+  if (n.status !== "resolved" || n.reverted_by) return false;
+  if (n.decision === "dismiss") return true;
+  if (n.kind === "ambiguous" && n.match) return n.decision === "same" || (n.decision === "new" && !!n.incident_id);
+  return false;
+}
 
 export class MockSreData implements SreDataSource {
   private state: MockState;
@@ -86,6 +97,10 @@ export class MockSreData implements SreDataSource {
   /** Sample data: the decision resolves the notice; raising a ticket / a new issue says what it opened. */
   async decideTriage(noticeId: string, action: TriageAction) {
     if (this.latencyMs) await sleep(this.latencyMs);
+    return this.decideNow(noticeId, action, "button");
+  }
+
+  private decideNow(noticeId: string, action: TriageAction, via: UserActivity["via"]): TriageNotice {
     const n = this.state.triage.find((x) => x.id === noticeId);
     if (!n) throw new Error("no such notice");
     if (n.status !== "open") throw new Error("this notice is already resolved");
@@ -96,13 +111,65 @@ export class MockSreData implements SreDataSource {
         : action === "same"
           ? `attached to ${n.match?.incident_id ?? "the open incident"}`
           : "dismissed";
-    Object.assign(n, {
-      status: "resolved", decision: action, decided_by: "console:sample", outcome,
-      decided_at: new Date(this.clock()).toISOString(), updated_at: new Date(this.clock()).toISOString(),
-    });
+    const now = new Date(this.clock()).toISOString();
+    Object.assign(n, { status: "resolved", decision: action, decided_by: "console:sample", outcome, decided_at: now, updated_at: now });
+    if (n.kind === "ambiguous" && action === "new") n.incident_id = outcome.split(";")[0].split(" ")[1];
+    this.remember(n, via);
+    this.changed(n);
+    return structuredClone(n);
+  }
+
+  private changed(n: TriageNotice) {
     const event: ConsoleEvent = { type: "triage", incident_id: n.incident_id, ts: new Date(this.clock()).toISOString() };
     this.listeners.forEach((l) => l(event));
+  }
+
+  /** The person's history (sample data: one signed-in person). */
+  history: UserActivity[] = [];
+
+  private remember(n: TriageNotice, via: UserActivity["via"]) {
+    const revert = via === "revert";
+    this.history.unshift({
+      id: `ACT-${this.seq++}`, ts: new Date(this.clock()).toISOString(),
+      kind: revert ? "triage_revert" : "triage_decision", action: n.decision, via, notice_id: n.id,
+      incident_id: n.incident_id ?? n.match?.incident_id ?? null, tool: null,
+      summary: `${revert ? "Reverted" : n.decision} · ${n.kind} notice ${n.id}${n.channel ? ` on ${n.channel}` : ""}: ${n.outcome ?? ""} · ${n.summary}`,
+      revertible: !revert && mockRevertible(n), reverted_at: null,
+    });
+  }
+
+  async dismissAllTriage(): Promise<DismissAllResult> {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    const decided: TriageNotice[] = [];
+    const skipped: string[] = [];
+    for (const n of this.state.triage.filter((x) => x.status === "open")) {
+      const action = n.kind === "ambiguous" ? n.default_action : n.actions.includes("dismiss") ? "dismiss" : null;
+      if (!action || !n.actions.includes(action)) skipped.push(n.id);
+      else decided.push(this.decideNow(n.id, action, "dismiss_all"));
+    }
+    return { decided, skipped };
+  }
+
+  async revertTriage(noticeId: string): Promise<TriageNotice> {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    const n = this.state.triage.find((x) => x.id === noticeId);
+    if (!n) throw new Error("no such notice");
+    if (!mockRevertible(n)) throw new Error("this decision can't be undone here; ask MIVA to look at it");
+    const now = new Date(this.clock()).toISOString();
+    if (n.decision === "dismiss") Object.assign(n, { status: "open", decision: null, decided_by: null, decided_at: null, outcome: null, default_at: null });
+    else if (n.decision === "same") Object.assign(n, { decision: "new", outcome: `reverted to a new issue: opened INC-${this.seq++}` });
+    else Object.assign(n, { decision: "same", outcome: `reverted to the same issue: merged ${n.incident_id} into ${n.match?.incident_id}` });
+    Object.assign(n, { reverted_by: "console:sample", updated_at: now });
+    const mine = this.history.find((a) => a.notice_id === noticeId && a.kind === "triage_decision" && !a.reverted_at);
+    if (mine) Object.assign(mine, { reverted_at: now, revertible: false });
+    this.remember(n, "revert");
+    this.changed(n);
     return structuredClone(n);
+  }
+
+  async myHistory(signal?: AbortSignal): Promise<UserActivity[]> {
+    if (this.latencyMs) await sleep(this.latencyMs, signal);
+    return structuredClone(this.history);
   }
 
   /** What the backend keeps: the approved text (sample data: it just leaves the review queue). */

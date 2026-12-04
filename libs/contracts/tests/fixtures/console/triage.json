@@ -36,6 +36,7 @@
     "decided_by": null,
     "decided_at": null,
     "outcome": null,
+    "reverted_by": null,
     "id": "TRI-0003",
     "kind": "ambiguous",
     "summary": "CH-04 side A: black detected, audio silent"
@@ -76,6 +77,7 @@
     "decided_by": null,
     "decided_at": null,
     "outcome": null,
+    "reverted_by": null,
     "id": "TRI-0002",
     "kind": "ignored",
     "summary": "CH-04 side A: playout output black"
@@ -106,6 +108,7 @@
     "decided_by": null,
     "decided_at": null,
     "outcome": null,
+    "reverted_by": null,
     "id": "TRI-0001",
     "kind": "mitigated",
     "summary": "CH-07 looks healthy again: INC-2039 mitigated"

@@ -414,3 +414,19 @@ input.sum-input { height: 36px; font-weight: 600; }
 .user-disabled { opacity: 0.6; }
 .btn-danger { background: #d9534f; border-color: #d9534f; color: #fff; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* notifications: the top-bar bell and its side panel (NotificationsPanel.tsx) */
+.btn-icon { width: 36px; padding: 0; justify-content: center; position: relative; }
+.bell-on { border-color: var(--accent); color: var(--accent); }
+.bell-badge { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--line-2); color: var(--ink); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
+.bell-badge-ask { background: #f7c76e; border-color: #f7c76e; color: var(--bg); }
+.notif { position: fixed; top: 72px; right: max(16px, env(safe-area-inset-right, 0px)); bottom: 16px; z-index: 40; width: min(440px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--line-2); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+.notif p { margin: 0; }
+.notif-head { display: flex; align-items: center; gap: 10px; }
+.notif-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
+.notif-bar { display: flex; align-items: center; gap: 10px; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+.hist { list-style: none; margin: 0; padding: 0; }
+.hist-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.hist-undone { opacity: 0.65; }
+.hist-text { overflow-wrap: anywhere; }

@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from miva_backend.agents.compaction_agent import Compaction, CompactionAgent, CompactionInput, Limits
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_config import Settings
 from miva_contracts.conversations import ConversationTurn
 
@@ -71,7 +71,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = GeminiStructured(cfg.gemini_compaction_model, cfg, role="compaction")
+        llm = build_llm(cfg.models.compaction.primary, cfg, role="compaction")
     ch = cfg.chat
     limits = Limits(ch.compaction_max_chars, ch.summary_max_chars, ch.title_max_chars, ch.description_max_chars)
     agent = CompactionAgent(llm, limits)

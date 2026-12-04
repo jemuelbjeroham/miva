@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
 
@@ -74,3 +75,25 @@ async def generate(cfg: Settings, *, model: str, **kw: Any) -> Any:
                 continue
             raise
     raise AssertionError("unreachable")
+
+
+async def generate_stream(cfg: Settings, *, model: str, **kw: Any) -> AsyncIterator[Any]:
+    """`generate_content_stream`, paced per model. A 429 before the first chunk is retried once after the delay
+    Google asks for; once chunks have been yielded a failure is raised (the caller has already shown them)."""
+    pacer = _PACERS.setdefault((model, cfg.llm.requests_per_minute), _Pacer(cfg.llm.requests_per_minute))
+    for attempt in (1, 2):
+        await pacer.wait()
+        yielded = False
+        try:
+            stream = await genai_client(cfg).aio.models.generate_content_stream(model=model, **kw)
+            async for chunk in stream:
+                yielded = True
+                yield chunk
+            return
+        except Exception as e:
+            wait = retry_after(e)
+            if not yielded and attempt == 1 and wait is not None and wait <= cfg.llm.rate_limit_wait_s:
+                log.warning("gemini rate limited: retrying once", extra={"model": model, "wait_s": round(wait, 1)})
+                await asyncio.sleep(wait)
+                continue
+            raise

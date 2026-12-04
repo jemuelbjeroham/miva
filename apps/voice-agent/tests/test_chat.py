@@ -10,7 +10,14 @@ from miva_config import Settings
 from miva_contracts.chat import CHAT_INBOUND
 from miva_contracts.conversations import ConversationTurn
 from miva_contracts.operator import ReportOutcome
-from miva_voice.console.chat import NO_REPLY, ConsoleChatSession, history_messages, tool_status
+from miva_voice.console.chat import (
+    NO_QUOTA,
+    NO_REPLY,
+    ConsoleChatSession,
+    history_messages,
+    out_of_quota,
+    tool_status,
+)
 from miva_voice.console.state import ConsoleSessions
 from miva_voice.conversation.tools import ToolSpec
 from miva_voice.main import create_app
@@ -82,7 +89,13 @@ def msg(text):
 
 
 def replies(tr):
-    return [f["text"] for f in tr.frames("transcript") if f["role"] == "miva"]
+    """MIVA's finished replies (final transcript frames)."""
+    return [f["text"] for f in tr.frames("transcript") if f["role"] == "miva" and f.get("final", True)]
+
+
+def partials(tr):
+    """MIVA's reply while it was being written (transcript frames with final: false)."""
+    return [f["text"] for f in tr.frames("transcript") if f["role"] == "miva" and f.get("final") is False]
 
 
 # ------------------------------------------------------------------ operator chat: same tools, same consent rule
@@ -332,3 +345,55 @@ def _no_auth() -> Settings:
     s = Settings(_env_file=None)
     s.auth.enabled = False  # these route tests predate sign-in: tickets are covered in test_ws_auth.py
     return s
+
+
+def test_a_quota_refusal_is_told_apart_from_other_model_failures():
+    class QuotaError(Exception):
+        code = 429
+
+    assert out_of_quota(QuotaError("429 RESOURCE_EXHAUSTED"))
+    assert out_of_quota(RuntimeError("{'error': {'status': 'RESOURCE_EXHAUSTED'}}"))
+    assert not out_of_quota(TimeoutError("slow"))
+    assert "quota" in NO_QUOTA and NO_QUOTA != NO_REPLY
+
+
+async def test_the_reply_streams_as_whole_partial_replies_then_the_final_one():
+    s, st, tr, model, *_ = await _chat([[{"text": "CH-04 looks healthy on both sides"}]])
+    s.partial_every_s = 0  # every partial goes out (no throttle) so the test sees them all
+    task = asyncio.create_task(s.run())
+    await tr.inbox.put(json.dumps(CTX))
+    await tr.inbox.put(msg("how is CH-04?"))
+    await _until(lambda: bool(replies(tr)))
+    await tr.inbox.put(None)
+    await task
+    parts = partials(tr)
+    assert parts[0] == "CH-04" and parts[-1] == "CH-04 looks healthy on both sides"
+    assert all(b.startswith(a) for a, b in zip(parts, parts[1:], strict=False))  # each one is the reply so far
+    frames = [f for f in tr.frames("transcript") if f["role"] == "miva"]
+    assert frames[-1] == {"type": "transcript", "role": "miva", "text": "CH-04 looks healthy on both sides",
+                          "final": True}  # fmt: skip
+
+
+async def test_sre_chat_asks_the_context_engine_with_the_dashboard_and_the_message():
+    """Found live: the dashboard showed three open incidents and MIVA said none (it was given no backend facts on
+    the SRE console). Every reply now asks the engine, with the widgets on screen and what the person typed."""
+    from miva_contracts.context import ContextPack, ContextSection
+
+    s, st, tr, model, _convs, _remote, backend = await _chat([[{"text": "Three are open."}]], remote=sre_mcp(),
+                                                              console="sre")  # fmt: skip
+    backend.pack = ContextPack(
+        audience="sre_console", live_at="2026-12-04T10:00:00Z",
+        sections=[ContextSection(name="incidents", reason="always", title="Open incidents (3)",
+                                 text="INC-1 | SEV2 | CH-01\nINC-2 | SEV3 | CH-04\nINC-3 | SEV3 | CH-07")],
+    )  # fmt: skip
+    task = asyncio.create_task(s.run())
+    await tr.inbox.put(json.dumps({"type": "context", "console": "sre", "widgets": ["kpis", "incidents"]}))
+    await tr.inbox.put(msg("any active incidents?"))
+    await _until(lambda: bool(replies(tr)))
+    await tr.inbox.put(None)
+    await task
+    [req] = backend.asked
+    assert req.audience == "sre_console" and req.query == "any active incidents?"
+    assert req.view.widgets == ["kpis", "incidents"]
+    context = model.calls[0]["history"][0].text
+    assert "INC-1" in context and "INC-3" in context and '<untrusted kind="backend">' in context

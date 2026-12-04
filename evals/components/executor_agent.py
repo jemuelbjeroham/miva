@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from miva_backend.agents.executor_agent import SEAT_ARGS, ExecutorAgent, _valid
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.application import tool_tiers
 from miva_config import Settings
 from miva_contracts import IncidentStatus
@@ -61,7 +61,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = GeminiStructured(cfg.gemini_executor_model, cfg, role="executor")
+        llm = build_llm(cfg.models.executor.primary, cfg, role="executor")
     agent = ExecutorAgent(None, None, waiters=None, tiers=tool_tiers(cfg), llm=llm)  # type: ignore[arg-type]
     for case in load_golden(NAME):
         if case.get("live_only") and mode == "offline":

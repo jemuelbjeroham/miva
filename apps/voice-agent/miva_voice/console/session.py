@@ -43,7 +43,7 @@ from ..audio.pcm import to_float
 from ..audio.vad import EnergyVad
 from ..conversation.responder import Responder, ResponderSession
 from ..conversation.tools import ToolCall
-from .context import ConsoleBackend, brief, focus_channels
+from .context import ConsoleBackend, brief, context_request
 from .controls import ConsoleControls
 from .state import ConsoleState
 
@@ -183,9 +183,9 @@ class ConsoleVoiceSession:
 
     async def _send_brief(self, live: ResponderSession) -> None:
         st = self.state
-        facts = await self.backend.voice_context(focus_channels(st.frame)) if st.frame else None
+        pack = await self.backend.context_pack(context_request(st.frame, st.console))
         with contextlib.suppress(Exception):
-            await live.send_text(brief(st.frame, facts, st.intake, st.seat), respond=False)
+            await live.send_text(brief(st.frame, pack, st.intake, st.seat), respond=False)
 
     async def _close_live(self, reason: str) -> None:
         live, self.live = self.live, None

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SreSnapshot, TimeRange, WidgetSpec } from "../contracts";
+import type { StoredLayout, VoiceContext } from "../adapters/ports";
 import { useAdapters, useLog } from "../state/adapters";
 import { AlertLayer, SoundToggle, useAlerts } from "./alerts";
 import {
@@ -10,6 +11,7 @@ import {
   useLayout,
   useNow,
   useSnapshot,
+  useTriage,
   useVoice,
   useVoiceApprovals,
 } from "../state/hooks";
@@ -19,7 +21,7 @@ import { CustomizePanel } from "./CustomizePanel";
 import { DEFAULT_LAYOUT, add, addCustom, move, remove, resize } from "./layout";
 import { MivaDock } from "./MivaDock";
 import { SummaryReview } from "./SummaryReview";
-import { TriageNotices } from "./TriageNotices";
+import { NotificationsBell, NotificationsPanel, type NotificationsTab } from "./NotificationsPanel";
 import { VoiceApprovals } from "./VoiceApprovals";
 import { WidgetFrame, type EditHandlers } from "./WidgetFrame";
 import { CustomWidget } from "./widgets/CustomWidget";
@@ -27,7 +29,16 @@ import { KNOWN_TYPES, WIDGETS } from "./widgets/registry";
 import type { WidgetCtx } from "./widgets/coreWidgets";
 
 const RANGES: TimeRange[] = ["1h", "24h", "7d"];
-const SRE_CONTEXT = { console: "sre" } as const;
+
+/** What the SRE's MIVA is told about the screen: the dashboard's widgets (custom ones by title), its time range, and
+ * the notifications panel when it is open. The backend's context engine inserts the live data those show. */
+export function sreContext(layout: StoredLayout, range: TimeRange, panelOpen: boolean): VoiceContext {
+  const widgets = layout.widgets
+    .filter((w) => w.type !== "add")
+    .map((w) => (w.type.startsWith("custom:") ? `custom:${layout.custom.find((c) => `custom:${c.id}` === w.type)?.title ?? "widget"}` : w.type))
+    .map((w) => w.slice(0, 80));
+  return { console: "sre", widgets: panelOpen ? [...widgets, "notices"] : widgets, range };
+}
 
 /** One-line finding for the top of the page, derived from the snapshot. */
 export function headline(s: SreSnapshot): { title: string; sub: string } {
@@ -61,11 +72,14 @@ export function SrePage() {
   const { data, error, link } = useSnapshot(range);
   const now = useNow(1000);
   const [layout, update] = useLayout(KNOWN_TYPES);
-  const chat = useConversation("sre", SRE_CONTEXT);
+  const [panel, setPanel] = useState<NotificationsTab | null>(null);
+  const context = useMemo(() => sreContext(layout, range, panel !== null), [layout, range, panel]);
+  const chat = useConversation("sre", context);
   const chats = useConversationList("sre", chat.info);
   const [closingId, setClosingId] = useState<string | null>(null);
   const voice = useVoice((t) => chat.addTurn(t));
-  useEffect(() => adapters.voice.setContext(SRE_CONTEXT), [adapters.voice]);
+  useEffect(() => adapters.voice.setContext(context), [adapters.voice, context]);
+  const triage = useTriage();
   const closeChat = useCallback(async () => {
     setClosingId(chat.info?.conversation_id ?? null);
     try {
@@ -176,6 +190,7 @@ export function SrePage() {
               </span>
             )}
             <SoundToggle {...alerts} />
+            <NotificationsBell notices={triage.data} open={panel !== null} onToggle={() => setPanel((p) => (p ? null : "notifications"))} />
             <button className={`btn ${editing ? "btn-primary" : ""}`} type="button" aria-pressed={editing} onClick={() => setEditing((e) => !e)}>
               <Widgets /> {editing ? "Done" : "Customize"}
             </button>
@@ -212,8 +227,6 @@ export function SrePage() {
           )}
 
           <VoiceApprovals cards={voiceApprovals.cards} now={now} onDecide={voiceApprovals.decide} />
-
-          <TriageNotices now={now} />
 
           <SummaryReview />
 
@@ -276,6 +289,21 @@ export function SrePage() {
           />
         )}
       </div>
+
+      {panel && (
+        <NotificationsPanel
+          now={now}
+          tab={panel}
+          onTab={setPanel}
+          onClose={() => setPanel(null)}
+          onAskMiva={(prompt) => {
+            log.info("notifications.ask_miva");
+            setPanel(null);
+            void chat.send(prompt);
+          }}
+          triage={triage}
+        />
+      )}
 
       <MivaDock
         messages={chat.messages}

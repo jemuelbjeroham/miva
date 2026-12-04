@@ -1,6 +1,6 @@
 /**
- * MIVA's triage notices on the SRE console: what the duplicate check decided about an alarm MIVA detected, and what
- * the incident watcher saw on the incidents it keeps watching.
+ * One MIVA triage notice (shown in the console's notifications panel, NotificationsPanel.tsx): what the duplicate
+ * check decided about an alarm MIVA detected, and what the incident watcher saw on the incidents it keeps watching.
  *
  *   ignored    a duplicate of an open incident: attached to it as evidence. [Raise ticket] if MIVA got it wrong.
  *   opened     a new issue: incident + ticket opened. A provisional one (nobody answered in time) offers
@@ -16,7 +16,6 @@ import type { TriageAction, TriageNotice } from "../contracts";
 import { errorMessage } from "../lib/log";
 import { hhmm } from "../lib/format";
 import { useAdapters, useLog } from "../state/adapters";
-import { useTriage } from "../state/hooks";
 
 const KIND: Record<TriageNotice["kind"], { label: string; tone: string }> = {
   ignored: { label: "Ignored as a duplicate", tone: "tone-muted" },
@@ -36,7 +35,7 @@ export function actionLabel(n: TriageNotice, a: TriageAction): string {
   return "Dismiss";
 }
 
-function NoticeCard({ n, now, onDone }: { n: TriageNotice; now: number; onDone: () => void }) {
+export function NoticeCard({ n, now, onDone }: { n: TriageNotice; now: number; onDone: () => void }) {
   const { sre } = useAdapters();
   const log = useLog();
   const [busy, setBusy] = useState<TriageAction | null>(null);
@@ -115,27 +114,5 @@ function NoticeCard({ n, now, onDone }: { n: TriageNotice; now: number; onDone: 
         </p>
       )}
     </li>
-  );
-}
-
-/** The notices widget: open ones first (they need a person), then the most recent resolved ones. */
-export function TriageNotices({ now = Date.now() }: { now?: number }) {
-  const { data, error, refresh } = useTriage();
-  if (error) return <p className="error banner" role="alert">Could not load MIVA's notices: {error}</p>;
-  if (!data?.length) return null;
-  const open = data.filter((n) => n.status === "open");
-  const shown = [...open, ...data.filter((n) => n.status === "resolved").slice(0, 3)];
-  const asks = open.filter((n) => n.kind === "ambiguous").length;
-  return (
-    <section className="widget tri-widget" role="region" aria-label="MIVA notices">
-      <h2 className="widget-title">
-        MIVA notices{asks > 0 && <span className="pill s2"> {asks} need{asks === 1 ? "s" : ""} you</span>}
-      </h2>
-      <ul className="tri-list">
-        {shown.map((n) => (
-          <NoticeCard key={n.id} n={n} now={now} onDone={refresh} />
-        ))}
-      </ul>
-    </section>
   );
 }

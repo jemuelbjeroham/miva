@@ -198,7 +198,7 @@ export function seedState(now: number = Date.now()): MockState {
     status: "open", created_at: iso(now, minAgo), updated_at: iso(now, minAgo), detector: null, channel: null,
     side: null, severity: null, incident_id: null, ticket_id: null, match: null, candidates: [], confidence: null,
     reasons: [], count: 1, actions: ["dismiss"], default_action: null, default_at: null, decision: null,
-    decided_by: null, decided_at: null, outcome: null, ...n,
+    decided_by: null, decided_at: null, outcome: null, reverted_by: null, ...n,
   });
   const match = (incident_id: string, summary: string, score: number, source: TriageMatch["source"]): TriageMatch => ({
     incident_id, ticket_id: "T-1042", channel: "CH-04", severity: "SEV1", summary, score, source, reasons: [],

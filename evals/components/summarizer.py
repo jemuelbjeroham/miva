@@ -12,7 +12,7 @@ offline = template draft (no model): only the safety checks are meaningful; cont
 
 from __future__ import annotations
 
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.agents.summarizer import Summarizer
 from miva_backend.orchestrator.policy import Policy
 from miva_backend.state.store import MemoryStateStore
@@ -52,11 +52,11 @@ def score(s: IncidentSummary, exp: dict, mode: Mode) -> dict[str, bool]:
 
 async def evaluate(mode: Mode, cfg: Settings) -> Report:
     report = Report(NAME, mode)
-    policy = Policy.load(cfg.policy_dir)
+    policy = Policy.load(cfg.policy_dir, local_people=False)
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = GeminiStructured(cfg.gemini_summarizer_model, cfg, role="summarizer")
+        llm = build_llm(cfg.models.summarizer.primary, cfg, role="summarizer")
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

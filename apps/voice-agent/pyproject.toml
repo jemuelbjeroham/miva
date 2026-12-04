@@ -21,6 +21,7 @@ dependencies = [
   "pyyaml>=6",
   "langchain-core>=0.3",
   "langchain-google-genai>=2",
+  "openai>=2",  # console chat fallback model (miva_config AgentModels.chat)
 ]
 
 [tool.uv.sources]

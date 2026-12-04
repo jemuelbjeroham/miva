@@ -78,13 +78,15 @@ class AbsenceRule(_RuleBase):
 
 
 class DisagreementRule(_RuleBase):
-    """One system reports a fault (`claim`) while another reports healthy (`contradiction`) in the window."""
+    """One system reports a fault (`claim`) while another reports healthy (`contradiction`) in the window, on at
+    least `min_count` of the claims (so a moment of real black in the programme, a fade, is not a probe fault)."""
 
     kind: Literal["disagreement"] = "disagreement"
     claim_system: str
     claim: dict[str, float | int | str | bool]
     contradiction_system: str
     contradiction: dict[str, float | int | str | bool]
+    min_count: Annotated[int, Field(ge=1, le=1000)] = 1
 
 
 DetectionRule = Annotated[
@@ -381,6 +383,18 @@ class MeetingTranscript(_Strict):
     started_at: datetime | None = None
     ended_at: datetime = Field(default_factory=_now)
     utterances: list[Utterance] = Field(default_factory=list, max_length=5000)
+
+
+class BridgeRoster(_Strict):
+    """POST /meetings/roster (voice agent -> backend) while MIVA is on a bridge: who is in the call now, sent when it
+    changes and as a heartbeat; `ended` when MIVA leaves. Names are Meet display names (UNTRUSTED)."""
+
+    incident_id: str
+    session_id: str
+    participants: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=100)
+    miva_state: Literal["listening", "thinking", "speaking"] = "listening"
+    ended: bool = False
+    ts: datetime = Field(default_factory=_now)
 
 
 Line = Annotated[str, Field(max_length=300)]

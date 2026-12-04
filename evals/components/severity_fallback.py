@@ -11,7 +11,7 @@ offline = no model: the rule floor only (nothing to measure; errors only).
 
 from __future__ import annotations
 
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.classifiers.severity import _RANK, SeverityClassifier
 from miva_config import Settings
 from miva_contracts import Severity
@@ -27,7 +27,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     gem = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        gem = GeminiStructured(cfg.gemini_severity_model, cfg, role="severity")
+        gem = build_llm(cfg.models.severity.primary, cfg, role="severity")
     clf = SeverityClassifier(None, gem, yes=cfg.jev_yes, no=cfg.jev_no)  # no Jev: Gemini decides
     for case in load_golden("severity"):
         exp = case["expect"]

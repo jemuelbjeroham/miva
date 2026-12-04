@@ -37,7 +37,7 @@ Settings come from `VITE_*` build variables ([src/config.ts](src/config.ts)). No
 
 | Variable | Default |
 |---|---|
-| `VITE_DATA_SOURCE` | `mock` (`live` switches every port to the HTTP/WS adapters) |
+| `VITE_DATA_SOURCE` | `live` (default: every port on the HTTP/WS adapters); `mock` = sample data for offline demos and tests |
 | `VITE_BACKEND_URL` | `http://localhost:8000` |
 | `VITE_VOICE_URL` | `http://localhost:8010` |
 | `VITE_LOG_LEVEL` | `debug` in mock, `info` in live (`debug`, `info`, `warn`, `error`) |
@@ -64,7 +64,7 @@ mirrored field for field in [src/contracts.ts](src/contracts.ts). The fixture ch
 | Route | Request → reply |
 |---|---|
 | `GET /sre/overview?range=1h\|24h\|7d` | → `SreSnapshot` |
-| `POST /sre/approvals/{token}` | `ApprovalDecision` → 204 |
+| `POST /sre/executor/approvals/{token}` | `ApprovalDecision` → `ActionResult` (the executor action waiting on it) |
 | `GET /sre/summaries` | → `SummaryForReview[]` (drafted after a bridge call) |
 | `POST /sre/summaries/{incident_id}` | `SummaryDecision` (the summary as approved, edited or not) → 200 |
 | `GET /operator/overview?layout=<id>` | → `OperatorSnapshot` (seat, multiviewer, layout, approvals, bridges) |
@@ -80,7 +80,9 @@ Voice agent `WS /voice/{session}` (frames: `VoiceOutFrame` / `VoiceInFrame` in `
 - **Browser → agent:**
   - binary PCM16 LE mono at 16 kHz, in 20 ms frames
   - `{"type":"context","console":"operator","source_id":…,"channels":[…],"alarms":[…]}`: first frame, and again
-    whenever the selection, the wall or its alarms change (at most 20 alarms, selected source first)
+    whenever the selection, the wall or its alarms change (at most 20 alarms, selected source first). The SRE
+    console sends `{"type":"context","console":"sre","widgets":[…],"range":"24h"}`: the dashboard's widgets (plus
+    `notices` while the notifications panel is open), so the backend's context engine inserts what they show
   - `{"type":"stop"}` ends the turn
   - `{"type":"confirm","accept":true|false}`: Send / Cancel on the ticket card (works with the mic off: a short
     control-only socket carries the tap)

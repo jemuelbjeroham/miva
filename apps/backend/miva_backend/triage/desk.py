@@ -14,6 +14,13 @@ SRE decisions (POST /sre/triage/{id}; who decided comes from the session, never 
     opened (provisional) + new -> confirmed: start the bridge if severity policy wants one
     opened (provisional) + same -> close it as a duplicate of the match and attach its alarm there
     any + dismiss            -> resolved
+Dismiss all (POST /sre/triage/dismiss-all): every open notice settled the way MIVA decided it: an ambiguous one takes
+its default answer, any other is dismissed (what MIVA did stands).
+Revert (POST /sre/triage/{id}/revert), once per notice:
+    dismissed                -> open again, with its buttons (nothing had happened)
+    ambiguous, same          -> open the alarm as a new incident (+ ticket)
+    ambiguous, new           -> merge the incident it opened back into the match
+    anything else            -> not here: the console offers to ask MIVA
 One decision at a time under the controller's lock, so two alarms never open two incidents for one fault.
 """
 
@@ -46,6 +53,23 @@ class TriageError(ValueError):
 def high_stakes(signal: Signal) -> bool:
     """On air now, or a SEV1-2 floor: an unanswered question must not leave a real outage without an incident."""
     return bool(signal.facts.get("on_air")) or signal.min_severity in (Severity.SEV1, Severity.SEV2)
+
+
+def accept_action(n: TriageNotice) -> TriageAction | None:
+    """What "Dismiss all" does with an open notice: keep MIVA's decision."""
+    if n.kind == "ambiguous":
+        return n.default_action if n.default_action in n.actions else None
+    return "dismiss" if "dismiss" in n.actions else None
+
+
+def revertible(n: TriageNotice) -> bool:
+    if n.status != "resolved" or n.reverted_by:
+        return False
+    if n.decision == "dismiss":
+        return True
+    if n.kind == "ambiguous" and n.match is not None:
+        return n.decision == "same" or (n.decision == "new" and n.incident_id is not None)
+    return False
 
 
 class TriageDesk:
@@ -228,6 +252,7 @@ class TriageDesk:
                                reasons=["nobody answered in time: opened provisionally"] if provisional else
                                [f"{by} said it is a new issue"])  # fmt: skip
             outcome = f"opened {iid}" + (" provisionally" if provisional else "")
+            n.incident_id = iid
         elif n.kind == "opened" and action == "new" and n.incident_id:
             outcome = await self._confirm(n.incident_id, by)
         elif n.kind == "opened" and action == "same" and n.incident_id and n.match is not None:
@@ -241,6 +266,64 @@ class TriageDesk:
         await self.notices.save(n)
         log.info("triage decided", extra={"notice_id": n.id, "kind": n.kind, "action": action, "by": by,
                                            "outcome": outcome})  # fmt: skip
+        return n
+
+    async def dismiss_all(self, by: str) -> tuple[list[TriageNotice], list[str]]:
+        """Settle every open notice the way MIVA decided it (see the module doc)."""
+        decided, skipped = [], []
+        for n in await self.notices.store.recent(self.cfg.keep_notices):
+            if n.status != "open":
+                continue
+            action = accept_action(n)
+            if action is None:
+                skipped.append(n.id)
+                continue
+            try:
+                decided.append(await self.decide(n.id, action, by))
+            except TriageError as e:
+                log.warning("dismiss all: notice skipped", extra={"notice_id": n.id, "error": str(e)})
+                skipped.append(n.id)
+        log.info("dismiss all", extra={"by": by, "decided": len(decided), "skipped": len(skipped)})
+        return decided, skipped
+
+    async def revert(self, notice_id: str, by: str) -> TriageNotice:
+        n = await self.notices.store.get(notice_id)
+        if n is None:
+            raise TriageError("no such notice")
+        if not revertible(n):
+            raise TriageError("this decision can't be undone here; ask MIVA to look at it")
+        c = self.controller
+        if n.decision == "dismiss":
+            n.status, n.decision, n.decided_by, n.decided_at, n.outcome = "open", None, None, None, None
+            n.default_at = None  # a person is looking at it again: no automatic answer
+            outcome = "opened again"
+        elif n.decision == "same":
+            signal = await self.notices.store.signal(notice_id)
+            if signal is None:
+                raise TriageError("the alarm behind this notice is no longer stored")
+            async with c.lock:
+                iid = await c.open_new(signal)
+            assert n.match is not None
+            await c.store.add_timeline(n.match.incident_id, "triage", f"{by} split alarm {n.detector} into {iid}")
+            await self._opened(signal, iid, None, reasons=[f"{by} reverted 'same issue': a new issue"],
+                               force_ticket=True)  # fmt: skip
+            n.decision, n.incident_id = "new", iid
+            outcome = f"reverted to a new issue: opened {iid}"
+        else:  # ambiguous, new: merge back
+            assert n.match is not None and n.incident_id is not None
+            await c.merge_into(n.incident_id, n.match.incident_id, by)
+            signal = await self.notices.store.signal(notice_id)
+            if signal is not None:
+                async with c.lock:
+                    await c.attach(n.match.incident_id, signal)
+            outcome = f"reverted to the same issue: merged {n.incident_id} into {n.match.incident_id}"
+            n.decision = "same"
+        n.reverted_by, n.updated_at = by, self.clock()
+        if n.status == "resolved":
+            n.outcome = outcome
+        await self.notices.save(n)
+        log.warning("triage decision reverted", extra={"notice_id": n.id, "kind": n.kind, "by": by,
+                                                        "outcome": outcome})  # fmt: skip
         return n
 
     async def _confirm(self, incident_id: str, by: str) -> str:

@@ -218,7 +218,14 @@ class FakeReporter:
 
     def __init__(self, fail: bool = False) -> None:
         self.sent: list = []
+        self.rosters: list = []
         self.fail = fail
+
+    async def bridge_roster(self, roster) -> bool:
+        if self.fail:
+            raise ConnectionError("backend down")
+        self.rosters.append(roster)
+        return True
 
     async def meeting_ended(self, transcript) -> bool:
         if self.fail:
@@ -228,14 +235,14 @@ class FakeReporter:
 
 
 class FakeConsoleBackend:
-    """Backend facts for the console session (GET /operator/voice-context)."""
+    """The context engine for the console session (POST /context/pack): returns `pack`, records the requests."""
 
-    def __init__(self, facts=None) -> None:
-        self.facts, self.asked = facts, []
+    def __init__(self, pack=None) -> None:
+        self.pack, self.asked = pack, []
 
-    async def voice_context(self, channels):
-        self.asked.append(list(channels))
-        return self.facts
+    async def context_pack(self, req):
+        self.asked.append(req)
+        return self.pack
 
     async def decide_approval(self, token, approved):
         from miva_contracts import ActionResult
@@ -280,7 +287,7 @@ class ScriptedChatModel:
         self.fail = fail
         self.calls: list[dict] = []
 
-    async def reply(self, system, history, tools, run_tool):
+    async def reply(self, system, history, tools, run_tool, on_text=None):
         from miva_voice.console.chat_model import ChatReply
         from miva_voice.conversation.tools import ToolCall
 
@@ -296,6 +303,10 @@ class ScriptedChatModel:
                 call["results"].append(res)
             else:
                 out.text = step["text"]
+                if on_text is not None:  # streamed word by word, as a model would
+                    words = step["text"].split(" ")
+                    for n in range(1, len(words) + 1):
+                        await on_text(" ".join(words[:n]))
         out.steps = 1
         return out
 

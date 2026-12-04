@@ -7,7 +7,7 @@ reach every backend instance through Redis pub/sub (`StateStore.changes`) and ar
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from miva_contracts.console import AlertEvent, ConsoleEvent
 from miva_observability import get_logger
@@ -23,9 +23,12 @@ class EventBus:
         self.max_queue = max_queue
         self.published: int = 0
         self.dropped: int = 0
+        self.listeners: list[Callable[[Frame], None]] = []  # in-process hooks (the context engine's invalidate)
 
     def publish(self, frame: Frame) -> None:
         self.published += 1
+        for listen in self.listeners:
+            listen(frame)
         if frame.type == "alert":
             log.info("alert frame published", extra={"incident_id": frame.incident_id, "subscribers": len(self._subs)})
         for q in list(self._subs):

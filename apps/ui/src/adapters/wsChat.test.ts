@@ -78,6 +78,23 @@ describe("WsChat", () => {
     expect(sockets[1].sent.at(-1)).toEqual({ type: "approval_decision", token: "tok-1", approved: true });
   });
 
+  it("streams MIVA's reply: partial frames carry the reply so far, the final frame ends it", async () => {
+    const { chat, sockets } = link();
+    const seen: unknown[] = [];
+    chat.onPartial((t) => seen.push(["partial", t]));
+    chat.onReply((r) => seen.push(["reply", r.text]));
+    await chat.open("sre", "CONV-0123456789ab");
+    sockets[0].push({ type: "transcript", role: "miva", text: "Checking", final: false });
+    sockets[0].push({ type: "transcript", role: "miva", text: "Checking the CH-04 logs.", final: false });
+    sockets[0].push({ type: "transcript", role: "user", text: "ignored", final: false });
+    sockets[0].push({ type: "transcript", role: "miva", text: "Checking the CH-04 logs.\n\nAll clear.", final: true });
+    expect(seen).toEqual([
+      ["partial", "Checking"],
+      ["partial", "Checking the CH-04 logs."],
+      ["reply", "Checking the CH-04 logs.\n\nAll clear."],
+    ]);
+  });
+
   it("close sends the close frame and resolves with the described conversation", async () => {
     const { chat, sockets } = link();
     await chat.open("operator", "CONV-0123456789ab");

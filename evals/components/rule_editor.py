@@ -9,7 +9,7 @@ offline = the golden `reference_draft` stands in for the model: it tests the cod
 
 from __future__ import annotations
 
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.detector.engine import DetectorEngine
 from miva_backend.detector.rule_editor import RuleDraft, RuleEditor
 from miva_backend.detector.rules import load_rules
@@ -28,7 +28,7 @@ async def evaluate(mode: Mode, cfg: Settings) -> Report:
     live = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        live = GeminiStructured(cfg.gemini_rule_editor_model, cfg, role="rule_editor")
+        live = build_llm(cfg.models.rule_editor.primary, cfg, role="rule_editor")
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

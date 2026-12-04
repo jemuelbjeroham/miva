@@ -12,7 +12,7 @@ Cases with a "report" block are operator voice reports (operator desk): same cla
 
 from __future__ import annotations
 
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.classifiers import severity_questions as q
 from miva_backend.classifiers.jev_client import JevClient
 from miva_backend.classifiers.severity import _RANK, SeverityClassifier
@@ -47,7 +47,7 @@ def classifier(mode: Mode, cfg: Settings) -> tuple[SeverityClassifier, Recording
         JevClient(cfg.typesafe_api_key.get_secret_value(), cfg.typesafe_api_base, cfg.jev_model, cfg.jev_timeout_s)
     )
     gem = (
-        GeminiStructured(cfg.gemini_severity_model, cfg, role="severity")
+        build_llm(cfg.models.severity.primary, cfg, role="severity")
         if cfg.google_api_key or cfg.google_genai_use_vertexai
         else None
     )

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "ACT-105",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "kind": "triage_revert",
+    "action": null,
+    "via": "revert",
+    "notice_id": "TRI-0002",
+    "incident_id": "INC-2041",
+    "tool": null,
+    "summary": "Reverted · ignored notice TRI-0002 on CH-04:  · CH-04 side A: playout output black",
+    "revertible": false,
+    "reverted_at": null
+  },
+  {
+    "id": "ACT-104",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "kind": "triage_decision",
+    "action": "dismiss",
+    "via": "dismiss_all",
+    "notice_id": "TRI-0001",
+    "incident_id": "INC-2039",
+    "tool": null,
+    "summary": "dismiss · mitigated notice TRI-0001 on CH-07: dismissed · CH-07 looks healthy again: INC-2039 mitigated",
+    "revertible": true,
+    "reverted_at": null
+  },
+  {
+    "id": "ACT-103",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "kind": "triage_decision",
+    "action": "dismiss",
+    "via": "dismiss_all",
+    "notice_id": "TRI-0002",
+    "incident_id": "INC-2041",
+    "tool": null,
+    "summary": "dismiss · ignored notice TRI-0002 on CH-04: dismissed · CH-04 side A: playout output black",
+    "revertible": false,
+    "reverted_at": "2026-11-29T22:04:00.000Z"
+  },
+  {
+    "id": "ACT-102",
+    "ts": "2026-11-29T22:04:00.000Z",
+    "kind": "triage_decision",
+    "action": "new",
+    "via": "dismiss_all",
+    "notice_id": "TRI-0003",
+    "incident_id": "INC-100",
+    "tool": null,
+    "summary": "new · ambiguous notice TRI-0003 on CH-04: opened INC-100; ticket T-101 · CH-04 side A: black detected, audio silent",
+    "revertible": true,
+    "reverted_at": null
+  }
+]

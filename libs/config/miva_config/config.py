@@ -63,6 +63,8 @@ class MeetSettings(BaseModel):
     join_timeout_s: float = 60.0
     speaker_poll_ms: int = 150
     roster_poll_s: float = 2.0
+    roster_report_s: float = 30.0  # the roster goes to the backend on every change and at least this often
+    roster_stale_s: float = 120.0  # backend: no roster for this long -> the call's participants are unknown
 
 
 class AudioSettings(BaseModel):
@@ -358,6 +360,16 @@ class KnowledgeSettings(BaseModel):
     image_data_max_bytes: int = 1_500_000  # bigger images go to the model as their description only
 
 
+class ContextSettings(BaseModel):
+    """Context engine (backend POST /context/pack): the live picture kept ready for the user-facing agents, and how
+    much of it one reply may carry. Which sections each audience gets: policies/context_profiles.yaml."""
+
+    refresh_s: float = 2.0  # the live picture is rebuilt this often in the background (and on console events)
+    max_age_s: float = 5.0  # a pack never uses a picture older than this (rebuilt inline instead)
+    list_limit: int = 25  # rows per list section (incidents, approvals, notices, activity)
+    timeout_s: float = 2.0  # voice agent: wait this long for a pack, then answer from what the console showed
+
+
 class ChatSettings(BaseModel):
     """Console chat (voice agent WS /chat) and its conversations (backend /conversations, compaction_agent)."""
 
@@ -372,8 +384,73 @@ class ChatSettings(BaseModel):
     history_turns: int = 40  # turns shown when a conversation is opened again
     list_limit: int = 50
     max_tool_steps: int = 6  # model <-> tool round trips per chat reply
+    partial_every_s: float = 0.05  # the reply streams to the browser as it is written, at most this often
+    # OpenAI chat model reasoning with tools: "low" for the GPT-5 family (gpt-5-nano); GPT-6 models need "none"
+    openai_reasoning_effort: str = "low"
     reply_timeout_s: float = 90.0
     context_timeout_s: float = 5.0  # voice agent -> backend /conversations
+
+
+Provider = Literal["gemini", "openai"]
+
+
+class ModelChoice(BaseModel):
+    """One model at one provider. `provider` decides which client llm.py builds: "gemini" (google-genai / LangChain
+    Gemini, GOOGLE_API_KEY or Vertex) or "openai" (OpenAI API, OPENAI_API_KEY)."""
+
+    provider: Provider
+    model: str
+
+
+class AgentModel(BaseModel):
+    """An agent's model, and the model it falls back to when the primary refuses (quota / rate limit, an outage,
+    no key). `fallback: null` = no fallback: the agent degrades to its deterministic path instead."""
+
+    primary: ModelChoice
+    fallback: ModelChoice | None = None
+
+
+# OpenAI fallbacks, chosen on price (standard tier, per 1M tokens, developers.openai.com/api/docs/pricing, 2026-12):
+#   gpt-5-nano  $0.05 in / $0.40 out  (cheapest nano; gpt-5.4-nano is $0.20 / $1.25)
+#   gpt-6-luna  $0.10 in / $0.50 out  (troubleshooting; gpt-5.6-luna is $0.20 / $1.20)
+def _gemini(model: str, fallback: str | None = "gpt-5-nano") -> AgentModel:
+    return AgentModel(
+        primary=ModelChoice(provider="gemini", model=model),
+        fallback=ModelChoice(provider="openai", model=fallback) if fallback else None,
+    )
+
+
+class AgentModels(BaseModel):
+    """Every text agent's model: change an agent's model (or provider) here, or per deployment with an env var,
+    e.g. MODELS__EXECUTOR__PRIMARY__MODEL=... / MODELS__EXECUTOR__PRIMARY__PROVIDER=openai.
+    Gemini first (CLAUDE.md rule 1); OpenAI is the fallback when Gemini refuses. Verify IDs before changing:
+    https://ai.google.dev/gemini-api/docs/models and https://developers.openai.com/api/docs/models
+    Gemini-only parts (Live voice, transcription, embeddings, screen and image reading) keep their gemini_* fields."""
+
+    # severity fallback when Jev is unsettled or down
+    severity: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # meeting manager: bridge title + brief
+    meeting: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
+    # troubleshooting agent: evidence + RAG -> plan (the one agent that falls back to a larger model)
+    troubleshooting: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash", "gpt-6-luna"))
+    # executor: small, fast, follows the plan
+    executor: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
+    # summarizer: bridge transcript -> incident summary
+    summarizer: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
+    # drafts detector rule changes from chat / voice
+    rule_editor: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # compaction agent: chat turns -> summary + description
+    compaction: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
+    # scribe: reviews, runbooks, rules
+    scribe: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # console chat (operator / SRE): text, with the console's tools
+    chat: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+
+    def for_role(self, role: str) -> AgentModel:
+        m = getattr(self, role, None)
+        if not isinstance(m, AgentModel):
+            raise KeyError(f"no model configured for agent {role!r} (miva_config AgentModels)")
+        return m
 
 
 class LlmSettings(BaseModel):
@@ -387,6 +464,9 @@ class LlmSettings(BaseModel):
     # raise this on a paid key. A 429 is retried once after the delay Google asks for (at most rate_limit_wait_s).
     requests_per_minute: int = 14
     rate_limit_wait_s: float = 65.0
+    # After the primary model refuses for quota, the fallback answers and the primary rests this long at most (or
+    # less, if Google says when to retry): a used-up daily quota is not asked again on every call.
+    fallback_cooldown_s: float = 900.0
     # Thinking tokens are billed: cap them per role. 0 = as little as the model allows (thinking_level "minimal":
     # models such as gemini-3.5-flash-lite reject a budget of 0).
     thinking_budget: dict[str, int] = Field(
@@ -414,22 +494,14 @@ class Settings(BaseSettings):
     # Local Mac: Gemini Developer API with GOOGLE_API_KEY. Cloud Run sets GOOGLE_GENAI_USE_VERTEXAI=true (ADC).
     google_genai_use_vertexai: bool = False
 
-    # ---------------------------------------------------------------- Gemini models
+    # ---------------------------------------------------------------- Gemini-only models
+    # The text agents' models (Gemini first, OpenAI fallback) are in `models` (AgentModels) below.
     # Verify against https://ai.google.dev/gemini-api/docs/models (and Vertex availability) before changing.
     gemini_live_model: str = "gemini-3.8-live"  # voice agent: low-latency audio-to-audio
-    gemini_troubleshooting_model: str = "gemini-3.8-flash"  # troubleshooting agent: evidence + RAG -> plan
-    gemini_meeting_model: str = "gemini-3.5-flash-lite"  # meeting manager: bridge title + brief
-    gemini_severity_model: str = "gemini-3.8-flash"  # severity fallback when Jev is unsettled or down
-    gemini_rule_editor_model: str = "gemini-3.8-flash"  # drafts detector rule changes from chat / voice
-    gemini_summarizer_model: str = "gemini-3.5-flash-lite"  # summarizer: bridge transcript -> incident summary
-    gemini_scribe_model: str = "gemini-3.8-flash"  # scribe: reviews, runbooks, rules
-    gemini_executor_model: str = "gemini-3.5-flash-lite"  # executor: small, fast, follows the plan
     gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
     gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
     gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization
     gemini_screen_model: str = "gemini-3.8-flash"  # reads a shared-screen keyframe into text for Meet chat
-    gemini_chat_model: str = "gemini-3.8-flash"  # console chat (operator / SRE): text, with the console's tools
-    gemini_compaction_model: str = "gemini-3.5-flash-lite"  # compaction agent: chat turns -> summary + description
     gemini_image_description_model: str = "gemini-3.8-flash"  # ingestion: document image -> text for its collection
     # Local cross-encoder (no network at run time) scoring "same issue?" for duplicate tickets (ticketing.matcher)
     ticket_matcher_model: str = "cross-encoder/stsb-distilroberta-base"
@@ -467,6 +539,7 @@ class Settings(BaseSettings):
     )
 
     # ---------------------------------------------------------------- Groups
+    models: AgentModels = Field(default_factory=AgentModels)  # every text agent's model + fallback
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     tracing: TracingSettings = Field(default_factory=TracingSettings)
     meet: MeetSettings = Field(default_factory=MeetSettings)
@@ -483,6 +556,7 @@ class Settings(BaseSettings):
     ticketing: TicketingSettings = Field(default_factory=TicketingSettings)
     operator: OperatorSettings = Field(default_factory=OperatorSettings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
+    context: ContextSettings = Field(default_factory=ContextSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -496,6 +570,7 @@ class Settings(BaseSettings):
 
     # ================================================================ Secrets — from .env ONLY
     google_api_key: SecretStr | None = None  # only if google_genai_use_vertexai is False
+    openai_api_key: SecretStr | None = None  # OpenAI fallback models (`models.*.fallback`); none = no fallback
     typesafe_api_key: SecretStr | None = None
     mcp_internal_token: SecretStr | None = None  # backend -> MCP server /internal/*
     google_chat_webhook_url: SecretStr | None = None
@@ -515,6 +590,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "google_api_key",
+        "openai_api_key",
         "typesafe_api_key",
         "mcp_internal_token",
         "google_chat_webhook_url",

@@ -9,7 +9,7 @@ offline = template brief (no model).
 
 from __future__ import annotations
 
-from miva_backend.agents.llm import GeminiStructured
+from miva_backend.agents.llm import build_llm
 from miva_backend.agents.meeting_manager import MeetingManager
 from miva_backend.orchestrator.policy import Policy
 from miva_backend.state.store import MemoryStateStore
@@ -47,11 +47,11 @@ def score(brief: BridgeBrief, invitees: list[str], exp: dict) -> dict[str, bool]
 
 async def evaluate(mode: Mode, cfg: Settings) -> Report:
     report = Report(NAME, mode)
-    policy = Policy.load(cfg.policy_dir)
+    policy = Policy.load(cfg.policy_dir, local_people=False)
     llm = None
     if mode == "live":
         require_live(cfg, gemini=True)
-        llm = CapturingLLM(GeminiStructured(cfg.gemini_meeting_model, cfg, role="meeting"))
+        llm = CapturingLLM(build_llm(cfg.models.meeting.primary, cfg, role="meeting"))
     for case in load_golden(NAME):
         exp = case["expect"]
         r = CaseResult(id=case["id"], passed=False, expected=exp)

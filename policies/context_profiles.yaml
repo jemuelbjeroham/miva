@@ -1,0 +1,43 @@
+# Context engine: which live context each user-facing agent gets, and when (backend miva_backend/context/).
+#
+# Not every agent needs everything. A section is inserted into one reply's context when:
+#   always      every reply (small: counts and the open-incident index, so "what is open?" is never answered blind)
+#   on_screen   the person's console shows the matching widget / view (the SRE dashboard's widgets)
+#   on_mention  the person's message contains one of the words (lowercase substring match, code only)
+# Incident ids (INC-…) and channel ids (CH-…) named in the message, the incident the person has open and the
+# operator's selected / alarmed channels always add their detail sections ("focus"), if `focus` allows them.
+# `allowed` is the ceiling: a section not listed is never sent to that audience. Deny by default.
+# Sections that fit no rule this time are listed as "available" so the agent can ask the person to be specific.
+# `budget_chars` caps one pack; lower-priority sections (on_screen after mentioned after always) are left out first.
+
+sre_console:
+  allowed: [summary, incidents, incident, channel, approvals, bridges, channels, kpis, trend, activity, notices]
+  always: [summary, incidents]
+  on_screen:
+    kpis: [kpis]
+    bridges: [bridges]
+    activity: [activity]
+    incidents: [incidents]
+    channels: [channels]
+    trend: [trend]
+    approvals: [approvals]
+    notices: [notices]
+  on_mention:
+    approvals: [approv, waiting, reject, pending, sign off, sign-off]
+    bridges: [bridge, meet, call]
+    channels: [channel, on air, on-air, health, down, degraded]
+    kpis: [kpi, mttr, mtta, metric, how many, numbers]
+    trend: [trend, per hour, today, this week]
+    activity: [doing, activity, progress, working on, executor, step]
+    notices: [notice, notification, duplicate, triage, dismiss]
+  focus: [incident, channel]
+  budget_chars: 12000
+
+operator_console:
+  allowed: [summary, incidents, incident, channel, bridges]
+  always: [summary, incidents]
+  on_screen: {}
+  on_mention:
+    bridges: [bridge, meet, call]
+  focus: [incident, channel]
+  budget_chars: 9000

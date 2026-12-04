@@ -41,6 +41,10 @@ def build_router(dispatcher: Dispatcher, internal_token: str) -> APIRouter:
     def cancel(incident_id: str) -> dict:
         return {"cancelled": dispatcher.cancel_all(incident_id)}
 
+    @router.get("/kill-switch")
+    def kill_switch_state() -> dict:
+        return {"actions_enabled": dispatcher.actions_enabled}
+
     @router.post("/kill-switch")
     def kill_switch(enabled: bool) -> dict:
         dispatcher.actions_enabled = not enabled

@@ -35,12 +35,13 @@ async def graph():
     yield g, store, cfg
 
     async def cleanup(tx):
+        # The runs first: they are found through the test incidents deleted below.
+        await tx.run("MATCH (r:IngestionRun)-[:INGESTED]->(n) WHERE n.id STARTS WITH 'INC-TEST-' DETACH DELETE r")
         await tx.run(
-            "MATCH (n) WHERE n.id STARTS WITH 'INC-TEST-' OR n.id STARTS WITH 'TEST-DOC' "
+            "MATCH (n) WHERE n.id STARTS WITH 'INC-TEST-' OR n.id STARTS WITH 'TEST-DOC' OR n.id STARTS WITH 'T-TEST-' "
             "OR n.source_id STARTS WITH 'INC-TEST-' OR n.source_id STARTS WITH 'TEST-DOC' "
             "OR n.document_id STARTS WITH 'TEST-DOC' OR n.incident_id STARTS WITH 'INC-TEST-' DETACH DELETE n"
         )
-        await tx.run("MATCH (r:IngestionRun)-[:INGESTED]->(n) WHERE n.id STARTS WITH 'INC-TEST-' DETACH DELETE r")
 
     await g.write(cleanup)
     await g.__aexit__(None, None, None)

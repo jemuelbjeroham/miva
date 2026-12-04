@@ -10,6 +10,7 @@ import type {
   ReportOutcome,
   SummaryForReview,
   TriageNotice,
+  UserActivity,
   SourceDetail,
   SourceState,
   SreSnapshot,
@@ -136,6 +137,16 @@ export function useTriage(debounceMs = 300): LiveResource<TriageNotice[]> {
   const { sre } = useAdapters();
   const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
   return useLiveResource("sre.triage", (signal) => sre.triage(signal), subscribe, [sre], debounceMs);
+}
+
+/** What the signed-in person did on the console (refetched when a notice changes). */
+export function useMyHistory(enabled = true, debounceMs = 300): LiveResource<UserActivity[]> {
+  const { sre } = useAdapters();
+  const subscribe = useCallback<ConsoleEvents["subscribe"]>(
+    (a, b) => (enabled ? sre.subscribe((f) => f.type === "triage" && a(f), b) : () => {}),
+    [sre, enabled],
+  );
+  return useLiveResource("me.history", (signal) => (enabled ? sre.myHistory(signal) : Promise.resolve([])), subscribe, [sre, enabled], debounceMs);
 }
 
 export function useOperatorSnapshot(layoutId: string | null): LiveResource<OperatorSnapshot> {
@@ -333,6 +344,11 @@ export function useConversation(console: ConsoleKind, context?: VoiceContext) {
       }
       setBusy(false);
     });
+    // MIVA's reply while it is being written: the whole reply so far (streamed); the final reply replaces it.
+    const p = chat.onPartial((text) => {
+      const w = waiting.current;
+      if (w) patch(w.id, (m) => ({ ...m, text, streaming: true }));
+    });
     const c = chat.onState((s, d) => {
       setState(s);
       setDetail(d);
@@ -348,6 +364,7 @@ export function useConversation(console: ConsoleKind, context?: VoiceContext) {
     return () => {
       a();
       b();
+      p();
       c();
       chat.disconnect();
     };

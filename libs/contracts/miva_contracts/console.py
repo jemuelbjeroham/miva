@@ -214,12 +214,42 @@ class TriageNotice(_Wire):
     decided_by: str | None = None  # transport identity (the console seat), never from the page
     decided_at: datetime | None = None
     outcome: str | None = None  # what the decision did, e.g. "opened INC-… and ticket T-…"
+    reverted_by: str | None = None  # a person undid the decision (once; a reverted notice cannot be reverted again)
 
 
 class TriageDecision(_Wire):
     """Body of POST /sre/triage/{id}: the SRE's answer (who answered comes from the session)."""
 
     action: TriageAction
+
+
+class DismissAllResult(_Wire):
+    """POST /sre/triage/dismiss-all: every open notice settled the way MIVA decided it (an ambiguous one takes its
+    default answer, any other is dismissed, keeping what MIVA did). Each settled notice is in the person's history."""
+
+    decided: list[TriageNotice] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)  # notice ids that could not be settled (already resolved, ...)
+
+
+UserActivityKind = Literal["triage_decision", "triage_revert", "approval"]
+
+
+class UserActivity(_Wire):
+    """GET /me/history: one thing the signed-in person did on the console (newest first). Built by code from the
+    decision; `summary` may quote an alarm summary (UNTRUSTED). `revertible`: the console offers Revert
+    (POST /sre/triage/{notice_id}/revert); otherwise it offers to ask MIVA."""
+
+    id: str
+    ts: datetime
+    kind: UserActivityKind
+    summary: str
+    action: str | None = None  # the triage action or "approved" / "rejected"
+    via: Literal["button", "dismiss_all", "revert"] = "button"
+    notice_id: str | None = None
+    incident_id: str | None = None
+    tool: str | None = None  # approvals: the action's tool
+    revertible: bool = False
+    reverted_at: datetime | None = None
 
 
 # ------------------------------------------------------------------ learning loop (meeting summaries, closing)

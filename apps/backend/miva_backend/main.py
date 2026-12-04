@@ -15,6 +15,7 @@ Endpoints
 - POST /knowledge/search/incidents       <- past incidents: vector top 10 -> rerank -> top 5 + work notes, resolution
 - POST /knowledge/search/documents       <- documents: vector top 10 -> rerank -> top 5 + their images and tables
                                            (service token; `caller` = the MCP endpoint / "system", sets access levels)
+- POST /meetings/roster                <- voice agent: who is on the bridge now (changes + heartbeat; ended)
 - POST /meetings/transcript             <- voice agent, when MIVA leaves a bridge -> summarizer (202)
 - GET  /sre/triage?limit=               -> TriageNotice list, newest first: what the duplicate check and the watcher
                                            decided (ignored as a duplicate, opened, asked, mitigated, relapsed, ...)
@@ -33,6 +34,7 @@ Operator desk (MCP operator tools and the voice agent's console session; bearer 
 - POST /sre/approvals/{token}           <- Approve / Reject on the SRE console (HITL) -> MCP /internal/approvals
 
 Operator wall (the operator console; the multiviewer's sources joined with MIVA's incidents and logs):
+- GET  /sre/overview?range=1h|24h|7d     -> SreSnapshot: incidents, bridges, waiting approvals, channels, KPIs
 - GET  /operator/overview?layout=        -> OperatorSnapshot: seat, multiviewer link, layout(s), live bridges
 - GET  /operator/sources                 -> SourceState list (alarms carry the open incident on their channel)
 - GET  /operator/sources/{id}            -> SourceDetail: lip-sync / loudness history, the channel's recent log lines
@@ -103,15 +105,21 @@ from miva_contracts.console import (
     ActivityItem,
     ApprovalDecision,
     CloseIncidentRequest,
+    ConsoleEvent,
+    DismissAllResult,
     OperatorSnapshot,
     SourceDetail,
     SourceState,
     SourceStreamFrame,
+    SreSnapshot,
     SummaryDecision,
     SummaryForReview,
+    TimeRange,
     TriageDecision,
     TriageNotice,
+    UserActivity,
 )
+from miva_contracts.context import ContextPack, ContextRequest
 from miva_contracts.conversations import (
     CONVERSATION_ID_PATTERN,
     ConsoleKind,
@@ -125,6 +133,7 @@ from miva_contracts.conversations import (
 from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import (
     AlertSection,
+    BridgeRoster,
     Change,
     IncidentLiveBrief,
     IncidentReport,
@@ -167,7 +176,7 @@ from .detector.rule_editor import RuleEditorUnavailable
 from .orchestrator.controller import CloseRefused
 from .state.brief import incident_brief
 from .state.store import UnknownIncident
-from .triage.desk import TriageError
+from .triage.desk import TriageError, revertible
 
 log = get_logger(__name__)
 UNVERIFIED = "console:unverified"
@@ -470,6 +479,15 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             log.warning("document search failed", exc_info=True)
             raise HTTPException(502, "the knowledge search failed") from None
 
+    @app.post("/meetings/roster", status_code=204, dependencies=[Depends(service_token)])
+    async def meeting_roster(body: BridgeRoster, request: Request) -> None:
+        """Who is on the bridge now (voice agent): the consoles' live bridges refetch."""
+        backend = be(request)
+        await backend.rosters.put(body)
+        backend.bus.publish(ConsoleEvent(type="bridge", incident_id=body.incident_id, ts=body.ts))
+        log.info("bridge roster", extra={"incident_id": body.incident_id, "participants": len(body.participants),
+                                          "ended": body.ended, "miva_state": body.miva_state})  # fmt: skip
+
     @app.post("/meetings/transcript", status_code=202, dependencies=[Depends(service_token)])
     async def meeting_transcript(body: MeetingTranscript, request: Request) -> dict:
         log.info(
@@ -483,6 +501,10 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             raise HTTPException(404, "incident not found") from None
         return {"summarizing": started}
 
+    @app.get("/sre/overview")
+    async def sre_overview(request: Request, range: TimeRange = "24h") -> SreSnapshot:  # noqa: A002
+        return await be(request).sre_overview.snapshot(range)
+
     @app.get("/sre/summaries")
     async def summaries(request: Request) -> list[SummaryForReview]:
         return await be(request).summarizer.pending()
@@ -491,12 +513,51 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     async def triage_notices(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[TriageNotice]:
         return await be(request).notices.store.recent(limit)
 
+    async def remember(request: Request, n: TriageNotice, via: str) -> None:
+        """The decision goes into the person's own history (GET /me/history), keyed by the session's user."""
+        p = principal(request)
+        what = {"revert": "Reverted"}.get(via, f"{n.decision}")
+        await be(request).user_history.record(
+            p.user_id, kind="triage_revert" if via == "revert" else "triage_decision", action=n.decision, via=via,
+            notice_id=n.id, incident_id=n.incident_id or (n.match.incident_id if n.match else None),
+            summary=f"{what} · {n.kind} notice {n.id}{' on ' + n.channel if n.channel else ''}: {n.outcome or ''}"
+            f" · {n.summary[:160]}",
+            revertible=via != "revert" and revertible(n),
+        )  # fmt: skip
+
+    @app.post("/sre/triage/dismiss-all")
+    async def triage_dismiss_all(request: Request) -> DismissAllResult:
+        decided, skipped = await be(request).triage.dismiss_all(who(request))
+        for n in decided:
+            await remember(request, n, "dismiss_all")
+        return DismissAllResult(decided=decided, skipped=skipped)
+
+    @app.post("/sre/triage/{notice_id}/revert")
+    async def triage_revert(notice_id: str, request: Request) -> TriageNotice:
+        try:
+            n = await be(request).triage.revert(notice_id, who(request))
+        except TriageError as e:
+            raise HTTPException(409, str(e)) from None
+        await be(request).user_history.mark_reverted(principal(request).user_id, notice_id)
+        await remember(request, n, "revert")
+        return n
+
     @app.post("/sre/triage/{notice_id}")
     async def triage_decide(notice_id: str, body: TriageDecision, request: Request) -> TriageNotice:
         try:
-            return await be(request).triage.decide(notice_id, body.action, who(request))
+            n = await be(request).triage.decide(notice_id, body.action, who(request))
         except TriageError as e:
             raise HTTPException(409, str(e)) from None
+        await remember(request, n, "button")
+        return n
+
+    @app.get("/me/history")
+    async def my_history(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[UserActivity]:
+        return await be(request).user_history.recent(principal(request).user_id, limit)
+
+    @app.post("/context/pack", dependencies=[Depends(service_token)])
+    async def context_pack(body: ContextRequest, request: Request) -> ContextPack:
+        return await be(request).context_engine.pack(body)
 
     @app.post("/sre/summaries/{incident_id}")
     async def approve_summary(incident_id: str, body: SummaryDecision, request: Request) -> SummarySection:
@@ -581,10 +642,23 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         finally:
             backend.multiviewer.unsubscribe(q)
 
+    async def remember_approval(request: Request, res: ActionResult, approved: bool) -> None:
+        p = principal(request)
+        if p.user_id in ("service", UNVERIFIED):
+            return
+        verb = "Approved" if approved else "Rejected"
+        await be(request).user_history.record(
+            p.user_id, kind="approval", action="approved" if approved else "rejected", tool=res.tool,
+            summary=f"{verb} {res.tool}" + (f" ({'ran' if res.ok else 'failed: ' + (res.error or '')[:120]})"
+                                            if approved else ""),
+        )  # fmt: skip
+
     @app.post("/sre/approvals/{token}", dependencies=[Depends(service_token)])
     async def sre_approval(token: str, body: ApprovalDecision, request: Request) -> ActionResult:
         log.info("approval decision received", extra={"approved": body.approved, "by": who(request)})
-        return await be(request).approval_relay.decide(token, body.approved, speaker(request))
+        res = await be(request).approval_relay.decide(token, body.approved, speaker(request))
+        await remember_approval(request, res, body.approved)
+        return res
 
     # ------------------------------------------------------------------ console chat conversations
     def _missing() -> HTTPException:
@@ -680,7 +754,9 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         if not backend.waiters.known(token):  # the browser may only decide what the executor is waiting on
             raise HTTPException(404, "no executor action is waiting on that approval")
         log.info("executor approval decision received", extra={"approved": body.approved, "by": who(request)})
-        return await backend.approval_relay.decide(token, body.approved, speaker(request))
+        res = await backend.approval_relay.decide(token, body.approved, speaker(request))
+        await remember_approval(request, res, body.approved)
+        return res
 
     @app.websocket("/activity/stream")
     async def activity_stream(ws: WebSocket) -> None:
