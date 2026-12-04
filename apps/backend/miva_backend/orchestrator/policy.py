@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from miva_config.people import load_people
 from miva_contracts import FaultDomain, Severity, Team
 from miva_observability import get_logger
 
@@ -57,10 +58,13 @@ class Policy:
     people: list[dict] = field(default_factory=list)
 
     @classmethod
-    def load(cls, policy_dir: Path) -> Policy:
+    def load(cls, policy_dir: Path, *, local_people: bool = True) -> Policy:
+        """`local_people=False`: only the committed people.yaml (evals and tests: results must not depend on
+        who is in this machine's people.local.yaml)."""
         sev = yaml.safe_load((policy_dir / "severity.yaml").read_text())["levels"]
         routing = yaml.safe_load((policy_dir / "routing.yaml").read_text())
-        people = yaml.safe_load((policy_dir / "people.yaml").read_text()).get("people", [])
+        # + people.local.yaml (untracked: real people)
+        people = load_people(policy_dir / "people.yaml", include_local=local_people)["people"]
         levels = {
             Severity(k): LevelPolicy(
                 page=bool(v.get("page")),

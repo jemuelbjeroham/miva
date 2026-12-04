@@ -3,7 +3,7 @@ name = "miva-config"
 version = "0.1.0"
 description = "MIVA configuration: checked-in settings (config.py) + secrets from .env."
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7", "pydantic-settings>=2.3"]
+dependencies = ["pydantic>=2.7", "pydantic-settings>=2.3", "pyyaml>=6"]
 
 [build-system]
 requires = ["hatchling"]

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
+from miva_config.people import load_people
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +27,7 @@ class PeopleDirectory:
 
     @classmethod
     def from_file(cls, path: Path) -> PeopleDirectory:
-        data = yaml.safe_load(Path(path).read_text())
+        data = load_people(Path(path))  # people.yaml + the untracked people.local.yaml (real people)
         people = [Person(p["email"], p["display_name"], p["role"], tuple(p.get("aliases", ()))) for p in data["people"]]
         return cls(people, data.get("meeting_domain"))
 

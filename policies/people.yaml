@@ -1,5 +1,6 @@
 # SIMULATED people directory. Maps a Meet / console identity to a role in roles.yaml.
-# Never put real names or employer addresses here. Display names must be unique.
+# Never put real names or employer addresses here (the repo is public). Display names must be unique.
+# Real people for a deployment go in policies/people.local.yaml (gitignored), merged over this file by email.
 meeting_domain: example.com     # Meet bridges are created domain-restricted to this domain
 people:
   - { email: asha@example.com,  display_name: Asha Rao,      role: shift_lead,          aliases: [Asha] }

@@ -20,3 +20,6 @@ logs/
 sim/broadcast-simulator/media/.cache/
 sim/broadcast-simulator/media/library/
 sim/broadcast-simulator/media/.live/
+
+# Real people (bridge invites, on-call): never in the public repo. See miva_config/people.py
+policies/people.local.yaml
