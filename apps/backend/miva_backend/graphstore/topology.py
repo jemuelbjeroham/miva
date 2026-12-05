@@ -3,6 +3,9 @@
 `sync(topology, at)` MERGEs every node by id and versions the edges: an edge that is new gets `valid_from = at`; a
 current edge (valid_to null) that is no longer in the inventory gets `valid_to = at`. Nothing is deleted, so an
 incident can be analysed against the topology as it was when it happened (`load(at)`).
+Each repo owns one `scope` (the estate by default): it reads, closes and writes only that scope's edges and its own
+TopologyVersion, so a second topology in the same graph (an integration test) never closes the estate's wiring.
+Edges written before scopes existed have no `scope` property and belong to the estate.
 Labels and relationship types come from a fixed whitelist (the `Topology` contract); values are parameters.
 """
 
@@ -20,6 +23,8 @@ from neo4j import AsyncManagedTransaction
 log = get_logger(__name__)
 NODE_LABELS = ("Channel", "Path", "Component", "Probe", "Source")
 REL_TYPES = ("HAS_PATH", "INCLUDES", "FEEDS", "MONITORS")
+ESTATE = "current"  # the estate's scope; also the id of its TopologyVersion node
+IN_SCOPE = f"coalesce(r.scope, '{ESTATE}') = $scope"
 
 
 def _key(e: TopologyEdge) -> tuple[str, str, str, int | None]:
@@ -47,16 +52,17 @@ class MemoryTopologyRepo:
 
 
 class Neo4jTopologyRepo:
-    def __init__(self, graph: GraphClient) -> None:
-        self.g = graph
+    def __init__(self, graph: GraphClient, scope: str = ESTATE) -> None:
+        self.g, self.scope = graph, scope
 
     async def sync(self, topo: Topology, at: datetime) -> dict[str, int]:
         t0 = time.perf_counter()
         label_of = {n.id: n.label for n in topo.nodes}
         rels = "|".join(REL_TYPES)
         current = await self.g.read(
-            f"MATCH (a)-[r:{rels}]->(b) WHERE r.valid_to IS NULL "
-            "RETURN a.id AS src, b.id AS dst, type(r) AS rel, r.order AS ord, elementId(r) AS eid"
+            f"MATCH (a)-[r:{rels}]->(b) WHERE r.valid_to IS NULL AND {IN_SCOPE} "
+            "RETURN a.id AS src, b.id AS dst, type(r) AS rel, r.order AS ord, elementId(r) AS eid",
+            {"scope": self.scope},
         )
         have = {(r["src"], r["dst"], r["rel"], r["ord"]): r["eid"] for r in current}
         want = {_key(e): e for e in topo.edges if label_of.get(e.src) and label_of.get(e.dst)}
@@ -79,12 +85,12 @@ class Neo4jTopologyRepo:
                 assert rel in REL_TYPES and la in NODE_LABELS and lb in NODE_LABELS  # whitelisted strings only
                 await t.run(
                     f"UNWIND $rows AS e MATCH (a:{la} {{id: e.src}}), (b:{lb} {{id: e.dst}}) "
-                    f"CREATE (a)-[r:{rel} {{valid_from: $at}}]->(b) SET r.order = e.order",
-                    rows=rows, at=at,
+                    f"CREATE (a)-[r:{rel} {{valid_from: $at, scope: $scope}}]->(b) SET r.order = e.order",
+                    rows=rows, at=at, scope=self.scope,
                 )  # fmt: skip
             await t.run(
-                "MERGE (v:TopologyVersion {id: 'current'}) SET v.version = $v, v.loaded_at = $at",
-                v=topo.version, at=at,
+                "MERGE (v:TopologyVersion {id: $scope}) SET v.version = $v, v.loaded_at = $at",
+                scope=self.scope, v=topo.version, at=at,
             )  # fmt: skip
 
         await self.g.write(tx)
@@ -103,12 +109,12 @@ class Neo4jTopologyRepo:
         rels = "|".join(REL_TYPES)
         edges = await self.g.read(
             f"MATCH (a)-[r:{rels}]->(b) WHERE r.valid_from <= $at AND (r.valid_to IS NULL OR r.valid_to > $at) "
-            "RETURN a.id AS src, b.id AS dst, type(r) AS rel, r.order AS ord",
-            {"at": at},
+            f"AND {IN_SCOPE} RETURN a.id AS src, b.id AS dst, type(r) AS rel, r.order AS ord",
+            {"at": at, "scope": self.scope},
         )
         if not nodes:
             return None
-        ver = await self.g.read("MATCH (v:TopologyVersion {id: 'current'}) RETURN v.version AS v")
+        ver = await self.g.read("MATCH (v:TopologyVersion {id: $scope}) RETURN v.version AS v", {"scope": self.scope})
         out_nodes = []
         for n in nodes:
             label = next((x for x in n["labels"] if x in NODE_LABELS), None)

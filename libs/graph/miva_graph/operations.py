@@ -6,7 +6,8 @@ knowledge part (knowledge.py); one graph, one `Incident` node per incident (live
 Topology (loaded from the system of record: the simulator's /inventory/topology in dev), time-versioned:
     (:Channel)-[:HAS_PATH {side, valid_from, valid_to}]->(:Path)-[:INCLUDES {order, valid_from, valid_to}]->(:Component)
     (:Source|:Component)-[:FEEDS {valid_from, valid_to}]->(:Component)    (:Probe)-[:MONITORS {...}]->(:Component)
-    valid_to = null: the edge is current. Queries take an `at` time.
+    valid_to = null: the edge is current. Queries take an `at` time. `scope` (absent = the estate) keeps a second
+    topology in the same graph (an integration test) from closing the estate's edges.
 Observability:  (:Detector)-[:RAISED]->(:Alarm {episode})-[:ON]->(:Channel)  (:Alarm)-[:SHOWS]->(:Symptom)
                 (:Alarm)-[:OBSERVED_BY]->(:Probe)   (:Alarm)-[:PART_OF]->(:Incident)
 Incidents:      (:Incident)-[:AFFECTS]->(:Channel)  -[:HAS_SYMPTOM]->(:Symptom)  -[:ORIGINATED_AT]->(:Component)

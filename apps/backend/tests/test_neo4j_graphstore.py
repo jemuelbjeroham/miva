@@ -11,7 +11,7 @@ import pytest
 from miva_backend.graphstore.alarms import AlarmEpisode, Neo4jAlarmRepo
 from miva_backend.graphstore.durable import DurableStateStore
 from miva_backend.graphstore.neo4j_history import Neo4jIncidentHistory, action_key
-from miva_backend.graphstore.topology import Neo4jTopologyRepo
+from miva_backend.graphstore.topology import ESTATE, Neo4jTopologyRepo
 from miva_backend.state.store import MemoryStateStore
 from miva_config import settings
 from miva_contracts import FaultDomain, IncidentStatus, Severity, Side, Signal
@@ -111,7 +111,10 @@ async def test_an_incident_is_written_through_projected_and_rebuilt(graph):
 
 
 async def test_topology_edges_are_versioned_not_deleted(graph):
-    repo = Neo4jTopologyRepo(graph)
+    repo = Neo4jTopologyRepo(graph, scope="gtest-topology")  # never the estate's scope: this is the dev graph
+    estate = ("MATCH ()-[r:HAS_PATH|INCLUDES|FEEDS|MONITORS]->() WHERE r.valid_to IS NULL "
+              "AND coalesce(r.scope, $s) = $s RETURN count(r) AS n")  # fmt: skip
+    estate_before = await graph.read(estate, {"s": ESTATE})
 
     def topo(version: str, feeds: list[tuple[str, str]]) -> Topology:
         nodes = [TopologyNode(id=x, label="Component", type="encoder", name=x) for x in ("gtest-a", "gtest-b",
@@ -126,6 +129,8 @@ async def test_topology_edges_are_versioned_not_deleted(graph):
          "r.valid_to > $at) RETURN b.id AS b")  # fmt: skip
     assert await graph.read(q, {"at": T0 + timedelta(minutes=30)}) == [{"b": "gtest-b"}]  # as it was then
     assert await graph.read(q, {"at": T0 + timedelta(hours=2)}) == [{"b": "gtest-c"}]  # as it is now
+    assert (await repo.load(T0 + timedelta(hours=2))).version == "gv2"
+    assert await graph.read(estate, {"s": ESTATE}) == estate_before  # the estate's wiring is untouched
 
 
 async def test_alarm_episodes_and_changes(graph):
