@@ -5,6 +5,8 @@ LISTENING: watch FINAL transcripts for the wake word. Zero Live calls. Partials 
            interims and drops it from the final (seen live 2026-11-28). The final costs ~1 s but never lies.
 On wake  : in PARALLEL -> (a) assemble context, (b) connect Live. Then send context (+ latest keyframes),
            then the buffered audio from just before the wake word, then live meeting audio.
+Screen    : each keyframe saved WHILE engaged (a share started or changed after the wake word) is sent to Live
+            too, redacted like the wake-time ones, so MIVA sees the screen as it is now, not as it was at wake.
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
            What MIVA says (Live's output transcription) is handed to `on_reply` once per turn, so the meeting
            transcript holds both sides. MIVA's own lines never wake, stop or interrupt it.
@@ -22,12 +24,13 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Protocol
 
+from miva_contracts import KeyframeRef
 from miva_observability import bind_context, get_tracer
 
 from ..audio.ring_buffer import RollingAudioBuffer
 from ..core.bus import Subscription
 from ..core.clock import Clock
-from ..core.events import AudioChunk, PartialTranscript, UtteranceEvent
+from ..core.events import AudioChunk, KeyframeSaved, PartialTranscript, UtteranceEvent
 from .context import ContextAssembler, WakeTrigger
 from .responder import Responder, ResponderSession
 from .state import ConversationStateMachine, ConvState
@@ -62,12 +65,16 @@ class ConversationController:
         on_stop: Callable[[], Awaitable[None]] | None = None,
         on_reply: Callable[[str, datetime, datetime, bool], None] | None = None,
         toolbox: Toolbox | None = None,
+        keyframes: Subscription[KeyframeSaved] | None = None,
+        load_keyframe: Callable[[KeyframeRef], Awaitable[bytes]] | None = None,
     ) -> None:
         self.partials, self.utterances, self.audio, self.buffer = partials, utterances, audio, buffer
         self.wake, self.state, self.assembler, self.responder = wake, state, assembler, responder
         self.out, self.clock, self.output_rate, self.pre_wake_s = audio_out, clock, output_rate, pre_wake_s
         self.on_stop, self.on_reply = on_stop, on_reply
         self.toolbox: Toolbox = toolbox or NoTools()
+        self.keyframes, self.load_keyframe = keyframes, load_keyframe
+        self.frames_sent = 0
         self._tool_tasks: set[asyncio.Task] = set()
         self.tool_calls: list[tuple[ToolCall, dict]] = []  # this session's calls and results (status/debug)
         self._reply: list[str] = []  # output transcription of the current MIVA turn
@@ -84,6 +91,24 @@ class ConversationController:
             self.buffer.append(chunk)
             if self.session is not None:
                 await self.session.send_audio(chunk.pcm)
+
+    async def run_keyframes(self) -> None:
+        """New screen-share keyframes go to the open Live session; while LISTENING they wait in the store for the
+        next wake (the context assembler attaches the latest ones)."""
+        if self.keyframes is None or self.load_keyframe is None:
+            return
+        async for ev in self.keyframes:
+            session = self.session
+            if session is None:
+                continue
+            try:
+                jpg = await self.load_keyframe(ev.ref)
+                await session.send_image(jpg)
+            except Exception:  # noqa: BLE001 - one lost frame must not end the conversation
+                log.warning("keyframe not sent to Live", exc_info=True)
+                continue
+            self.frames_sent += 1
+            log.info("keyframe sent to Live", extra={"keyframe_id": ev.ref.id, "sent": self.frames_sent})
 
     async def run_partials(self) -> None:
         async for p in self.partials:

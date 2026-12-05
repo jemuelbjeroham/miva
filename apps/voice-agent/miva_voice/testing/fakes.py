@@ -81,6 +81,7 @@ class FakeResponderSession:
     prompt: str = "voice"
     texts: list[tuple[str, bool]] = field(default_factory=list)  # (text, respond)
     audio_ends: int = 0
+    images: list[bytes] = field(default_factory=list)  # screen-share frames sent while engaged
     _q: asyncio.Queue = field(default_factory=asyncio.Queue)
 
     async def send_context(self, ctx: LiveContext) -> None:
@@ -91,6 +92,9 @@ class FakeResponderSession:
 
     async def end_audio(self) -> None:
         self.audio_ends += 1
+
+    async def send_image(self, jpg: bytes) -> None:
+        self.images.append(jpg)
 
     async def push(self, *events: ResponderEvent) -> None:
         """Script Live: the test makes Live 'say' or 'hear' things (console session tests)."""

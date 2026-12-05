@@ -52,7 +52,7 @@ from .conversation.tools import McpToolbox, NoTools, Toolbox
 from .conversation.wake import WakeWordDetector
 from .core.bus import EventBus
 from .core.clock import Clock, SystemClock
-from .core.topics import ACTIVE_SPEAKERS, AUDIO_MIX, AUDIO_TRACK, PARTIAL, ROSTER, UTTERANCE
+from .core.topics import ACTIVE_SPEAKERS, AUDIO_MIX, AUDIO_TRACK, KEYFRAME, PARTIAL, ROSTER, UTTERANCE
 from .diarization.attributor import SpeakerAttributor
 from .diarization.directory import PeopleDirectory
 from .diarization.feeders import TrackActivityMonitor, feed_active_speakers, feed_roster
@@ -348,6 +348,8 @@ class VoiceAgentApplication:
             on_stop=_on_stop,
             on_reply=_on_reply,
             toolbox=toolbox,
+            keyframes=bus.subscribe(KEYFRAME, 64),
+            load_keyframe=lambda ref: store.load_for_export(ref, self.ports.redactor),
         )
 
         speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)
@@ -362,6 +364,7 @@ class VoiceAgentApplication:
             "conversation.partials": controller.run_partials,
             "conversation.utterances": controller.run_utterances,
             "conversation.timer": controller.run_timer,
+            "conversation.keyframes": controller.run_keyframes,  # the screen as it changes while engaged
             "conversation.tools": toolbox.specs,  # warm-up: fetch the tool list before the first wake
         }
         if report_sub is not None and req.incident_id:  # who is in the call -> the consoles' live bridges

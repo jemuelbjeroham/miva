@@ -17,8 +17,8 @@ from miva_voice.conversation.controller import ConversationController
 from miva_voice.conversation.state import ConversationStateMachine, ConvState
 from miva_voice.conversation.tools import ToolCall
 from miva_voice.conversation.wake import WakeWordDetector, is_stop
-from miva_voice.core.events import AudioChunk, PartialTranscript, Participant, RosterSnapshot
-from miva_voice.core.topics import AUDIO_MIX, PARTIAL, UTTERANCE
+from miva_voice.core.events import AudioChunk, KeyframeSaved, PartialTranscript, Participant, RosterSnapshot
+from miva_voice.core.topics import AUDIO_MIX, KEYFRAME, PARTIAL, UTTERANCE
 from miva_voice.diarization.roster import RosterState
 from miva_voice.keyframes.frames import Frame
 from miva_voice.keyframes.redactor import NoopRedactor
@@ -169,10 +169,11 @@ class Harness:
             audio_out=self.out,
             clock=clock,
             on_reply=self._on_reply,
+            keyframes=bus.subscribe(KEYFRAME),
+            load_keyframe=lambda ref: self.store.load_for_export(ref, NoopRedactor()),
         )
-        self.tasks = [
-            asyncio.create_task(f()) for f in (self.ctl.run_audio, self.ctl.run_partials, self.ctl.run_utterances)
-        ]
+        workers = (self.ctl.run_audio, self.ctl.run_partials, self.ctl.run_utterances, self.ctl.run_keyframes)
+        self.tasks = [asyncio.create_task(f()) for f in workers]
 
     def _on_reply(self, text, start, end, interrupted):
         assert end >= start
@@ -266,6 +267,26 @@ async def test_wake_connects_once_with_context_keyframes_and_buffered_audio(bus,
     assert s.audio_in >= 32_000, "buffered audio from the wake word onward was handed over"
     assert h.out.played, "MIVA's reply was played"
     assert h.state.state == ConvState.ENGAGED
+    h.close()
+
+
+async def test_screen_shared_after_the_wake_word_reaches_live(bus, clock, tmp_path):
+    """Live log 2026-12-05: woken at 14:23:28, share started 14:24:32, 10 keyframes saved, none reached Live."""
+    h = Harness(bus, clock, tmp_path)
+    before = h.store.save(Frame(slide(0), clock.now()), "h0")
+    bus.publish(KEYFRAME, KeyframeSaved(before))  # LISTENING: stays in the store for the next wake
+    await h.settle()
+    assert h.ctl.frames_sent == 0
+    h.audio(1.0)
+    h.say("MIVA, can you see my screen?")
+    await h.settle()
+    s = h.responder.sessions[0]
+    assert len(s.contexts[0].keyframes) == 1 and s.images == []
+    for i in (1, 2):  # the presenter changes slides while MIVA is engaged
+        bus.publish(KEYFRAME, KeyframeSaved(h.store.save(Frame(slide(i), clock.now()), f"h{i}")))
+    await h.settle()
+    assert len(s.images) == 2 and all(jpg[:2] == b"\xff\xd8" for jpg in s.images), "redacted JPEGs went to Live"
+    assert h.ctl.frames_sent == 2
     h.close()
 
 
