@@ -7,6 +7,8 @@ from pydantic import SecretStr
 SECRET_FIELDS = {
     "google_api_key",
     "openai_api_key",
+    "twilio_account_sid",
+    "twilio_auth_token",
     "typesafe_api_key",
     "mcp_internal_token",
     "google_chat_webhook_url",
