@@ -122,6 +122,9 @@ class FakeTelephony:
         self.live = [c.model_copy(update={"state": {"active": "held", "waiting": "active"}.get(c.state, c.state)})
                      for c in self.live]  # fmt: skip
 
+    async def send_tones(self, tones: str) -> None:
+        self.actions.append(f"tones {tones}")
+
     async def swap(self) -> None:
         if self.refuse:
             raise self.refuse

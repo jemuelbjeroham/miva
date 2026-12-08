@@ -21,6 +21,7 @@ MIVA ──HTTP (bearer PHONE_EDGE_TOKEN)──▶ miva_phone ──D-Bus──�
 | `hang_up_all` | `POST /calls/hangup-all` | Hangs up every call, a conference call included. |
 | `put_on_hold` | `POST /calls/hold` | Holds the active call (refused if another call is already held: that would swap). |
 | `release_on_hold` | `POST /calls/unhold` | Resumes the held call; an active call, if any, goes on hold (the phone swaps them). |
+| `send_tones` | `POST /calls/tones` `{tones}` | Keypad presses on the active call (IVR menus, extensions): 0-9, *, #, A-D. Only the count is logged. |
 | `get_missedcalls` | `GET /calls/missed?limit=10` | Missed calls, newest first (PBAP `mch`). |
 | `last_called` | `GET /calls/last` | The last number dialled from the phone (PBAP `och`). |
 | `get_contacts` | `GET /contacts?refresh=false` | The whole contacts cache (pulled from the phone first if empty). |
@@ -60,5 +61,5 @@ On the VM: `systemctl status miva-phone`, `journalctl -u miva-phone -f`. From th
 ## Not yet
 
 - MCP tools + policy entries (`actions.yaml`, `tool_access.yaml`) so MIVA's agents can call these.
-- DTMF and the event publisher (incoming call, call active, call ended).
+- The event publisher (incoming call, call active, call ended).
 - The audio bridge (SCO 8 kHz <-> Gemini Live) for two-way conversations.

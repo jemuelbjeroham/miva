@@ -86,7 +86,13 @@ class CallTarget(BaseModel):
     call_id: str | None = Field(default=None, max_length=40)
 
 
-CallAction = Literal["answer_call", "hang_up", "hang_up_all", "put_on_hold", "release_on_hold"]
+CallAction = Literal["answer_call", "hang_up", "hang_up_all", "put_on_hold", "release_on_hold", "send_tones"]
+
+
+class SendTonesRequest(BaseModel):
+    """Keypad presses during a call (IVR menus, extensions): 0-9, *, #, A-D."""
+
+    tones: str = Field(min_length=1, max_length=32, pattern=r"^[0-9*#A-Da-d]+$")
 
 
 class CallActionResult(BaseModel):

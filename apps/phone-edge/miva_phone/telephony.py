@@ -113,3 +113,9 @@ class PipeWireTelephony:
 
     async def swap(self) -> None:
         await self._gateway_call("SwapCalls")
+
+    async def send_tones(self, tones: str) -> None:
+        gw = await self.gateway()
+        if gw is None:
+            raise RuntimeError("no phone connected for calls")
+        await self.bus.call(DEST, gw, GATEWAY, "SendTones", "s", [tones])

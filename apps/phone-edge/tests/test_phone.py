@@ -250,7 +250,7 @@ def test_routes_need_the_token_and_speak_the_contracts(tmp_path):
         ops = {op["operationId"] for p in c.get("/openapi.json").json()["paths"].values() for op in p.values()}
         assert {"dial_number", "dial_contact", "get_missedcalls", "get_number", "refresh_contacts", "last_called",
                 "connect_bluetooth", "disconnect_bluetooth", "get_contacts", "answer_call", "hang_up", "hang_up_all",
-                "put_on_hold", "release_on_hold"} <= ops  # fmt: skip
+                "put_on_hold", "release_on_hold", "send_tones"} <= ops  # fmt: skip
 
 
 def test_refuses_to_start_without_a_token(tmp_path):
@@ -352,3 +352,29 @@ async def test_get_contacts_returns_the_whole_cache(tmp_path):
     assert len(pb.pulls) == 1, "served from the cache"
     await desk.get_contacts(refresh=True)
     assert len(pb.pulls) == 2
+
+
+async def test_send_tones_on_the_active_call(tmp_path):
+    desk, tel, _, _ = make_desk(tmp_path)
+    with pytest.raises(PhoneError) as e:
+        await desk.send_tones("1")
+    assert e.value.status == 404, "no active call"
+    tel.ring(state="incoming")
+    with pytest.raises(PhoneError) as e:
+        await desk.send_tones("1")
+    assert e.value.status == 404, "a ringing call is not active yet"
+    call = tel.live[0]
+    await desk.answer_call()
+    out = await desk.send_tones("12*#a")
+    assert (out.action, out.call_id) == ("send_tones", call.id) and tel.actions[-1] == "tones 12*#A"
+    with pytest.raises(PhoneError) as e:
+        await desk.send_tones("1;reboot")
+    assert e.value.status == 422
+
+
+def test_send_tones_route_validates_the_keys(tmp_path):
+    with client(tmp_path) as c:
+        assert c.post("/calls/tones", headers=AUTH, json={"tones": "9; rm"}).status_code == 422
+        assert c.post("/calls/tones", headers=AUTH, json={"tones": ""}).status_code == 422
+        r = c.post("/calls/tones", headers=AUTH, json={"tones": "1"})
+        assert r.status_code == 404 and r.json()["detail"] == "no active call to send tones to"

@@ -228,6 +228,18 @@ class PhoneDesk:
             raise PhoneError(404, "no active call to put on hold")
         return await self._do("put_on_hold", self.tel.swap, active[0].id if len(active) == 1 else None)
 
+    async def send_tones(self, tones: str) -> CallActionResult:
+        """Keypad tones on the active call (menus, extensions). Tones may be a PIN: only their count is logged."""
+        tones = tones.upper()
+        if not tones or any(t not in "0123456789*#ABCD" for t in tones):
+            raise PhoneError(422, "tones are 0-9, *, # and A-D")
+        live = await self._live()
+        active = [c for c in live if c.state == "active"]
+        if not active:
+            raise PhoneError(404, "no active call to send tones to")
+        log.info("sending tones", extra={"count": len(tones)})
+        return await self._do("send_tones", lambda: self.tel.send_tones(tones), active[0].id)
+
     async def release_on_hold(self) -> CallActionResult:
         """Resume the held call. If another call is active, that one goes on hold (the phone swaps them)."""
         live = await self._live()

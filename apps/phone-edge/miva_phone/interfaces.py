@@ -37,6 +37,10 @@ class Telephony(Protocol):
         """Answer the waiting call, putting the active one on hold (AT+CHLD=2 with a waiting call)."""
         ...
 
+    async def send_tones(self, tones: str) -> None:
+        """DTMF on the active call (AT+VTS, one tone at a time)."""
+        ...
+
     async def swap(self) -> None:
         """Hold the active call and resume the held one (AT+CHLD=2); with one call, hold or resume it."""
         ...

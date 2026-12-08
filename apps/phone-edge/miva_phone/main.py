@@ -10,6 +10,7 @@ Each route's operation id is the tool name MIVA uses.
 - POST /calls/hangup-all          hang_up_all          hang up every call (a conference call included)
 - POST /calls/hold                put_on_hold          hold the active call
 - POST /calls/unhold              release_on_hold      resume the held call (an active one swaps onto hold)
+- POST /calls/tones               send_tones           {tones}: keypad presses on the active call (0-9 * # A-D)
 - GET  /calls/missed?limit=10     get_missedcalls      missed calls, newest first
 - GET  /calls/last                last_called          the last number dialled from the phone
 - GET  /contacts?refresh=false     get_contacts         the whole contacts cache (pulled first if empty)
@@ -42,6 +43,7 @@ from miva_contracts.phone import (
     DialResult,
     PhoneCall,
     PhoneStatus,
+    SendTonesRequest,
 )
 from miva_observability import get_logger
 
@@ -110,6 +112,10 @@ def create_app(factory: Callable[[], PhoneApplication] = PhoneApplication) -> Fa
     @app.post("/calls/hold", dependencies=auth, operation_id="put_on_hold")
     async def put_on_hold(request: Request) -> CallActionResult:
         return await desk(request).put_on_hold()
+
+    @app.post("/calls/tones", dependencies=auth, operation_id="send_tones")
+    async def send_tones(req: SendTonesRequest, request: Request) -> CallActionResult:
+        return await desk(request).send_tones(req.tones)
 
     @app.post("/calls/unhold", dependencies=auth, operation_id="release_on_hold")
     async def release_on_hold(request: Request) -> CallActionResult:
