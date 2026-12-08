@@ -35,6 +35,33 @@ Rules in code (`desk.py`): the Indian-number rule, one call at a time (409), dia
 `phone_edge.dial_min_interval_s` apart (429), numbers masked in logs. MIVA's MCP server adds its own policy and
 approvals on top when the tools are wired in.
 
+## Events (`miva_phone/events/`)
+
+The phone's state as CloudEvents 1.0 from the catalogue in `libs/contracts/miva_contracts/events.py`
+(`type = com.miva.<name>`, `source = miva-edge`, `subject = call/<call_id>` or phone / contacts / history / command,
+`seq` per subject).
+
+```
+D-Bus signals ──wake──▶ watcher ──snapshot──▶ tracker (diff) ──▶ publisher ──▶ live stream  GET /events (SSE)
+desk commands ─────────────────────────────────────────────────▶ publisher ──▶ Kafka outbox (JSONL per topic)
+```
+
+- **Watcher**: PipeWire Telephony signals (session bus) and BlueZ device changes (system bus) wake it; it also polls
+  every `phone_edge.events_poll_s`. The **tracker** compares snapshots and emits phone.*, audio.*, call.* events.
+  It knows who did what from the desk's notes: `initiated_by` / `answered_by: miva`, `hung_up_by_miva`,
+  `rejected_by_miva`, `reason: requested`. Each call gets a MIVA `call_id` (the phone reuses call1, call2...); `line`
+  is the phone's id that the call routes take.
+- **Desk** events: `command.failed` (any failed command), `call.dtmf_sent`, `contacts.synced`, `history.synced`.
+- **Live stream** `GET /events?types=call.,phone.`: the `direct` events, as Server-Sent Events (`id`, `event`, `data`).
+  Reconnect with `Last-Event-ID` to replay. A client that falls behind is cut off, never waited for.
+  `GET /events/recent?limit=&type=` lists the last events of every kind.
+- **Kafka outbox** `~/.local/share/miva_phone/outbox/<topic>.jsonl` (owner-only): every event as the Kafka record it
+  will become (`topic`, `key` = call_id or subject, `headers` content-type `application/cloudevents+json`, `value` =
+  the event, `offset`). Rotated by size. No broker yet: a relay will produce these to Kafka from an offset.
+- Agent events (`agent.*`, `transcript.segment`, `call.summary_ready`) are in the catalogue; `miva-agent` emits them.
+
+Watch it live: `curl -N -H "Authorization: Bearer $PHONE_EDGE_TOKEN" http://<vm>:8050/events`.
+
 ## The VM
 
 - Debian 13 (arm64), BlueZ 5.82, PipeWire 1.4 + WirePlumber 0.5 (native HFP hands-free role, `org.pipewire.Telephony`),
@@ -61,5 +88,5 @@ On the VM: `systemctl status miva-phone`, `journalctl -u miva-phone -f`. From th
 ## Not yet
 
 - MCP tools + policy entries (`actions.yaml`, `tool_access.yaml`) so MIVA's agents can call these.
-- The event publisher (incoming call, call active, call ended).
+- A relay from the outbox to Kafka, and the events listener.
 - The audio bridge (SCO 8 kHz <-> Gemini Live) for two-way conversations.

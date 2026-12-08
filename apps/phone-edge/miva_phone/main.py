@@ -19,17 +19,21 @@ Each route's operation id is the tool name MIVA uses.
 - POST /bluetooth/connect         connect_bluetooth
 - POST /bluetooth/disconnect      disconnect_bluetooth
 - GET  /status                    phone_status         adapter, phone, telephony, audio link, calls, cache
+- GET  /events?types=call.,phone.  stream_events        live CloudEvents (SSE; direct events; Last-Event-ID replays)
+- GET  /events/recent?limit=50     recent_events        the last events of every kind (Kafka-only ones too)
 - GET  /healthz
 
 Run: python -m miva_phone   (systemd: miva-phone.service on the phone edge VM)
 """
 
+import asyncio
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from miva_contracts.events import CloudEvent, event_name
 from miva_contracts.phone import (
     BluetoothState,
     CallActionResult,
@@ -52,6 +56,15 @@ from .desk import PhoneDesk
 from .errors import PhoneError
 
 log = get_logger(__name__)
+
+
+def sse_frame(ev: CloudEvent) -> str:
+    """One Server-Sent Event: the CloudEvent as JSON, with its id (for Last-Event-ID) and type."""
+    return f"id: {ev.id}\nevent: {ev.type}\ndata: {ev.model_dump_json()}\n\n"
+
+
+def _wanted(ev: CloudEvent, prefixes: list[str] | None) -> bool:
+    return not prefixes or any(event_name(ev.type).startswith(p) for p in prefixes)
 
 
 def create_app(factory: Callable[[], PhoneApplication] = PhoneApplication) -> FastAPI:
@@ -80,6 +93,45 @@ def create_app(factory: Callable[[], PhoneApplication] = PhoneApplication) -> Fa
     @app.get("/healthz")
     def healthz() -> dict:
         return {"ok": True}
+
+    @app.get("/events", dependencies=auth, operation_id="stream_events")
+    async def stream_events(
+        request: Request, types: str | None = None, last_event_id: str | None = Header(default=None)
+    ) -> StreamingResponse:
+        pa = request.app.state.pa
+        wanted = [t.strip() for t in types.split(",") if t.strip()] if types else None
+        keepalive = pa.cfg.phone_edge.events_keepalive_s
+
+        async def frames():
+            replay, q = pa.direct.open(last_event_id)
+            try:
+                for ev in replay:
+                    if _wanted(ev, wanted):
+                        yield sse_frame(ev)
+                while True:
+                    try:
+                        ev = await asyncio.wait_for(q.get(), keepalive)
+                    except TimeoutError:
+                        if await request.is_disconnected():
+                            return
+                        yield ": keepalive\n\n"
+                        continue
+                    if ev is None:  # cut off for falling behind: reconnect with Last-Event-ID
+                        return
+                    if _wanted(ev, wanted):
+                        yield sse_frame(ev)
+            finally:
+                pa.direct.close(q)
+
+        return StreamingResponse(frames(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})  # fmt: skip
+
+    @app.get("/events/recent", dependencies=auth, operation_id="recent_events")
+    async def recent_events(
+        request: Request, limit: int = Query(default=50, ge=1, le=1000), type: str | None = None
+    ) -> list[CloudEvent]:
+        evs = [e for e in request.app.state.pa.direct.recent if _wanted(e, [type] if type else None)]
+        return evs[-limit:]
 
     @app.get("/status", dependencies=auth, operation_id="phone_status")
     async def status(request: Request) -> PhoneStatus:

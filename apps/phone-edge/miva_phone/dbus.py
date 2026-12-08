@@ -4,6 +4,7 @@ an object manager's objects. Variants are unwrapped into plain Python values. Ev
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from dbus_fast import BusType, Message, MessageType, Variant
@@ -58,6 +59,18 @@ class Dbus:
 
     async def objects(self, dest: str, path: str = "/") -> dict[str, dict[str, dict[str, Any]]]:
         return (await self.call(dest, path, OBJECTS, "GetManagedObjects"))[0]
+
+    async def subscribe(self, rule: str, on_signal: Callable[[], None]) -> None:
+        """Call `on_signal()` for every signal matching the D-Bus match rule (it only wakes; it carries nothing)."""
+        await self.call(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", [rule]
+        )
+
+        def handler(msg: Message) -> None:
+            if msg.message_type == MessageType.SIGNAL:
+                on_signal()
+
+        self.bus.add_message_handler(handler)
 
     def disconnect(self) -> None:
         self.bus.disconnect()

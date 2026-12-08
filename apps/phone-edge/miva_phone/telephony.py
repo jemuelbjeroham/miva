@@ -45,11 +45,15 @@ class PipeWireTelephony:
         return next((p for p, ifaces in sorted(objs.items()) if GATEWAY in ifaces), None)
 
     async def audio_link(self) -> str | None:
-        objs = await self._objects()
-        for ifaces in objs.values():
+        return (await self.transport())[0]
+
+    async def transport(self) -> tuple[str | None, int | None]:
+        for ifaces in (await self._objects()).values():
             if TRANSPORT in ifaces:
-                return str(ifaces[TRANSPORT].get("State") or "") or None
-        return None
+                t = ifaces[TRANSPORT]
+                codec = t.get("Codec")
+                return (str(t.get("State") or "") or None, int(codec) if codec is not None else None)
+        return None, None
 
     async def calls(self) -> list[PhoneCall]:
         out = []

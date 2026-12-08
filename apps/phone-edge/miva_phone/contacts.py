@@ -10,7 +10,12 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-from miva_contracts.phone import Contact
+from miva_contracts.phone import Contact, clean_number, normalise_number
+
+
+def _tail(number: str | None) -> str | None:
+    digits = "".join(ch for ch in clean_number(normalise_number(number)) if ch.isdigit()) if number else ""
+    return digits[-10:] if len(digits) >= 7 else None
 
 
 def _words(s: str) -> list[str]:
@@ -40,6 +45,16 @@ class ContactBook:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False)
         tmp.replace(self.path)
+
+    def name_of(self, number: str | None) -> str | None:
+        """The contact a number belongs to (compared on the last 10 digits), or None."""
+        key = _tail(number)
+        if not key:
+            return None
+        for c in self.contacts:
+            if any(_tail(n.number) == key for n in c.numbers):
+                return c.name
+        return None
 
     def find(self, query: str, limit: int = 5) -> list[Contact]:
         q = " ".join(_words(query))

@@ -11,8 +11,10 @@ Rules enforced here (MIVA's MCP server adds its own policy and approvals on top)
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from miva_config.config import PhoneEdgeSettings
 from miva_contracts.phone import (
@@ -35,10 +37,38 @@ from miva_observability import get_logger
 from . import vcard
 from .contacts import ContactBook
 from .errors import DbusError, PhoneError
+from .events.intents import CallRegistry, Intents, number_key
 from .interfaces import Bluetooth, Phonebook, PhoneDevice, Telephony
 
 log = get_logger(__name__)
 LABEL_ORDER = ("mobile", "work", "home", "other")
+T = TypeVar("T")
+
+
+class EventSink:
+    """What the desk needs from the events publisher (events/publisher.py EventPublisher)."""
+
+    async def emit(self, name: str, data: dict, *, call_id: str | None = None, subject: str | None = None) -> Any: ...
+
+
+def command(name: str) -> Callable[[Callable[..., Awaitable[T]]], Callable[..., Awaitable[T]]]:
+    """A desk command: when it fails, publish command.failed (then raise as before)."""
+
+    def deco(fn: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]:
+        @functools.wraps(fn)
+        async def run(self: PhoneDesk, *args: Any, **kwargs: Any) -> T:
+            try:
+                return await fn(self, *args, **kwargs)
+            except PhoneError as e:
+                line = kwargs.get("call_id") or (args[0] if args and name in ("answer_call", "hang_up") else None)
+                cid = self.registry.get(line) if line else None
+                await self._emit("command.failed.v1", {"command": name, "call_id": cid, "error": e.detail,
+                                                       "status": e.status}, call_id=cid, subject="command")  # fmt: skip
+                raise
+
+        return run
+
+    return deco
 
 
 class PhoneDesk:
@@ -51,17 +81,26 @@ class PhoneDesk:
         cfg: PhoneEdgeSettings,
         *,
         clock: Callable[[], float] = time.monotonic,
+        events: EventSink | None = None,
+        intents: Intents | None = None,
+        registry: CallRegistry | None = None,
     ) -> None:
-        self.tel, self.bt, self.pb, self.book, self.cfg, self.clock = (
-            telephony,
-            bluetooth,
-            phonebook,
-            contacts,
-            cfg,
-            clock,
-        )
+        self.tel, self.bt, self.pb, self.book = telephony, bluetooth, phonebook, contacts
+        self.cfg, self.clock = cfg, clock
+        self.events = events
+        self.intents = intents or Intents()
+        self.registry = registry or CallRegistry()
         self._dial_lock = asyncio.Lock()
         self._last_dial: float | None = None
+
+    async def _emit(self, name: str, data: dict, *, call_id: str | None = None, subject: str | None = None) -> None:
+        """Publish an event; a publishing problem never fails the command that caused it."""
+        if self.events is None:
+            return
+        try:
+            await self.events.emit(name, data, call_id=call_id, subject=subject)
+        except Exception:  # noqa: BLE001
+            log.warning("event not published", extra={"type": name}, exc_info=True)
 
     # ---- status / bluetooth -------------------------------------------------------------------------------------
     async def _phone(self) -> PhoneDevice:
@@ -89,6 +128,7 @@ class PhoneDesk:
             contacts_refreshed_at=self.book.refreshed_at,
         )
 
+    @command("connect_bluetooth")
     async def connect(self) -> BluetoothState:
         phone = await self._phone()
         if not phone.connected:
@@ -103,9 +143,11 @@ class PhoneDesk:
         log.info("bluetooth connect", extra={"connected": state.connected, "telephony": state.telephony})
         return state
 
+    @command("disconnect_bluetooth")
     async def disconnect(self) -> BluetoothState:
         phone = await self._phone()
         if phone.connected:
+            self.intents.mark("disconnect")
             try:
                 await self.bt.disconnect(phone)
             except (DbusError, TimeoutError) as e:
@@ -118,6 +160,7 @@ class PhoneDesk:
     async def calls(self) -> list[PhoneCall]:
         return await self.tel.calls()
 
+    @command("dial_number")
     async def dial_number(self, number: str) -> DialResult:
         dial = indian_dialable(number)
         if dial is None:
@@ -126,6 +169,7 @@ class PhoneDesk:
             )
         return await self._dial(dial, None)
 
+    @command("dial_contact")
     async def dial_contact(self, name: str, label: str | None = None) -> DialResult:
         contact = await self._one_contact(name)
         numbers = sorted(contact.numbers, key=lambda n: LABEL_ORDER.index(n.label) if n.label in LABEL_ORDER else 9)
@@ -149,6 +193,7 @@ class PhoneDesk:
             if self._last_dial is not None and now - self._last_dial < self.cfg.dial_min_interval_s:
                 raise PhoneError(429, "dialled too recently; try again in a few seconds")
             self._last_dial = now
+            self.intents.mark("dial", number_key(number))
             try:
                 call = await self.tel.dial(number)
             except (DbusError, RuntimeError, TimeoutError) as e:
@@ -202,23 +247,32 @@ class PhoneDesk:
         log.info("call action", extra={"action": action, "call_id": call_id, "calls": len(calls)})
         return CallActionResult(action=action, call_id=call_id, calls=calls)  # type: ignore[arg-type]
 
+    @command("answer_call")
     async def answer_call(self, call_id: str | None = None) -> CallActionResult:
         live = await self._live()
         call = self._pick(live, call_id, ("incoming", "waiting"), "ringing")
+        self.intents.mark("answer", call.id)
         if call.state == "waiting":  # another call is up: answering puts that one on hold
             return await self._do("answer_call", self.tel.hold_and_answer, call.id)
         return await self._do("answer_call", lambda: self.tel.answer(call.id), call.id)
 
+    @command("hang_up")
     async def hang_up(self, call_id: str | None = None) -> CallActionResult:
         live = await self._live()
         call = self._pick(live, call_id, ("dialing", "alerting", "active", "held", "incoming", "waiting"), "live")
+        self.intents.mark("hangup", call.id)
         return await self._do("hang_up", lambda: self.tel.hangup(call.id), call.id)
 
+    @command("hang_up_all")
     async def hang_up_all(self) -> CallActionResult:
-        if not await self._live():
+        live = await self._live()
+        if not live:
             raise PhoneError(404, "no call to hang up")
+        for c in live:
+            self.intents.mark("hangup", c.id)
         return await self._do("hang_up_all", self.tel.hangup_all, None)
 
+    @command("put_on_hold")
     async def put_on_hold(self) -> CallActionResult:
         live = await self._live()
         if any(c.state == "held" for c in live):
@@ -228,6 +282,7 @@ class PhoneDesk:
             raise PhoneError(404, "no active call to put on hold")
         return await self._do("put_on_hold", self.tel.swap, active[0].id if len(active) == 1 else None)
 
+    @command("send_tones")
     async def send_tones(self, tones: str) -> CallActionResult:
         """Keypad tones on the active call (menus, extensions). Tones may be a PIN: only their count is logged."""
         tones = tones.upper()
@@ -238,8 +293,13 @@ class PhoneDesk:
         if not active:
             raise PhoneError(404, "no active call to send tones to")
         log.info("sending tones", extra={"count": len(tones)})
-        return await self._do("send_tones", lambda: self.tel.send_tones(tones), active[0].id)
+        out = await self._do("send_tones", lambda: self.tel.send_tones(tones), active[0].id)
+        cid = self.registry.get(active[0].id)
+        await self._emit("call.dtmf_sent.v1", {"call_id": cid or active[0].id, "line": active[0].id, "digits": tones},
+                         call_id=cid)  # fmt: skip
+        return out
 
+    @command("release_on_hold")
     async def release_on_hold(self) -> CallActionResult:
         """Resume the held call. If another call is active, that one goes on hold (the phone swaps them)."""
         live = await self._live()
@@ -271,6 +331,7 @@ class PhoneDesk:
         await asyncio.to_thread(self.book.replace, contacts)
         n = sum(len(c.numbers) for c in contacts)
         log.info("contacts refreshed", extra={"contacts": len(contacts), "numbers": n})
+        await self._emit("contacts.synced.v1", {"count": len(contacts)})
         assert self.book.refreshed_at is not None
         return ContactsRefreshResult(contacts=len(contacts), numbers=n, refreshed_at=self.book.refreshed_at)
 
@@ -291,8 +352,11 @@ class PhoneDesk:
 
     async def missed_calls(self, limit: int = 10) -> list[CallHistoryEntry]:
         limit = max(1, min(limit, self.cfg.history_limit))
-        return vcard.history(await self._pull("mch", self.cfg.history_limit), "missed")[:limit]
+        entries = vcard.history(await self._pull("mch", self.cfg.history_limit), "missed")
+        await self._emit("history.synced.v1", {"count": len(entries), "types": ["missed"]})
+        return entries[:limit]
 
     async def last_called(self) -> CallHistoryEntry | None:
         entries = vcard.history(await self._pull("och", self.cfg.history_limit), "dialed")
+        await self._emit("history.synced.v1", {"count": len(entries), "types": ["dialed"]})
         return entries[0] if entries else None

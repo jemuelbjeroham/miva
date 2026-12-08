@@ -401,6 +401,14 @@ class PhoneEdgeSettings(BaseModel):
     dbus_timeout_s: float = 15.0  # one D-Bus call
     dial_min_interval_s: float = 5.0  # two dials at least this far apart
     action_settle_s: float = 0.6  # after answer / hang up / hold, wait this long before reporting the calls
+    # events publisher (miva_contracts.events): D-Bus signals wake the watcher; it also polls as a safety net
+    events_enabled: bool = True
+    events_poll_s: float = 2.0
+    events_replay: int = 1000  # recent events kept in memory (GET /events/recent, SSE replay by Last-Event-ID)
+    events_subscriber_queue: int = 256  # a live-stream client this far behind is disconnected (it can replay)
+    events_keepalive_s: float = 15.0  # SSE comment line when quiet, so proxies keep the stream open
+    outbox_max_bytes: int = 20 * 1024 * 1024  # Kafka outbox: one JSONL file per topic, rotated at this size
+    outbox_keep: int = 5  # rotated outbox files kept per topic
     history_limit: int = 50  # call-history entries pulled at most
 
 

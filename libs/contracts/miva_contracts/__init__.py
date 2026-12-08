@@ -4,6 +4,7 @@ from . import (
     console,  # noqa: F401  (console wire models: `from miva_contracts import console`)
     context,  # noqa: F401  (context engine: view, request, pack)
     estate,  # noqa: F401  (simulated estate: faults, chaos, components, topology, multiviewer)
+    events,  # noqa: F401  (event catalogue: CloudEvents envelope, typed data, Kafka records)
     incident,  # noqa: F401  (detector rules + incident state: `from miva_contracts import incident`)
     knowledge,  # noqa: F401  (knowledge ingestion: incidents, documents, chunk metadata, runs)
     operator,  # noqa: F401  (operator desk: report form, outcomes, console context)

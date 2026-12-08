@@ -8,6 +8,8 @@ Tests pass fakes (miva_phone/testing) for telephony, bluetooth and phonebook; no
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from types import TracebackType
 
 from dbus_fast import BusType
@@ -17,6 +19,7 @@ from miva_observability import Observability, get_logger
 from .contacts import ContactBook
 from .dbus import Dbus
 from .desk import PhoneDesk
+from .events import CallRegistry, CallTracker, DirectStream, EventPublisher, EventWatcher, Intents, KafkaOutbox
 from .interfaces import Bluetooth, Phonebook, Telephony
 
 log = get_logger(__name__)
@@ -37,6 +40,9 @@ class PhoneApplication:
         self._obs_enabled = observability
         self.obs: Observability | None = None
         self._buses: list[Dbus] = []
+        self._session: Dbus | None = None
+        self._system: Dbus | None = None
+        self._watch_task: asyncio.Task | None = None
 
     async def __aenter__(self) -> PhoneApplication:
         if self.cfg.phone_edge_token is None:
@@ -47,6 +53,7 @@ class PhoneApplication:
         if tel is None or pb is None:
             session = await Dbus.connect(BusType.SESSION, pe.dbus_timeout_s)
             self._buses.append(session)
+            self._session = session
             if tel is None:
                 from .telephony import PipeWireTelephony
 
@@ -60,15 +67,44 @@ class PhoneApplication:
 
             system = await Dbus.connect(BusType.SYSTEM, pe.dbus_timeout_s)
             self._buses.append(system)
+            self._system = system
             bt = BluezBluetooth(system, pe.phone_name, pe.connect_wait_s)
         book = ContactBook(pe.data_dir / "contacts.json").load()
-        self.desk = PhoneDesk(tel, bt, pb, book, pe)
-        log.info("miva_phone ready", extra={"port": pe.port, "contacts_cached": len(book.contacts)})
+
+        # events: tracker (diff) -> publisher -> live stream + Kafka outbox
+        self.intents, self.registry = Intents(), CallRegistry()
+        self.direct = DirectStream(pe.events_replay, pe.events_subscriber_queue)
+        self.outbox = KafkaOutbox(pe.data_dir / "outbox", pe.outbox_max_bytes, pe.outbox_keep)
+        self.publisher = EventPublisher(self.direct, self.outbox)
+        tracker = CallTracker(self.intents, self.registry, book.name_of)
+        self.watcher = EventWatcher(tel, bt, tracker, self.publisher, poll_s=pe.events_poll_s)
+        self.desk = PhoneDesk(tel, bt, pb, book, pe, events=self.publisher, intents=self.intents,
+                              registry=self.registry)  # fmt: skip
+        if pe.events_enabled:
+            await self._subscribe_signals()
+            self._watch_task = asyncio.create_task(self.watcher.run(), name="event-watcher")
+        log.info("miva_phone ready", extra={"port": pe.port, "contacts_cached": len(book.contacts),
+                                            "events": pe.events_enabled})  # fmt: skip
         return self
+
+    async def _subscribe_signals(self) -> None:
+        """D-Bus changes wake the watcher at once (it also polls every events_poll_s)."""
+        if self._session is not None:
+            await self._session.subscribe("type='signal',sender='org.pipewire.Telephony'", self.watcher.wake)
+        if self._system is not None:
+            await self._system.subscribe(
+                "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
+                "member='PropertiesChanged',arg0='org.bluez.Device1'",
+                self.watcher.wake,
+            )
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._watch_task
         for bus in self._buses:
             bus.disconnect()
         if self.obs is not None:

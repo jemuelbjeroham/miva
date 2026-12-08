@@ -75,12 +75,16 @@ class FakeTelephony:
         self.live: list[PhoneCall] = []
         self.hangups = 0
         self.actions: list[str] = []
+        self.link = "idle"  # the SCO audio link state
 
     async def gateway(self) -> str | None:
         return "/org/pipewire/Telephony/ag1" if self.connected else None
 
     async def audio_link(self) -> str | None:
-        return "idle" if self.connected else None
+        return (await self.transport())[0]
+
+    async def transport(self) -> tuple[str | None, int | None]:
+        return (self.link, 1) if self.connected else (None, None)
 
     async def calls(self) -> list[PhoneCall]:
         return list(self.live)
