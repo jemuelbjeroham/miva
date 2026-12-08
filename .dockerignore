@@ -1,0 +1,12 @@
+# Build context for the images (docker compose, make deploy). Secrets reach containers at runtime (env_file / Secret
+# Manager), never through an image.
+.env
+.env.*
+!.env.example
+.git
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+.miva
