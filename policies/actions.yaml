@@ -66,3 +66,28 @@ tools:
   # caller agent allows one request per incident per caller.dedupe_s and caller.max_requests_per_incident, numbers
   # come only from its private phone_directory.yaml, and the kill switch stops it like any tool.
   phone_call:              { tier: low }
+
+  # ---- miva-phone-mcp (2026-12-08): the paired phone on the Linux phone edge (apps/phone-edge). Reads run at once.
+  # Anything that rings, answers, holds, ends, keys into or drops a call waits for a person: a real phone and real
+  # people are on the other end. Bounded in code too: dial_number takes only Indian (+91) or toll-free (1800)
+  # numbers (on the MCP server and again on the edge), the edge dials at most once per dial_min_interval_s, keypad
+  # digits are never echoed back, and the kill switch stops every action like any tool.
+  phone_status:            { tier: read_only }
+  list_calls:              { tier: read_only }
+  get_missedcalls:         { tier: read_only }
+  last_called:             { tier: read_only }
+  get_contacts:            { tier: read_only }
+  get_number:              { tier: read_only }
+  recent_events:           { tier: read_only }
+  relay_status:            { tier: read_only }
+  refresh_contacts:        { tier: low }
+  connect_bluetooth:       { tier: low }
+  dial_number:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  dial_contact:            { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  answer_call:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  hang_up:                 { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  hang_up_all:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  put_on_hold:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  release_on_hold:         { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  send_tones:              { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  disconnect_bluetooth:    { tier: medium, approver_roles: [playout_sre, shift_lead] }

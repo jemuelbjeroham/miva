@@ -2,6 +2,9 @@
 
 - /agents/<agent>/mcp   MCP streamable-HTTP endpoint per agent (backend, meeting, operator, sre). Each agent sees
                         only the tools policies/tool_access.yaml gives it; the endpoint is the caller's identity.
+- /phone/agents/<agent>/mcp
+                        miva-phone-mcp: the paired phone's tools (phone edge), for each agent granted any of them.
+                        Same dispatcher, so the same access, tiers, approvals, kill switch, limits and audit.
 - /internal/*           approvals, cancel, kill switch (backend only, bearer token)
 - /healthz
 
@@ -23,6 +26,7 @@ from .adapters.knowledge import BackendKnowledge
 from .adapters.operator_desk import BackendOperatorDesk
 from .adapters.pager import SimulatedPager
 from .adapters.phone import CallerAgentPhone, SimulatedPhone
+from .adapters.phone_edge import EdgeHandset
 from .adapters.simulator import SimulatorEstate
 from .adapters.tavily import TavilyWebSearch
 from .adapters.ticketing import build_ticketing
@@ -35,6 +39,8 @@ from .guardrails.access import ToolAccess
 from .guardrails.approvals import ApprovalStore
 from .guardrails.policy_engine import PolicyEngine
 from .internal_api import build_router
+from .phone import PHONE_TOOLS, SERVER_NAME, bind_phone_tools, register_phone_tools
+from .phone.tools import INSTRUCTIONS as PHONE_INSTRUCTIONS
 from .registry import ToolRegistry
 from .tools import register_tools
 
@@ -54,12 +60,15 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         pods=SimulatorEstate(cfg),
         troubleshooter=BackendTroubleshooter(cfg),
         knowledge=BackendKnowledge(cfg),
+        handset=EdgeHandset(cfg) if cfg.phone_edge_token else None,
     )
 
 
 def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dispatcher:
     registry = ToolRegistry()  # TODO(day1-2): register simulator adapters from adapters/simulator.py
-    bind_miva_tools(registry, adapters if adapters is not None else default_adapters(cfg))
+    a = adapters if adapters is not None else default_adapters(cfg)
+    bind_miva_tools(registry, a)
+    bind_phone_tools(registry, a.handset)
     return Dispatcher(
         PolicyEngine.from_dir(cfg.policy_dir),
         registry,
@@ -83,22 +92,29 @@ def create_app(
         server = MCPServer(
             f"miva-{agent}", instructions="MIVA broadcast-ops tools. Every call is policy-checked and audited."
         )
-        register_tools(server, dispatcher, agent, access.tools_for(agent))
+        register_tools(server, dispatcher, agent, access.tools_for(agent) - PHONE_TOOLS)
         servers[agent] = server
+    phone_servers: dict[str, MCPServer] = {}  # miva-phone-mcp, only for agents granted a phone tool
+    for agent in access.agents:
+        if granted := access.tools_for(agent) & PHONE_TOOLS:
+            server = MCPServer(SERVER_NAME, instructions=PHONE_INSTRUCTIONS)
+            register_phone_tools(server, dispatcher, agent, granted)
+            phone_servers[agent] = server
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             if observability:
                 await stack.enter_async_context(Observability("mcp-server", cfg))
-            for server in servers.values():
+            for server in [*servers.values(), *phone_servers.values()]:
                 await stack.enter_async_context(server.session_manager.run())
-            log.info("mcp server ready", extra={"agents": list(servers)})
+            log.info("mcp server ready", extra={"agents": list(servers), "phone_agents": list(phone_servers)})
             yield
 
     app = FastAPI(title="MIVA MCP server", lifespan=lifespan)
     app.state.dispatcher = dispatcher
     app.state.mcp_servers = servers
+    app.state.phone_mcp_servers = phone_servers
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -108,6 +124,8 @@ def create_app(
     app.include_router(build_router(dispatcher, token))
     for agent, server in servers.items():  # mounted last so the routes above win
         app.mount(f"/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host))  # -> /agents/<agent>/mcp
+    for agent, server in phone_servers.items():
+        app.mount(f"/phone/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host))  # -> .../<agent>/mcp
     return app
 
 

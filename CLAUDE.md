@@ -34,6 +34,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   Composition root: `miva_voice/application.py`. Own evals: `apps/voice-agent/evals/`.
 - `apps/mcp-server` (`miva_mcp`): all tools + guardrail dispatcher (per-agent access, policy, limits, audit), one MCP
   endpoint per agent. Ticketing adapters (simulated / Jira / ServiceNow). Internal routes for approvals/cancel/kill switch.
+  `miva-phone-mcp` (`miva_mcp/phone/`): the paired phone's 19 tools (the phone edge's routes, tool name = operation id)
+  as a separate MCP server at `/phone/agents/<agent>/mcp` (SRE only), on the same dispatcher; every call action is
+  approved by a person, `dial_number` takes only +91 / 1800 numbers, keypad digits never come back.
 - `apps/caller-agent` (`miva_caller`, :8040): phones the on-call ladder about an incident that pages (Twilio,
   `TWILIO_*` in `.env`). It is reached only through MCP `phone_call` from the backend `caller_agent`, which picks
   the people from `oncall.yaml` in code. Numbers live only in the gitignored `policies/phone_directory.yaml`. It

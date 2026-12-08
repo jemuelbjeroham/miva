@@ -415,6 +415,9 @@ class PhoneEdgeSettings(BaseModel):
     relay_batch: int = 200  # records produced per round
     relay_pending_max: int = 10_000  # records held in memory for the relay; beyond this it re-reads the outbox
     relay_backoff_max_s: float = 30.0  # Kafka unreachable: retry after 1, 2, 4 ... up to this many seconds
+    # MIVA's side: the MCP server's miva-phone-mcp tools -> the edge (phone_edge_url, bearer PHONE_EDGE_TOKEN).
+    # A dial waits dial_wait_s and a phonebook pull up to pbap_timeout_s on the edge, so this is longer than both.
+    client_timeout_s: float = 75.0
 
 
 class KafkaSettings(BaseModel):

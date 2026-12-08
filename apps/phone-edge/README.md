@@ -32,8 +32,11 @@ MIVA ──HTTP (bearer PHONE_EDGE_TOKEN)──▶ miva_phone ──D-Bus──�
 | `phone_status` | `GET /status` | Adapter, phone, telephony, audio link, calls, contacts cache. |
 
 Rules in code (`desk.py`): the Indian-number rule, one call at a time (409), dials at least
-`phone_edge.dial_min_interval_s` apart (429), numbers masked in logs. MIVA's MCP server adds its own policy and
-approvals on top when the tools are wired in.
+`phone_edge.dial_min_interval_s` apart (429), numbers masked in logs. MIVA reaches these routes through the MCP
+server's `miva-phone-mcp` (`apps/mcp-server/miva_mcp/phone/`, endpoint `/phone/agents/sre/mcp`), which adds its own
+policy on top: risk tiers in `policies/actions.yaml`, a person approves every call action, the same Indian-number
+rule before an approval is even asked for, and keypad digits never echoed back. `stream_events` stays an SSE route
+for the phone events listener; it is not a tool.
 
 ## Events (`miva_phone/events/`)
 
@@ -94,6 +97,6 @@ On the VM: `systemctl status miva-phone`, `journalctl -u miva-phone -f`. From th
 
 ## Not yet
 
-- MCP tools + policy entries (`actions.yaml`, `tool_access.yaml`) so MIVA's agents can call these.
+- Wiring the SRE console's voice agent to `miva-phone-mcp` (the tools exist; no agent connects to them yet).
 - TLS + SASL between the relay and Kafka (plaintext on the local network for now).
 - The audio bridge (SCO 8 kHz <-> Gemini Live) for two-way conversations.

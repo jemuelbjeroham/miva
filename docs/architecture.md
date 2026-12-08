@@ -65,6 +65,8 @@
 | UI → backend (logs) | HTTP `POST /ui/logs` | `UiLogBatch` of `UiLogRecord` (session/trace/incident ids; counts and timings, never chat text) |
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, executor, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
+| SRE agent → MCP server (`miva-phone-mcp`) | MCP streamable HTTP `/phone/agents/<agent>/mcp` (sre) | the paired phone's 19 tools → `ActionResult`; same dispatcher (access, tiers, approvals, kill switch, audit). Reads run at once; dialling, answering, holding, hanging up, keypad tones and disconnecting wait for a person |
+| MCP server → phone edge | HTTP `phone_edge_url` (:8050) + `PHONE_EDGE_TOKEN` | `miva_contracts.phone` / `events` models (`DialResult`, `CallActionResult`, `PhoneStatus`, `ContactList`, `CloudEvent`, `KafkaRelayStatus`); refusals become tool errors, numbers scrubbed |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
 | MCP server → simulator | HTTP `GET /pods`, `POST /pods/restart` | `ComponentStatus`, `RestartResult` (`check_pod_status`, `restart_pod`: the fix for a broken component) |
 | MCP server → voice agent | HTTP `/meet/*` + `MEET_BOT_TOKEN` | in-call actions: chat send/read, screen-as-text, invite, end (`MeetActionResult`) |
