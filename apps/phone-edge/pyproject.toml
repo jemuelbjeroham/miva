@@ -11,6 +11,8 @@ dependencies = [
   "uvicorn[standard]>=0.30",
   "dbus-fast>=2.24",  # asyncio D-Bus: BlueZ (system bus), PipeWire Telephony + obexd PBAP (session bus)
   "aiokafka>=0.15",  # the relay: outbox -> Kafka
+  "httpx>=0.27",  # the call audio client: this edge's call events
+  "websockets>=12",  # the call audio client -> miva-wss
 ]
 
 [tool.uv.sources]

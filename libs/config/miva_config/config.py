@@ -419,6 +419,34 @@ class PhoneEdgeSettings(BaseModel):
     # MIVA's side: the MCP server's miva-phone-mcp tools -> the edge (phone_edge_url, bearer PHONE_EDGE_TOKEN).
     # A dial waits dial_wait_s and a phonebook pull up to pbap_timeout_s on the edge, so this is longer than both.
     client_timeout_s: float = 75.0
+    # Call audio (miva_phone.audio, systemd miva-phone-audio on the VM): every call's audio is wired by WirePlumber
+    # (deploy/wireplumber/) into two virtual devices; this client streams them to MIVA's miva-wss over a WebSocket.
+    audio_enabled: bool = True
+    audio_ws_url: str = "ws://192.168.64.1:8070/phone/call-audio"  # miva-wss (compose, the Mac's UTM address)
+    audio_edge_url: str = "http://127.0.0.1:8050"  # this VM's miva_phone: its live call events start / stop streams
+    audio_in_node: str = "miva_in"  # virtual speaker: each call's bluez_input (the caller's voice) plays into it
+    audio_out_node: str = "miva_out"  # virtual mic: MIVA's voice is played into it; each call's bluez_output records it
+    audio_backoff_max_s: float = 10.0  # miva-wss unreachable during a call: retry after 0.5, 1, 2 ... up to this
+
+
+class PhoneAudioSettings(BaseModel):
+    """miva-wss (apps/voice-agent `miva_voice.phone`, its own container, :8070): the phone edge's call audio arrives
+    here over a WebSocket (bearer PHONE_AUDIO_TOKEN, wire models miva_contracts.call_audio) and goes to a call agent.
+    `sample` plays a fixed recording into the call and measures what it hears (no model, free); `live` is Gemini Live
+    (gemini_live_model, paid): switch it on explicitly."""
+
+    bind_host: str = "0.0.0.0"
+    port: int = 8070
+    agent: Literal["sample", "live"] = "sample"
+    in_rate: int = 16_000  # phone -> MIVA: 16 kHz mono s16le (Gemini Live input); PipeWire converts from 8 kHz CVSD
+    out_rate: int = 24_000  # MIVA -> phone: 24 kHz mono s16le (Gemini Live output); PipeWire converts to 8 kHz
+    frame_ms: int = 20
+    max_call_s: float = 900.0  # a call's audio session is closed after this long, whatever happens
+    prompt: str = "phone_call"  # live agent: miva_voice/prompts/phone_call.md
+    sample_file: Path | None = None  # sample agent: a mono s16 WAV (any rate: resampled to out_rate)
+    sample_delay_s: float = 3.0  # after the call's audio connects
+    sample_repeat: int = 2
+    sample_gap_s: float = 2.0
 
 
 class KafkaSettings(BaseModel):
@@ -656,6 +684,7 @@ class Settings(BaseSettings):
     phone_edge: PhoneEdgeSettings = Field(default_factory=PhoneEdgeSettings)
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
     phone_listener: PhoneListenerSettings = Field(default_factory=PhoneListenerSettings)
+    phone_audio: PhoneAudioSettings = Field(default_factory=PhoneAudioSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -688,6 +717,7 @@ class Settings(BaseSettings):
     twilio_account_sid: SecretStr | None = None  # caller agent (caller.provider = "twilio")
     twilio_auth_token: SecretStr | None = None  # also checks the X-Twilio-Signature of Twilio's webhooks
     phone_edge_token: SecretStr | None = None  # MIVA -> miva_phone on the phone edge VM (bearer)
+    phone_audio_token: SecretStr | None = None  # phone edge's call audio client -> miva-wss (bearer)
 
     @field_validator(
         "google_api_key",
@@ -711,6 +741,7 @@ class Settings(BaseSettings):
         "twilio_account_sid",
         "twilio_auth_token",
         "phone_edge_token",
+        "phone_audio_token",
         mode="before",
     )
     @classmethod

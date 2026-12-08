@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status phone-audio-sample miva-wss kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -41,6 +41,13 @@ phone-deploy:  ## miva_phone -> the phone edge VM (scp, tests there, systemd miv
 phone-status:  ## miva_phone's view of the phone (Bluetooth, telephony, calls, contacts cache)
 	@curl -sf -H "Authorization: Bearer $$(grep '^PHONE_EDGE_TOKEN=' .env | cut -d= -f2-)" \
 		"http://$$(grep '^JEM_DEBIAN_IP=' .env | cut -d= -f2-):8050/status" | python3 -m json.tool
+phone-audio-sample:  ## the sample agent's test recording (macOS say): .miva/phone-audio/sample.wav, 24 kHz mono
+	mkdir -p .miva/phone-audio
+	say -o .miva/phone-audio/sample.aiff "Hello, this is MIVA, the A I operations assistant, testing the virtual microphone on this call. One, two, three, four, five. If you can hear this clearly, the virtual microphone works."
+	afconvert -f WAVE -d LEI16@24000 -c 1 .miva/phone-audio/sample.aiff .miva/phone-audio/sample.wav
+	rm -f .miva/phone-audio/sample.aiff
+miva-wss:  ## the call audio server in Docker (:8070); the phone edge's miva-phone-audio connects to it
+	docker compose up -d --build miva-wss && sleep 5 && curl -s http://localhost:8070/healthz; echo
 kafka:  ## Kafka in Docker (KRaft, one node); the VM's relay reaches it at 192.168.64.1:9094 (topics: phone-listener)
 	docker compose up -d kafka
 kafka-topics:  ## each topic's newest offset per partition

@@ -80,6 +80,8 @@ PROMPTS = {
 NOT_EVALUATED = {
     "scribe": "the scribe agent is not built yet (agents/scribe_agent.py is a stub)",
     "diarize": "post-call transcription needs recorded multi-speaker audio fixtures (voice evals: live suite TODO)",
+    "phone_call": "miva-wss's live call agent is off (phone_audio.agent = sample); golden cases (AI disclosure, no "
+    "tools, untrusted caller speech, silence on recorded menus) come before it is switched on",
 }
 
 

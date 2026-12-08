@@ -52,6 +52,23 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  miva-wss:             # MIVA call audio: each phone call's audio from the phone edge VM (WebSocket) -> a call agent
+    build: { context: ., dockerfile: apps/voice-agent/Dockerfile }
+    command: ["/app/.venv/bin/python", "-m", "miva_voice.phone"]
+    env_file: .env                               # PHONE_AUDIO_TOKEN (the edge's bearer); live agent: Gemini key
+    environment:
+      PORT: "8080"
+      PHONE_AUDIO__SAMPLE_FILE: /data/sample.wav # sample agent's recording (make phone-audio-sample)
+    volumes: ["./.miva/phone-audio:/data:ro"]
+    ports: ["8070:8080"]                         # the VM's audio client: ws://192.168.64.1:8070/phone/call-audio
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
   neo4j:                # the graph: incident history, topology, alarms, decisions, actions + knowledge (4 vector collections)
     image: neo4j:2026.10.2
     environment:

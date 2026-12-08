@@ -10,6 +10,7 @@ SECRET_FIELDS = {
     "twilio_account_sid",
     "twilio_auth_token",
     "phone_edge_token",
+    "phone_audio_token",
     "typesafe_api_key",
     "mcp_internal_token",
     "google_chat_webhook_url",

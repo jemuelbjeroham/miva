@@ -50,6 +50,11 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   outbox the relay produces to Kafka (compose `kafka`, KRaft, the only message broker; Pub/Sub was removed).
   The backend's phone events listener (`miva_backend/phone_events/`, its own container `phone-listener`) hears both
   lanes, records each event once in Redis, and the SRE console's phone events widget shows them.
+  Call audio: the VM is the phone's hands-free unit only (no A2DP). A WirePlumber hook on the VM wires every call:
+  bluez_input -> virtual speaker `miva_in`, virtual mic `miva_out` -> bluez_output (deploy/pipewire, deploy/wireplumber).
+  `miva_phone.audio` (systemd `miva-phone-audio`) streams each call's audio over a WebSocket to `miva-wss`
+  (voice agent's `miva_voice/phone/`, its own container :8070, bearer `PHONE_AUDIO_TOKEN`, models
+  `miva_contracts.call_audio`). Call agent `sample` (default: a fixed recording, no model) or `live` (Gemini Live, paid).
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.

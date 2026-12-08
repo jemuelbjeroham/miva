@@ -1,0 +1,26 @@
+# The phone edge's call audio client (python -m miva_phone.audio). Installed by deploy/remote.sh (placeholders
+# @USER@ @UID@ @BASE@ filled in). Runs as the desktop user: pw-record / pw-play talk to that user's PipeWire.
+# Every connected call's audio: virtual speaker miva_in -> MIVA's miva-wss -> virtual mic miva_out (see
+# deploy/pipewire/ and deploy/wireplumber/). Its own unit so audio never waits on the edge's API work.
+[Unit]
+Description=MIVA phone edge call audio (miva_in / miva_out <-> miva-wss over a WebSocket)
+After=network-online.target miva-phone.service user@@UID@.service
+Wants=network-online.target user@@UID@.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@BASE@/current
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@BASE@/current/.venv/bin/python -m miva_phone.audio
+Restart=always
+RestartSec=3
+Nice=-5
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

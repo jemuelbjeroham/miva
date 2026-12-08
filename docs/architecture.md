@@ -20,6 +20,9 @@
    Phone edge VM (apps/phone-edge, miva_phone) --SSE live stream (direct events)--> phone events listener
         outbox --relay--> Kafka (compose, miva.call-events) ----------every event--> (backend, own container)
                                                                      each event once -> Redis -> SRE console widget
+   Phone call audio (VM: HFP only; WirePlumber hook wires every call):
+        bluez_input -> miva_in -> miva-phone-audio --WebSocket (16 kHz PCM up / 24 kHz down)--> miva-wss (voice agent's
+        bluez_output <- miva_out <-/                                                           code, own container)
 ```
 
 ## Component boundaries
@@ -66,6 +69,7 @@
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, executor, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
 | SRE agent → MCP server (`miva-phone-mcp`) | MCP streamable HTTP `/phone/agents/<agent>/mcp` (sre) | the paired phone's 19 tools → `ActionResult`; same dispatcher (access, tiers, approvals, kill switch, audit). Reads run at once; dialling, answering, holding, hanging up, keypad tones and disconnecting wait for a person |
+| phone edge → miva-wss | WebSocket `ws://<mac>:8070/phone/call-audio` + `PHONE_AUDIO_TOKEN`, one socket per call | `miva_contracts.call_audio`: `hello` (call id + subject, formats; never a number), `ready`, `flush`, `end`; binary mono s16le, 16 kHz up (the caller) / 24 kHz down (MIVA's voice) |
 | MCP server → phone edge | HTTP `phone_edge_url` (:8050) + `PHONE_EDGE_TOKEN` | `miva_contracts.phone` / `events` models (`DialResult`, `CallActionResult`, `PhoneStatus`, `ContactList`, `CloudEvent`, `KafkaRelayStatus`); refusals become tool errors, numbers scrubbed |
 | backend → MCP server | HTTP `/internal/*` + `MCP_INTERNAL_TOKEN` | approvals, cancel-all, kill switch |
 | MCP server → simulator | HTTP `GET /pods`, `POST /pods/restart` | `ComponentStatus`, `RestartResult` (`check_pod_status`, `restart_pod`: the fix for a broken component) |

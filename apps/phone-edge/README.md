@@ -99,8 +99,31 @@ Watch it live: `curl -N -H "Authorization: Bearer $PHONE_EDGE_TOKEN" http://<vm>
 
 On the VM: `systemctl status miva-phone`, `journalctl -u miva-phone -f`. From the Mac: `make phone-status`.
 
+## Call audio (`miva_phone/audio/`, `deploy/pipewire/`, `deploy/wireplumber/`)
+
+The VM is the phone's hands-free unit only: `60-miva-hfp-only.conf` sets `bluez5.roles = [ hfp_hf ]`, so the phone
+cannot connect A2DP and its media audio never reaches the VM. Only calls do.
+
+```
+bluez_input.*  (the caller)        -> miva_in  (virtual speaker) -> pw-record -> miva-phone-audio -> WebSocket -> miva-wss
+bluez_output.* (what they hear)    <- miva_out (virtual mic)     <- pw-play   <- miva-phone-audio <- WebSocket <-
+```
+
+- `pipewire/60-miva-call-audio.conf`: the two virtual devices (null sinks, mono, never the default device).
+- `wireplumber/scripts/miva-call-routing.lua` + `60-miva-call-routing.conf`: EVERY call is wired to MIVA when its
+  streams appear (default metadata `target.object`). `monitor.bluez.rules` cannot do it: the call streams are made by
+  PipeWire's bluez5 plugin, not WirePlumber's monitor. Remembered targets are off for them.
+- `miva_phone.audio` (systemd `miva-phone-audio`): follows this edge's call events; one WebSocket per connected call
+  to `phone_edge.audio_ws_url` (bearer `PHONE_AUDIO_TOKEN`), reconnecting while the call lasts. No number crosses it.
+- `make phone-deploy` installs all of it and restarts PipeWire only when a file changed and no call is up.
+
+Check during a call: `pw-link -l | grep -E 'bluez|miva'` (no link to the built-in device), and miva-wss's
+`call audio heard` log line (seconds with sound). Logs: `journalctl -u miva-phone-audio -f`.
+
 ## Not yet
 
 - Wiring the SRE console's voice agent to `miva-phone-mcp` (the tools exist; no agent connects to them yet).
 - TLS + SASL between the relay and Kafka (plaintext on the local network for now).
-- The audio bridge (SCO 8 kHz <-> Gemini Live) for two-way conversations.
+- MIVA talking on calls: `miva-wss`'s `live` agent (Gemini Live) is built but off; it needs its golden eval cases
+  (evals/run.py NOT_EVALUATED: phone_call) and your OK for the paid model before `PHONE_AUDIO__AGENT=live`.
+- Failover: taking a call yourself through the Mac when MIVA is unreachable.

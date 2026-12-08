@@ -2187,10 +2187,12 @@ dependencies = [
     { name = "aiokafka" },
     { name = "dbus-fast" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "miva-config" },
     { name = "miva-contracts" },
     { name = "miva-observability" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -2205,10 +2207,12 @@ requires-dist = [
     { name = "aiokafka", specifier = ">=0.15" },
     { name = "dbus-fast", specifier = ">=2.24" },
     { name = "fastapi", specifier = ">=0.111" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "miva-config", editable = "libs/config" },
     { name = "miva-contracts", editable = "libs/contracts" },
     { name = "miva-observability", editable = "libs/observability" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+    { name = "websockets", specifier = ">=12" },
 ]
 
 [package.metadata.requires-dev]
