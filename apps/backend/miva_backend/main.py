@@ -47,6 +47,8 @@ Remediation, handoff and the live view (SRE console):
 - GET  /incidents/{id}/brief            -> IncidentLiveBrief: plan + execution progress for MIVA on the bridge
 - GET  /activity?limit=&incident_id=    -> MIVA activity, newest first
 - WS   /activity/stream                 -> backlog (oldest first), then each new ActivityItem as it happens
+- GET  /phone/events?limit=             -> the paired phone's events the listener heard (newest first) + its status
+- WS   /phone/events/stream             -> PhoneEventFrame: the backlog as `event` frames (oldest first), then live
 - POST /sre/executor/approvals/{token}  <- Approve / Reject an executor action from the console's live view
                                            (only tokens the executor is waiting on; approver = the console seat)
 
@@ -110,6 +112,8 @@ from miva_contracts.console import (
     ConsoleEvent,
     DismissAllResult,
     OperatorSnapshot,
+    PhoneEventFeed,
+    PhoneEventFrame,
     SourceDetail,
     SourceState,
     SourceStreamFrame,
@@ -787,6 +791,31 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
                 await ws.send_text(item.model_dump_json())
         except WebSocketDisconnect:
             log.info("activity socket closed")
+        finally:
+            await follow.aclose()
+
+    @app.get("/phone/events")
+    async def phone_events(request: Request, limit: Annotated[int, Query(ge=1, le=500)] = 100) -> PhoneEventFeed:
+        store = be(request).phone_events
+        return PhoneEventFeed(items=await store.recent(limit), stats=await store.stats())
+
+    @app.websocket("/phone/events/stream")
+    async def phone_events_stream(ws: WebSocket) -> None:
+        await ws.accept()
+        backend: BackendApp = ws.app.state.backend
+        store = backend.phone_events
+        log.info("phone events socket opened", extra={"client": ws.client.host if ws.client else None})
+        follow = store.follow()
+        try:
+            stats = await store.stats()
+            for item in reversed(await store.recent(backend.cfg.phone_listener.backlog)):
+                await ws.send_text(PhoneEventFrame(type="event", item=item, stats=stats).model_dump_json())
+            if stats is not None:
+                await ws.send_text(PhoneEventFrame(type="stats", stats=stats).model_dump_json())
+            async for frame in follow:
+                await ws.send_text(frame.model_dump_json())
+        except WebSocketDisconnect:
+            log.info("phone events socket closed")
         finally:
             await follow.aclose()
 

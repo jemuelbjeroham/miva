@@ -1,9 +1,56 @@
-# Local dev: all components + GCP emulators. Build context is the repo root (uv workspace).
+# Local dev: all components + their stores. Build context is the repo root (uv workspace).
 services:
-  pubsub:
-    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
-    command: gcloud emulators pubsub start --host-port=0.0.0.0:8086
-    ports: ["8086:8086"]
+  kafka:                # event backbone (KRaft, one node): the phone edge's events (CloudEvents, structured mode)
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    environment:
+      CLUSTER_ID: 6BxGhPTVR7e038c2RUabrw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # INTERNAL: other containers · HOST: processes on the Mac · EDGE: the phone edge VM (the Mac's UTM address)
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,HOST://:29092,EDGE://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://localhost:29092,EDGE://192.168.64.1:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT,EDGE:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"   # the phone listener creates MIVA's topics (phone_events/topics.py)
+      KAFKA_LOG_RETENTION_HOURS: 168             # events carry phone numbers: 7 days, then gone
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    ports: ["29092:29092", "9094:9094"]          # plaintext, no auth: local network only (TLS + SASL in the cloud)
+    volumes: ["kafka-data:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 15s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  phone-listener:       # MIVA phone events listener: the edge's live stream + Kafka -> Redis (restarts on its own)
+    build: { context: ., dockerfile: apps/backend/Dockerfile }
+    command: ["/app/.venv/bin/python", "-m", "miva_backend.phone_events"]
+    env_file: .env
+    environment:
+      PORT: "8080"
+      STATE__REDIS_URL: redis://redis:6379/0     # the Redis the backend reads (on the Mac: localhost:6379)
+      KAFKA__BOOTSTRAP_SERVERS: kafka:9092
+    ports: ["8060:8080"]                         # GET /healthz
+    depends_on:
+      redis: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
 
   neo4j:                # the graph: incident history, topology, alarms, decisions, actions + knowledge (4 vector collections)
     image: neo4j:2026.10.2
@@ -14,14 +61,21 @@ services:
 
   redis:                # live incident state shared by the backend's agents (Memorystore in the cloud)
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]   # survives restarts and recreation
+    ports: ["6379:6379"]                         # the only Redis: processes on the Mac use localhost:6379
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
   simulator:            # simulated broadcast estate (not MIVA)
     build: { context: ., dockerfile: sim/broadcast-simulator/Dockerfile }
     env_file: .env
-    environment: { PUBSUB_EMULATOR_HOST: pubsub:8086, BACKEND_URL: http://backend:8080 }
+    environment: { BACKEND_URL: http://backend:8080 }
     ports: ["8001:8080"]
-    depends_on: [pubsub]
 
   mcp-server:           # MIVA MCP server: tools + guardrails
     build: { context: ., dockerfile: apps/mcp-server/Dockerfile }
@@ -34,14 +88,13 @@ services:
     build: { context: ., dockerfile: apps/backend/Dockerfile }
     env_file: .env
     environment:
-      PUBSUB_EMULATOR_HOST: pubsub:8086
       MCP_URL: http://mcp-server:8080
       SIMULATOR_URL: http://simulator:8080
       STATE__REDIS_URL: redis://redis:6379/0
       KNOWLEDGE__INGESTION_URL: http://ingestion:8080
       KNOWLEDGE__NEO4J_URI: "bolt://neo4j:7687"
     ports: ["8000:8080"]
-    depends_on: [neo4j, pubsub, mcp-server, redis]
+    depends_on: [neo4j, mcp-server, redis]
 
   ingestion:            # MIVA knowledge ingestion: past incidents + documents -> Neo4j (graph + vectors)
     build: { context: ., dockerfile: apps/ingestion/Dockerfile }
@@ -69,3 +122,5 @@ services:
 
 volumes:
   neo4j-data:
+  kafka-data:
+  redis-data:

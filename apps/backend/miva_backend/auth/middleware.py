@@ -49,6 +49,7 @@ RULES: list[tuple[set[str], re.Pattern, str]] = [
         ({"POST"}, r"^/sre/approvals/[^/]+$", "approvals.decide"),
         ({"POST"}, r"^/incidents/[^/]+/close$", "incidents.close"),
         ({"GET"}, r"^/activity(/stream)?$", "sre.view"),
+        ({"GET"}, r"^/phone/events(/stream)?$", "sre.view"),
         ({"GET"}, r"^/operator/(overview|sources(/[^/]+)?|sources/stream)$", "operator.view"),
         ({"POST"}, r"^/operator/(reports|oncall|bridge)$", "operator.act"),
         ({"POST"}, r"^/sre/reports$", "sre.act"),

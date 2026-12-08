@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -28,7 +29,7 @@ from miva_phone.events import (
     Snapshot,
 )
 from miva_phone.main import create_app, sse_frame
-from miva_phone.testing import FakeBluetooth, FakePhonebook, FakeTelephony
+from miva_phone.testing import FakeBluetooth, FakePhonebook, FakeProducer, FakeTelephony
 
 ADDR = "00:11:22:33:44:55"
 NUM = "+919845001234"
@@ -260,10 +261,11 @@ def test_events_routes(tmp_path):
     pe = PhoneEdgeSettings(data_dir=tmp_path, connect_wait_s=0.0, action_settle_s=0.0, events_poll_s=0.05)
     cfg = Settings(phone_edge_token="t", phone_edge=pe)
     tel = FakeTelephony()
+    kafka = FakeProducer()
 
     def factory() -> PhoneApplication:
         return PhoneApplication(cfg, telephony=tel, bluetooth=FakeBluetooth(telephony=tel), phonebook=FakePhonebook(),
-                                observability=False)  # fmt: skip
+                                observability=False, producer=lambda: kafka)  # fmt: skip
 
     auth = {"Authorization": "Bearer t"}
     with TestClient(create_app(factory)) as c:
@@ -281,3 +283,11 @@ def test_events_routes(tmp_path):
             (tmp_path / "outbox" / "miva.call-events.jsonl").read_text().split("\n")[0]
         )
         assert rec.topic == "miva.call-events"
+        assert c.get("/events/relay").status_code == 401
+        for _ in range(50):  # the relay produces what the outbox holds
+            relay = c.get("/events/relay", headers=auth).json()
+            if relay["lag"] == 0 and relay["sent"] >= 2:
+                break
+            time.sleep(0.02)
+        assert relay["enabled"] and relay["connected"] and relay["lag"] == 0
+        assert {"com.miva.phone.connected.v1", "com.miva.contacts.synced.v1"} <= {r.value.type for r in kafka.sent}

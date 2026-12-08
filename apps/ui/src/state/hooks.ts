@@ -7,6 +7,9 @@ import type {
   FormField,
   OperatorSnapshot,
   PendingAction,
+  PhoneEventFrame,
+  PhoneEventItem,
+  PhoneListenerStats,
   ReportOutcome,
   SummaryForReview,
   TriageNotice,
@@ -676,4 +679,36 @@ export function useMivaActivity(cap = 300): MivaActivity {
     [activity, log],
   );
   return { items, link, decide };
+}
+
+/** The paired phone's events (temporary widget): newest first, each event once, with the lanes it came on. */
+export interface PhoneEvents {
+  items: PhoneEventItem[]; // newest first, capped
+  stats: PhoneListenerStats | null;
+  link: LinkStatus;
+}
+
+/** Fold one frame into the feed (pure: the hook and its tests share it). */
+export function applyPhoneFrame(state: Omit<PhoneEvents, "link">, f: PhoneEventFrame, cap = 200): Omit<PhoneEvents, "link"> {
+  let items = state.items;
+  if (f.type === "event" && f.item && !items.some((i) => i.event.id === f.item!.event.id)) {
+    items = [f.item, ...items].slice(0, cap);
+  } else if (f.type === "lane" && f.event_id && f.via) {
+    const via = f.via;
+    items = items.map((i) => (i.event.id === f.event_id && !i.lanes.includes(via) ? { ...i, lanes: [...i.lanes, via] } : i));
+  }
+  return { items, stats: f.stats ?? state.stats };
+}
+
+export function usePhoneEvents(cap = 200): PhoneEvents {
+  const { phoneEvents } = useAdapters();
+  const log = useLog();
+  const [feed, setFeed] = useState<Omit<PhoneEvents, "link">>({ items: [], stats: null });
+  const [link, setLink] = useState<LinkStatus>("connecting");
+  useEffect(() => {
+    setFeed({ items: [], stats: null });
+    return phoneEvents.subscribe((f) => setFeed((s) => applyPhoneFrame(s, f, cap)), setLink);
+  }, [phoneEvents, cap]);
+  useLinkLog(log, "phone_events", link);
+  return { ...feed, link };
 }

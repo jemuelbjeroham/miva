@@ -10,6 +10,7 @@ dependencies = [
   "fastapi>=0.111",
   "uvicorn[standard]>=0.30",
   "dbus-fast>=2.24",  # asyncio D-Bus: BlueZ (system bus), PipeWire Telephony + obexd PBAP (session bus)
+  "aiokafka>=0.15",  # the relay: outbox -> Kafka
 ]
 
 [tool.uv.sources]

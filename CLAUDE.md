@@ -43,6 +43,10 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   systemd unit `miva-phone.service`. Drives the paired phone over D-Bus: dial (PipeWire Telephony, HFP), contacts and
   call history (obexd PBAP), connect / disconnect (BlueZ). Dials only Indian (+91) or toll-free (1800) numbers. Bearer
   `PHONE_EDGE_TOKEN`. Deployed with `make phone-deploy` (scp, tests on the VM, release switch, rollback).
+  Publishes the phone's state as CloudEvents (`miva_contracts.events`): an SSE live stream for direct events, and an
+  outbox the relay produces to Kafka (compose `kafka`, KRaft, the only message broker; Pub/Sub was removed).
+  The backend's phone events listener (`miva_backend/phone_events/`, its own container `phone-listener`) hears both
+  lanes, records each event once in Redis, and the SRE console's phone events widget shows them.
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
@@ -105,7 +109,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 
 ## Commands
 - `make install` · `make test` · `make lint` · `make fmt` · `make dev` · `make eval` (`MODE=live`, `COMPONENT=`)
-- Phone edge VM: `make phone-deploy` · `make phone-status`
+- Phone edge VM: `make phone-deploy` · `make phone-status` · events: `make kafka` · `make phone-listener` · `make kafka-topics`
 - One component: `make backend` · `make voice` · `make mcp` · `make caller` · `make sim` · `make ui` · `make ui-test`
 - `make deploy SERVICE=backend|voice-agent|mcp-server|caller-agent|simulator|ui`
 

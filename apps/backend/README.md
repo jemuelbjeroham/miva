@@ -54,6 +54,7 @@ POST /operator/bridge ─▶ meeting manager for the channel's open incident (ne
 | `classifiers/handoff.py` | Handoff router: two Jev Nouls (wants a plan / wants the plan run) → routing table in code; keyword rules when unsettled or no Jev | Jev |
 | `orchestrator/handoff.py` | Handoff desk: picks the incident (named, else newest open on the channel) and starts the agent the router chose | none |
 | `activity/feed.py` | MIVA activity: what each agent does, per incident (memory or Redis list + pub/sub) | none |
+| `phone_events/` | The phone events listener, its own process and container (`python -m miva_backend.phone_events`, compose `phone-listener`, `/healthz` on :8060): the edge's live stream (`lanes.py` DirectLane, SSE) and Kafka `miva.call-events` (KafkaLane, consumer group) into one feed, each event once by its CloudEvent id (`store.py`, Redis `SET NX`), `seq` gaps that neither lane fills counted as lost (`gaps.py`). The backend only reads what it recorded: `GET /phone/events`, `WS /phone/events/stream` (`sre.view`) | none |
 | `state/brief.py` | `IncidentLiveBrief` (plan + executor progress) for MIVA on the bridge; one-line `progress` for console context | none |
 | `notify/alerts.py` | `AlertEvent` on WS `/events`; acknowledge | none |
 | `agents/meeting_manager.py` | Bridge brief → MCP `meeting_create` → voice agent joins | Gemini |

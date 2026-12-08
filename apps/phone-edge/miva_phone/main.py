@@ -21,6 +21,7 @@ Each route's operation id is the tool name MIVA uses.
 - GET  /status                    phone_status         adapter, phone, telephony, audio link, calls, cache
 - GET  /events?types=call.,phone.  stream_events        live CloudEvents (SSE; direct events; Last-Event-ID replays)
 - GET  /events/recent?limit=50     recent_events        the last events of every kind (Kafka-only ones too)
+- GET  /events/relay              relay_status         the Kafka relay: connected, sent, how far behind
 - GET  /healthz
 
 Run: python -m miva_phone   (systemd: miva-phone.service on the phone edge VM)
@@ -30,10 +31,11 @@ import asyncio
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from miva_contracts.events import CloudEvent, event_name
+from miva_contracts.events import CloudEvent, KafkaRelayStatus, event_name
 from miva_contracts.phone import (
     BluetoothState,
     CallActionResult,
@@ -132,6 +134,20 @@ def create_app(factory: Callable[[], PhoneApplication] = PhoneApplication) -> Fa
     ) -> list[CloudEvent]:
         evs = [e for e in request.app.state.pa.direct.recent if _wanted(e, [type] if type else None)]
         return evs[-limit:]
+
+    @app.get("/events/relay", dependencies=auth, operation_id="relay_status")
+    async def relay_status(request: Request) -> KafkaRelayStatus:
+        pa = request.app.state.pa
+        relay = pa.relay
+        if relay is None:
+            return KafkaRelayStatus(enabled=False)
+        st = relay.status
+        outbox = {t: pa.outbox.last_offset(t) for t in relay.topics}
+        sent_at = datetime.fromtimestamp(st.last_sent_at, UTC) if st.last_sent_at else None
+        return KafkaRelayStatus(enabled=True, connected=st.connected, bootstrap=pa.cfg.phone_edge.kafka_bootstrap,
+                                sent=st.sent, positions=dict(st.positions), outbox=outbox,
+                                lag=sum(max(0, outbox[t] - st.positions.get(t, -1)) for t in outbox),
+                                last_error=st.last_error, last_sent_at=sent_at)  # fmt: skip
 
     @app.get("/status", dependencies=auth, operation_id="phone_status")
     async def status(request: Request) -> PhoneStatus:

@@ -79,6 +79,7 @@ from .operator.oncall import OnCallPager, OnCallRoster
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
 from .orchestrator.handoff import HandoffDesk
 from .orchestrator.policy import Policy
+from .phone_events.store import MemoryPhoneEventStore, PhoneEventStore, RedisPhoneEventStore
 from .rag.access import KnowledgeAccess
 from .rag.index import KnowledgeIndex
 from .rag.local_index import LocalKnowledgeIndex
@@ -272,6 +273,14 @@ class BackendApp:
             return RedisActivityLog(self.store.r, prefix=self.cfg.state.key_prefix, keep=keep)
         return MemoryActivityLog(keep)
 
+    def _phone_events(self) -> PhoneEventStore:
+        """What the phone events listener (its own process) recorded: read here, written there. Memory without Redis
+        (nothing is heard then)."""
+        inner = self.store.inner if isinstance(self.store, DurableStateStore) else self.store
+        if isinstance(inner, RedisStateStore):
+            return RedisPhoneEventStore(inner.r, prefix=self.cfg.state.key_prefix, keep=self.cfg.phone_listener.keep)
+        return MemoryPhoneEventStore(self.cfg.phone_listener.keep)
+
     def _llm(self, role: str) -> StructuredLLM | None:
         """The agent's model from config (`models.<role>`: primary + fallback, Gemini or OpenAI), or the test's."""
         llms = self._overrides["llms"]
@@ -332,6 +341,7 @@ class BackendApp:
         self.activity = Activity(self._activity_log(), self.bus.publish)
         self._closers.append(self.activity.log.close)
         self.waiters = ApprovalWaiters()
+        self.phone_events = self._phone_events()  # the SRE console's phone events widget (temporary)
 
         self.alerts = AlertNotifier(self.store, self.bus)
         self.meeting = MeetingManager(

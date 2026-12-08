@@ -44,6 +44,7 @@ The phone's state as CloudEvents 1.0 from the catalogue in `libs/contracts/miva_
 ```
 D-Bus signals ──wake──▶ watcher ──snapshot──▶ tracker (diff) ──▶ publisher ──▶ live stream  GET /events (SSE)
 desk commands ─────────────────────────────────────────────────▶ publisher ──▶ Kafka outbox (JSONL per topic)
+                                                                    outbox ──relay──▶ Kafka (compose, on the Mac)
 ```
 
 - **Watcher**: PipeWire Telephony signals (session bus) and BlueZ device changes (system bus) wake it; it also polls
@@ -57,7 +58,13 @@ desk commands ──────────────────────
   `GET /events/recent?limit=&type=` lists the last events of every kind.
 - **Kafka outbox** `~/.local/share/miva_phone/outbox/<topic>.jsonl` (owner-only): every event as the Kafka record it
   will become (`topic`, `key` = call_id or subject, `headers` content-type `application/cloudevents+json`, `value` =
-  the event, `offset`). Rotated by size. No broker yet: a relay will produce these to Kafka from an offset.
+  the event, `offset`). Rotated by size.
+- **Relay** (`relay.py`, aiokafka): produces the outbox to Kafka at `phone_edge.kafka_bootstrap` (the Mac's
+  `192.168.64.1:9094`, compose Kafka's EDGE listener), idempotent, `acks=all`, in order. Its position per topic is in
+  `outbox/relay.json` (owner-only), so a restart resumes. While Kafka is down the events wait in the outbox and the
+  relay retries (1, 2, 4 ... 30 s), then catches up from the files. At least once: a half-sent batch is sent again;
+  the listener drops the second copy by event id. `GET /events/relay`: connected, sent, lag, last error.
+  `kafka_bootstrap: None` turns it off (events stay in the outbox).
 - Agent events (`agent.*`, `transcript.segment`, `call.summary_ready`) are in the catalogue; `miva-agent` emits them.
 
 Watch it live: `curl -N -H "Authorization: Bearer $PHONE_EDGE_TOKEN" http://<vm>:8050/events`.
@@ -88,5 +95,5 @@ On the VM: `systemctl status miva-phone`, `journalctl -u miva-phone -f`. From th
 ## Not yet
 
 - MCP tools + policy entries (`actions.yaml`, `tool_access.yaml`) so MIVA's agents can call these.
-- A relay from the outbox to Kafka, and the events listener.
+- TLS + SASL between the relay and Kafka (plaintext on the local network for now).
 - The audio bridge (SCO 8 kHz <-> Gemini Live) for two-way conversations.

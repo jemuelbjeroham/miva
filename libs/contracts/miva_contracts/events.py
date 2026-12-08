@@ -101,6 +101,20 @@ class KafkaRecord(BaseModel):
     timestamp_ms: int
 
 
+class KafkaRelayStatus(BaseModel):
+    """The edge's relay (outbox -> Kafka): GET /events/relay on miva_phone."""
+
+    enabled: bool  # False: no Kafka configured, events stay in the outbox
+    connected: bool = False
+    bootstrap: str | None = None
+    sent: int = 0  # records Kafka acknowledged since the edge started
+    positions: dict[str, int] = Field(default_factory=dict)  # topic -> last acknowledged outbox offset
+    outbox: dict[str, int] = Field(default_factory=dict)  # topic -> newest outbox offset
+    lag: int = 0  # records in the outbox Kafka has not acknowledged yet
+    last_error: str | None = None
+    last_sent_at: datetime | None = None
+
+
 # ---- data (edge events) -------------------------------------------------------------------------------------------
 Initiator = Literal["miva", "phone"]  # MIVA's API, or someone on the handset
 Answerer = Literal["miva", "phone", "remote"]  # remote: the other side picked up an outgoing call

@@ -214,7 +214,7 @@ async def test_connect_and_disconnect(tmp_path):
 
 # ---- HTTP ---------------------------------------------------------------------------------------------------------
 def client(tmp_path, token: str | None = TOKEN) -> TestClient:
-    pe = PhoneEdgeSettings(data_dir=tmp_path, connect_wait_s=0.0, action_settle_s=0.0)
+    pe = PhoneEdgeSettings(data_dir=tmp_path, connect_wait_s=0.0, action_settle_s=0.0, kafka_bootstrap=None)
     cfg = Settings(phone_edge_token=token, phone_edge=pe)
     tel = FakeTelephony()
 

@@ -430,3 +430,16 @@ input.sum-input { height: 36px; font-weight: 600; }
 .hist-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .hist-undone { opacity: 0.65; }
 .hist-text { overflow-wrap: anywhere; }
+
+/* Phone events (temporary widget) */
+.pe { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pe-lanes { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.pe-lane { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.pe-lane b { color: var(--ink); font-weight: 600; }
+.pe-counts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; }
+.pe-counts b { color: var(--ink); }
+.pe-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* hh:mm:ss is wider than the activity feed's hh:mm column: its own column, never wrapping into the text */
+.pe .feed-item { grid-template-columns: 66px 14px minmax(0, 1fr); }
+.pe .feed-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pe .feed-body > span:first-child { overflow-wrap: anywhere; }

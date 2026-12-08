@@ -4,6 +4,7 @@
  */
 import type {
   ActivityItem,
+  PhoneEventFrame,
   ChatContext,
   ChatEvent,
   ChatTurn,
@@ -144,6 +145,15 @@ export interface ActivityStream {
   decide(token: string, approved: boolean): Promise<void>;
 }
 
+/**
+ * The paired phone's events (backend WS /phone/events/stream): what the phone events listener heard on the edge's
+ * live stream and on Kafka, each event once. Temporary: the SRE console's phone events widget.
+ */
+export interface PhoneEventsStream {
+  /** The backlog first (oldest first, as `event` frames), then each new frame. */
+  subscribe(onFrame: (frame: PhoneEventFrame) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+}
+
 // ------------------------------------------------------------------ sign-in and user management
 export interface AuthPort {
   config(signal?: AbortSignal): Promise<AuthConfig>;
@@ -232,6 +242,8 @@ export interface Adapters {
   conversations: ConversationStore;
   /** MIVA's live activity per incident (follows the voice source in sample mode, like chat). */
   activity: ActivityStream;
+  /** The paired phone's events (follows the voice source in sample mode, like activity). */
+  phoneEvents: PhoneEventsStream;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
   /** Sign-in, the session, and the admin's user management. */

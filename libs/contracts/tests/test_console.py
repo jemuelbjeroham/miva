@@ -47,6 +47,7 @@ CASES = {
     "chat_message_frame.json": chat.CHAT_INBOUND,
     "chat_close_frame.json": chat.CHAT_INBOUND,
     "activity_stream.json": TypeAdapter(list[console.ActivityItem]),
+    "phone_events_stream.json": TypeAdapter(list[console.PhoneEventFrame]),
 }
 
 
@@ -130,3 +131,12 @@ def test_activity_stream_carries_the_executor_approval_and_its_settlement():
     waiting = [i for i in items if i.approval is not None]
     assert len(waiting) == 1 and waiting[0].approval.risk_tier == "medium"
     assert any(i.resolves == waiting[0].id for i in items), "the item that settles a card names it"
+
+
+def test_phone_events_stream_carries_both_lanes_and_the_listener_status():
+    frames = TypeAdapter(list[console.PhoneEventFrame]).validate_python(_load("phone_events_stream.json"))
+    events = [f.item for f in frames if f.type == "event"]
+    assert all(f.stats is not None for f in frames), "every frame carries the listener's status"
+    assert {e.lanes[0] for e in events} == {"direct", "kafka"}
+    lanes = [f for f in frames if f.type == "lane"]
+    assert lanes and all(f.via == "kafka" and f.event_id for f in lanes)

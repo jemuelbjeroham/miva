@@ -2,7 +2,7 @@
 import { useState } from "react";
 import type { ConversationsProps } from "../../chat/ConversationsPanel";
 import type { SreSnapshot } from "../../contracts";
-import type { MivaActivity } from "../../state/hooks";
+import type { MivaActivity, PhoneEvents } from "../../state/hooks";
 import { age, clockDuration, compactSeconds, countdown, hhmm, initials, plural, signed } from "../../lib/format";
 import { Video } from "../../ui/icons";
 import { CHANNEL_STATE, RISK_LABEL, ROLE_LABEL, SEV_CLASS, SEV_RANK, STATUS_LABEL } from "./labels";
@@ -15,6 +15,8 @@ export interface WidgetCtx {
   chats?: ChatsWidgetProps;
   /** MIVA's live activity per incident (WS /activity/stream); absent: the snapshot's activity list. */
   activity?: MivaActivity;
+  /** The paired phone's events (WS /phone/events/stream); absent: not available on this console. */
+  phone?: PhoneEvents;
 }
 
 export type ChatsWidgetProps = Omit<ConversationsProps, "heading">;

@@ -10,16 +10,28 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from types import TracebackType
 
 from dbus_fast import BusType
 from miva_config import Settings, settings
+from miva_contracts.events import TOPIC_CALL_EVENTS
 from miva_observability import Observability, get_logger
 
 from .contacts import ContactBook
 from .dbus import Dbus
 from .desk import PhoneDesk
-from .events import CallRegistry, CallTracker, DirectStream, EventPublisher, EventWatcher, Intents, KafkaOutbox
+from .events import (
+    CallRegistry,
+    CallTracker,
+    DirectStream,
+    EventPublisher,
+    EventWatcher,
+    Intents,
+    KafkaOutbox,
+    KafkaRelay,
+    RecordProducer,
+)
 from .interfaces import Bluetooth, Phonebook, Telephony
 
 log = get_logger(__name__)
@@ -34,6 +46,7 @@ class PhoneApplication:
         bluetooth: Bluetooth | None = None,
         phonebook: Phonebook | None = None,
         observability: bool = True,
+        producer: Callable[[], RecordProducer] | None = None,
     ) -> None:
         self.cfg = cfg or settings()
         self._tel, self._bt, self._pb = telephony, bluetooth, phonebook
@@ -42,7 +55,9 @@ class PhoneApplication:
         self._buses: list[Dbus] = []
         self._session: Dbus | None = None
         self._system: Dbus | None = None
-        self._watch_task: asyncio.Task | None = None
+        self._producer = producer
+        self._tasks: list[asyncio.Task] = []
+        self.relay: KafkaRelay | None = None
 
     async def __aenter__(self) -> PhoneApplication:
         if self.cfg.phone_edge_token is None:
@@ -82,10 +97,24 @@ class PhoneApplication:
                               registry=self.registry)  # fmt: skip
         if pe.events_enabled:
             await self._subscribe_signals()
-            self._watch_task = asyncio.create_task(self.watcher.run(), name="event-watcher")
+            self._tasks.append(asyncio.create_task(self.watcher.run(), name="event-watcher"))
+            if pe.kafka_bootstrap or self._producer is not None:
+                self.relay = KafkaRelay(self.outbox, self._producer or self._kafka_producer, [TOPIC_CALL_EVENTS],
+                                        pe.data_dir / "outbox" / "relay.json", batch=pe.relay_batch,
+                                        pending_max=pe.relay_pending_max,
+                                        backoff_max_s=pe.relay_backoff_max_s)  # fmt: skip
+                self.outbox.on_append(self.relay.offer)
+                self._tasks.append(asyncio.create_task(self.relay.run(), name="kafka-relay"))
         log.info("miva_phone ready", extra={"port": pe.port, "contacts_cached": len(book.contacts),
-                                            "events": pe.events_enabled})  # fmt: skip
+                                            "events": pe.events_enabled,
+                                            "kafka": pe.kafka_bootstrap if self.relay else None})  # fmt: skip
         return self
+
+    def _kafka_producer(self) -> RecordProducer:
+        from .events.kafka import AiokafkaProducer
+
+        k, pe = self.cfg.kafka, self.cfg.phone_edge
+        return AiokafkaProducer(pe.kafka_bootstrap or k.bootstrap_servers, "miva-edge", k.request_timeout_ms)
 
     async def _subscribe_signals(self) -> None:
         """D-Bus changes wake the watcher at once (it also polls every events_poll_s)."""
@@ -101,10 +130,11 @@ class PhoneApplication:
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
-        if self._watch_task is not None:
-            self._watch_task.cancel()
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
             with contextlib.suppress(asyncio.CancelledError):
-                await self._watch_task
+                await task
         for bus in self._buses:
             bus.disconnect()
         if self.obs is not None:

@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .events import CloudEvent
 from .incident import IncidentSummary
 from .models import IncidentStatus, PendingAction, RiskTier, Severity, Team, TimelineEntry
 
@@ -84,6 +85,58 @@ class ActivityItem(_Wire):
     step: int | None = None  # executor: the plan step this is about
     approval: PendingApproval | None = None  # executor: the action waiting for Approve / Reject
     resolves: str | None = None  # id of the pending item this one settles
+
+
+PhoneLane = Literal["direct", "kafka"]  # the edge's live stream (low latency) | the Kafka topic (every event)
+
+
+class PhoneEventItem(_Wire):
+    """One phone event as the listener heard it (GET /phone/events, WS /phone/events/stream).
+
+    `event` is the edge's CloudEvent unchanged; its data may carry phone numbers (personal: the console masks them).
+    `lanes` lists every lane the event arrived on, the first one first; the second copy is never recorded again.
+    """
+
+    event: CloudEvent
+    lanes: list[PhoneLane]
+    received_at: datetime  # when the first copy arrived
+    latency_ms: int | None = None  # received_at - event.time (clock skew between the VM and the Mac included)
+
+
+LaneStatus = Literal["live", "connecting", "down", "off"]
+
+
+class PhoneListenerStats(_Wire):
+    """The listener's view of both lanes, counted since it started."""
+
+    started_at: datetime
+    updated_at: datetime
+    direct: LaneStatus
+    kafka: LaneStatus
+    direct_events: int = 0  # events heard first on the live stream
+    kafka_events: int = 0  # events heard first on Kafka
+    duplicates: int = 0  # second copies dropped (an event both lanes carried)
+    gaps_open: int = 0  # missing seqs still waiting for either lane
+    gaps_lost: int = 0  # missing seqs neither lane filled within the grace time
+    last_event_at: datetime | None = None
+
+
+class PhoneEventFeed(_Wire):
+    """GET /phone/events: the newest events (newest first) and the listener's status (None: it never ran)."""
+
+    items: list[PhoneEventItem]
+    stats: PhoneListenerStats | None = None
+
+
+class PhoneEventFrame(_Wire):
+    """WS /phone/events/stream: `event` = a new event; `lane` = event `event_id` also arrived on `via`;
+    `stats` = the listener's status changed (every frame carries the latest)."""
+
+    type: Literal["event", "lane", "stats"]
+    item: PhoneEventItem | None = None
+    event_id: str | None = None
+    via: PhoneLane | None = None
+    stats: PhoneListenerStats | None = None
 
 
 class ChannelHealth(_Wire):

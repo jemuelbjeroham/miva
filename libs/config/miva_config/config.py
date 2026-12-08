@@ -410,6 +410,43 @@ class PhoneEdgeSettings(BaseModel):
     outbox_max_bytes: int = 20 * 1024 * 1024  # Kafka outbox: one JSONL file per topic, rotated at this size
     outbox_keep: int = 5  # rotated outbox files kept per topic
     history_limit: int = 50  # call-history entries pulled at most
+    # Kafka relay: the outbox's records produced to Kafka (KafkaSettings) from the VM; None = outbox only
+    kafka_bootstrap: str | None = "192.168.64.1:9094"  # the Mac's UTM address: compose Kafka's EDGE listener
+    relay_batch: int = 200  # records produced per round
+    relay_pending_max: int = 10_000  # records held in memory for the relay; beyond this it re-reads the outbox
+    relay_backoff_max_s: float = 30.0  # Kafka unreachable: retry after 1, 2, 4 ... up to this many seconds
+
+
+class KafkaSettings(BaseModel):
+    """Kafka (docker-compose `kafka`, KRaft, one node). Three listeners: INTERNAL kafka:9092 for containers,
+    HOST localhost:29092 for processes on the Mac, EDGE 192.168.64.1:9094 for the phone edge VM. Topics (names in
+    miva_contracts.events) are created when missing by the phone events listener (phone_events/topics.py)."""
+
+    bootstrap_servers: str = "localhost:29092"  # compose containers: KAFKA__BOOTSTRAP_SERVERS=kafka:9092
+    client_id: str = "miva"
+    request_timeout_ms: int = 15_000
+    create_topics: bool = True  # False where topics are managed elsewhere (Terraform) and clients may not create
+    partitions: int = 3
+    replication_factor: int = 1  # 3 on a real cluster
+    retention_ms: int = 7 * 24 * 3600 * 1000  # events carry phone numbers: 7 days, then gone
+
+
+class PhoneListenerSettings(BaseModel):
+    """The phone events listener (backend `miva_backend.phone_events`, its own container): the edge's live stream
+    (direct, low latency) and the Kafka topic (every event), the same event dropped the second time by its id,
+    gaps in `seq` spotted. What it hears goes to Redis; the backend serves it to the SRE console."""
+
+    bind_host: str = "0.0.0.0"
+    port: int = 8060  # /healthz (compose maps 8060 -> the container's 8080)
+    direct_enabled: bool = True
+    kafka_enabled: bool = True
+    consumer_group: str = "miva-phone-listener"
+    keep: int = 500  # newest events kept in Redis
+    backlog: int = 100  # events sent first when a console connects
+    dedup_ttl_s: int = 7 * 24 * 3600  # an event id is remembered this long (Kafka retention)
+    gap_grace_s: float = 30.0  # a missing seq not filled by either lane in this time counts as lost
+    heartbeat_s: float = 5.0  # the listener's status is written this often
+    reconnect_max_s: float = 30.0  # a lane that is down retries after 1, 2, 4 ... up to this many seconds
 
 
 class ContextSettings(BaseModel):
@@ -613,6 +650,8 @@ class Settings(BaseSettings):
     context: ContextSettings = Field(default_factory=ContextSettings)
     caller: CallerSettings = Field(default_factory=CallerSettings)
     phone_edge: PhoneEdgeSettings = Field(default_factory=PhoneEdgeSettings)
+    kafka: KafkaSettings = Field(default_factory=KafkaSettings)
+    phone_listener: PhoneListenerSettings = Field(default_factory=PhoneListenerSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -622,7 +661,6 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------------- Local emulators
     # Google client libs read these from os.environ; compose sets them for containers.
     firestore_emulator_host: str = "localhost:8085"
-    pubsub_emulator_host: str = "localhost:8086"
 
     # ================================================================ Secrets — from .env ONLY
     google_api_key: SecretStr | None = None  # only if google_genai_use_vertexai is False

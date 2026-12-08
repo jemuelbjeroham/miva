@@ -174,3 +174,29 @@ class FakePhonebook:
         if self.error:
             raise self.error
         return self.books.get(book, "")
+
+
+class FakeProducer:
+    """The relay's Kafka producer, in memory: `sent` holds what Kafka acknowledged. `down` makes start() fail;
+    `fail_after` makes the next send fail after that many records were acknowledged (a half-sent batch)."""
+
+    def __init__(self, sent: list | None = None) -> None:
+        self.sent: list = [] if sent is None else sent
+        self.down = False
+        self.fail_after: int | None = None
+        self.started = 0
+
+    async def start(self) -> None:
+        if self.down:
+            raise ConnectionError("kafka unreachable")
+        self.started += 1
+
+    async def send(self, records: list) -> None:
+        if self.fail_after is not None:
+            n, self.fail_after = self.fail_after, None
+            self.sent.extend(records[:n])
+            raise ConnectionError("broker went away mid-batch")
+        self.sent.extend(records)
+
+    async def stop(self) -> None:
+        return None

@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -41,6 +41,13 @@ phone-deploy:  ## miva_phone -> the phone edge VM (scp, tests there, systemd miv
 phone-status:  ## miva_phone's view of the phone (Bluetooth, telephony, calls, contacts cache)
 	@curl -sf -H "Authorization: Bearer $$(grep '^PHONE_EDGE_TOKEN=' .env | cut -d= -f2-)" \
 		"http://$$(grep '^JEM_DEBIAN_IP=' .env | cut -d= -f2-):8050/status" | python3 -m json.tool
+kafka:  ## Kafka in Docker (KRaft, one node); the VM's relay reaches it at 192.168.64.1:9094 (topics: phone-listener)
+	docker compose up -d kafka
+kafka-topics:  ## each topic's newest offset per partition
+	@for t in miva.call-events miva.transcripts miva.agent-events; do \
+		docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic $$t; done
+phone-listener:  ## the phone events listener container (live stream + Kafka -> Redis); /healthz on :8060
+	docker compose up -d --build phone-listener && sleep 5 && curl -s http://localhost:8060/healthz; echo
 sim-media:  ## download + build the simulator video library (needs ffmpeg; see sim/broadcast-simulator/media/manifest.yaml)
 	uv run --package miva-simulator python -m miva_simulator.media_fetch
 sim:

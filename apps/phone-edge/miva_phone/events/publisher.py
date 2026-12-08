@@ -5,7 +5,7 @@
   off rather than slowing the phone; it reconnects and replays.
 - KafkaOutbox: every event as a Kafka record (structured mode: value = the CloudEvent as JSON, header
   content-type: application/cloudevents+json, key = call_id or the subject) appended to one JSONL file per topic,
-  each with its offset. A relay can later produce these to Kafka unchanged and resume from an offset.
+  each with its offset. The relay (relay.py) produces them to Kafka unchanged and resumes from an offset.
 
 The data of each event is validated against its catalogue model before it is published.
 """
@@ -87,26 +87,46 @@ class KafkaOutbox:
         self.dir, self.max_bytes, self.keep = directory, max_bytes, keep
         self._offsets: dict[str, int] = {}
         self._lock = asyncio.Lock()
+        self._listeners: list[Callable[[KafkaRecord], None]] = []
 
     def path(self, topic: str) -> Path:
         return self.dir / f"{topic}.jsonl"
 
+    def files(self, topic: str) -> list[Path]:
+        """The topic's files, oldest first (rotated .jsonl.N ... .jsonl.1, then the current one)."""
+        p = self.path(topic)
+        rotated = [p.with_suffix(f".jsonl.{i}") for i in range(self.keep + 1, 0, -1)]
+        return [f for f in [*rotated, p] if f.exists()]
+
+    def on_append(self, listener: Callable[[KafkaRecord], None]) -> None:
+        """`listener(record)` after each record is written (the relay's wake-up)."""
+        self._listeners.append(listener)
+
+    @staticmethod
+    def _last_offset(p: Path) -> int | None:
+        if not p.exists() or not p.stat().st_size:
+            return None
+        with p.open("rb") as f:
+            f.seek(max(0, p.stat().st_size - 65536))
+            tail = f.read().splitlines()
+        for line in reversed(tail):
+            try:
+                return int(json.loads(line)["offset"])
+            except (ValueError, KeyError):
+                continue
+        return None
+
+    def last_offset(self, topic: str) -> int:
+        """The newest record's offset (-1: none yet); the current file, else the newest rotated one."""
+        if topic in self._offsets:
+            return self._offsets[topic]
+        for f in reversed(self.files(topic)):
+            if (last := self._last_offset(f)) is not None:
+                return last
+        return -1
+
     def _next_offset(self, topic: str) -> int:
-        if topic not in self._offsets:
-            last = -1
-            p = self.path(topic)
-            if p.exists() and p.stat().st_size:
-                with p.open("rb") as f:
-                    f.seek(max(0, p.stat().st_size - 65536))
-                    tail = f.read().splitlines()
-                for line in reversed(tail):
-                    try:
-                        last = int(json.loads(line)["offset"])
-                        break
-                    except (ValueError, KeyError):
-                        continue
-            self._offsets[topic] = last
-        self._offsets[topic] += 1
+        self._offsets[topic] = self.last_offset(topic) + 1
         return self._offsets[topic]
 
     def _append(self, topic: str, key: str, ev: CloudEvent) -> KafkaRecord:
@@ -128,7 +148,30 @@ class KafkaOutbox:
 
     async def append(self, topic: str, key: str, ev: CloudEvent) -> KafkaRecord:
         async with self._lock:
-            return await asyncio.to_thread(self._append, topic, key, ev)
+            rec = await asyncio.to_thread(self._append, topic, key, ev)
+        for listener in self._listeners:
+            listener(rec)
+        return rec
+
+    def scan(self, topic: str, after: int, limit: int) -> list[KafkaRecord]:
+        """Up to `limit` records with an offset above `after`, oldest first, across the rotated files (blocking:
+        call it in a thread). A line that does not parse is skipped and logged."""
+        out: list[KafkaRecord] = []
+        for f in self.files(topic):
+            if (last := self._last_offset(f)) is not None and last <= after:
+                continue  # the whole file was sent already
+            with f.open(encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        rec = KafkaRecord.model_validate_json(line)
+                    except ValueError:
+                        log.warning("outbox line skipped: not a Kafka record", extra={"file": f.name})
+                        continue
+                    if rec.offset > after:
+                        out.append(rec)
+                        if len(out) >= limit:
+                            return out
+        return out
 
     def read(self, topic: str, offset: int = 0, limit: int = 100) -> list[KafkaRecord]:
         """Records from `offset` on in the current file (what a relay or a test would read)."""

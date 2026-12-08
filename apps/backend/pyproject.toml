@@ -24,6 +24,7 @@ dependencies = [
   "mcp",
   "tenacity>=8",
   "redis>=5.2",
+  "aiokafka>=0.15",  # the phone events listener's Kafka lane (phone_events/lanes.py)
 ]
 
 [project.optional-dependencies]

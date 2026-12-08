@@ -18,6 +18,7 @@ import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
 import { MockActivity } from "./adapters/mock/mockActivity";
+import { MockPhoneEvents } from "./adapters/mock/mockPhoneEvents";
 import { MockAuth } from "./adapters/mock/mockAuth";
 
 const NOW = Date.parse("2026-11-29T22:04:00Z");
@@ -64,6 +65,13 @@ async function triageHistory(): Promise<Record<string, unknown>> {
   const dismissed = await sre.dismissAllTriage();
   await sre.revertTriage("TRI-0002");
   return { "dismiss_all.json": dismissed, "user_history.json": await sre.myHistory() };
+}
+
+/** The sample phone events stream, played to the end: event, lane and stats frames. */
+function phoneEventsStream(): unknown[] {
+  const frames: unknown[] = [];
+  new MockPhoneEvents(() => NOW, 0).subscribe((f) => frames.push(f));
+  return frames;
 }
 
 async function payloads(): Promise<Record<string, unknown>> {
@@ -135,6 +143,7 @@ async function payloads(): Promise<Record<string, unknown>> {
     "chat_message_frame.json": { type: "message", text: "What's wrong with CH-04?" } satisfies ChatOutFrame,
     "chat_close_frame.json": { type: "close" } satisfies ChatOutFrame,
     "activity_stream.json": await activityStream(),
+    "phone_events_stream.json": phoneEventsStream(),
   };
 }
 

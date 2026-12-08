@@ -666,3 +666,52 @@ export interface WsTicket {
   expires_at: string;
 }
 
+
+// ------------------------------------------------------------------ the paired phone's events (temporary widget)
+/** A CloudEvents 1.0 envelope from the phone edge (miva_contracts.events.CloudEvent). `data` may carry phone
+ * numbers: personal data, masked when shown. */
+export interface CloudEvent {
+  specversion: "1.0";
+  id: string;
+  source: string;
+  type: string; // com.miva.<name>, e.g. com.miva.call.incoming.v1
+  subject: string; // call/<call_id> | phone | contacts | history | command
+  time: string;
+  datacontenttype: "application/json";
+  seq: number;
+  data: Record<string, unknown>;
+}
+
+export type PhoneLane = "direct" | "kafka";
+export type LaneStatus = "live" | "connecting" | "down" | "off";
+
+/** One phone event as the listener heard it; `lanes`: every lane it arrived on, the first one first. */
+export interface PhoneEventItem {
+  event: CloudEvent;
+  lanes: PhoneLane[];
+  received_at: string;
+  latency_ms: number | null;
+}
+
+/** The listener's view of both lanes, counted since it started. */
+export interface PhoneListenerStats {
+  started_at: string;
+  updated_at: string;
+  direct: LaneStatus;
+  kafka: LaneStatus;
+  direct_events: number;
+  kafka_events: number;
+  duplicates: number;
+  gaps_open: number;
+  gaps_lost: number;
+  last_event_at: string | null;
+}
+
+/** WS /phone/events/stream: a new event, a late lane for one already shown, or the listener's status. */
+export interface PhoneEventFrame {
+  type: "event" | "lane" | "stats";
+  item?: PhoneEventItem | null;
+  event_id?: string | null;
+  via?: PhoneLane | null;
+  stats?: PhoneListenerStats | null;
+}

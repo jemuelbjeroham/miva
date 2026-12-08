@@ -15,13 +15,17 @@
      Scribe (learning loop) · RAG (Neo4j vectors + graph)    |
      Meet REST (create bridge, transcripts)                  v
         ^                                   Broadcast simulator (sim/broadcast-simulator)
-        +------------- Pub/Sub logs ------------------------+
+        +------------- HTTP log batches --------------------+
+
+   Phone edge VM (apps/phone-edge, miva_phone) --SSE live stream (direct events)--> phone events listener
+        outbox --relay--> Kafka (compose, miva.call-events) ----------every event--> (backend, own container)
+                                                                     each event once -> Redis -> SRE console widget
 ```
 
 ## Component boundaries
 | From → To | Channel | Carries |
 |---|---|---|
-| simulator → backend | HTTP `POST /ingest/batch` every 2 s (Pub/Sub push later) | `LogEvent`: per-component logs (source, playout, frame_sync, audio, encoder, probe, link) + one-off lines when something breaks or an alarm raises |
+| simulator → backend | HTTP `POST /ingest/batch` every 2 s | `LogEvent`: per-component logs (source, playout, frame_sync, audio, encoder, probe, link) + one-off lines when something breaks or an alarm raises |
 | backend → simulator | HTTP `GET /health` (polled) | `HealthSample` |
 | backend ↔ Redis | redis protocol | live incident state (`IncidentState` sections, timeline stream, change pub/sub) |
 | backend → Neo4j (history) | bolt, write-through graph-first (`graphstore/`), queued replay if down | every section as JSON on the `Incident` node + projections: `Decision`, `Plan`/`PlanStep`, `Action` (write-ahead, idempotency key), `Approval`, `Ticket`, `Meeting`, `Review`; milestone snapshots; open incidents rebuilt into Redis on restart |
@@ -38,6 +42,10 @@
 | MCP → caller agent | HTTP `POST /calls` + `MEET_BOT_TOKEN` (tool `phone_call`, agent backend) | `PhoneCallRequest`: the on-call ladder as emails (never numbers), severity, channel, on-air, UNTRUSTED summary → `PhoneCallResult` |
 | caller agent → Twilio | HTTPS REST (account SID + auth token); signed webhooks back when `caller.public_url` is set | outbound call with inline TwiML (the brief; "press 1" with a public URL); status polled or pushed |
 | caller agent → backend | HTTP `POST /calls/events` + `MEET_BOT_TOKEN` | `PhoneCallEvent`: calling / answered / acknowledged / unreached → the incident timeline and MIVA's activity |
+| phone edge → Kafka | Kafka protocol to `192.168.64.1:9094` (compose EDGE listener), idempotent producer, acks=all | the edge's outbox (`KafkaRecord`): CloudEvents structured mode, key = call_id or subject, header content-type `application/cloudevents+json`; at least once, resumes from `relay.json` |
+| phone edge → listener | HTTP SSE `GET /events` + `PHONE_EDGE_TOKEN`, Last-Event-ID resume | direct `CloudEvent`s (low latency) |
+| Kafka → listener | consumer group `miva-phone-listener`, topic `miva.call-events`, commit after recording | every `CloudEvent` (fills what the live stream does not carry) |
+| listener → Redis → backend → UI | Redis keys `miva:phone:*`; HTTP `GET /phone/events`, WS `/phone/events/stream` (`sre.view`) | `PhoneEventItem` (each event once, with the lanes it came on), `PhoneListenerStats`, `PhoneEventFrame` |
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |

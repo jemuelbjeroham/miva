@@ -1,0 +1,445 @@
+[
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-1",
+        "source": "miva-edge",
+        "type": "com.miva.phone.connected.v1",
+        "subject": "phone",
+        "time": "2026-11-29T22:04:00.000Z",
+        "datacontenttype": "application/json",
+        "seq": 1,
+        "data": {
+          "phone": "00:…:55",
+          "name": "Sample Phone",
+          "codec": "CVSD"
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:00.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 1,
+      "kafka_events": 0,
+      "duplicates": 0,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:00.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-1",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 1,
+      "kafka_events": 0,
+      "duplicates": 1,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:00.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-2",
+        "source": "miva-edge",
+        "type": "com.miva.call.incoming.v1",
+        "subject": "call/c-5f2a91d07b3e",
+        "time": "2026-11-29T22:04:01.000Z",
+        "datacontenttype": "application/json",
+        "seq": 1,
+        "data": {
+          "call_id": "c-5f2a91d07b3e",
+          "line": "call1",
+          "number": "+919845001234",
+          "name": "Asha Rao",
+          "known_contact": true
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:01.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 2,
+      "kafka_events": 0,
+      "duplicates": 1,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:01.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-2",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 2,
+      "kafka_events": 0,
+      "duplicates": 2,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:01.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-3",
+        "source": "miva-edge",
+        "type": "com.miva.call.active.v1",
+        "subject": "call/c-5f2a91d07b3e",
+        "time": "2026-11-29T22:04:02.000Z",
+        "datacontenttype": "application/json",
+        "seq": 2,
+        "data": {
+          "call_id": "c-5f2a91d07b3e",
+          "line": "call1",
+          "answered_by": "miva"
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:02.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 3,
+      "kafka_events": 0,
+      "duplicates": 2,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:02.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-3",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 3,
+      "kafka_events": 0,
+      "duplicates": 3,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:02.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-4",
+        "source": "miva-edge",
+        "type": "com.miva.call.dtmf_sent.v1",
+        "subject": "call/c-5f2a91d07b3e",
+        "time": "2026-11-29T22:04:03.000Z",
+        "datacontenttype": "application/json",
+        "seq": 3,
+        "data": {
+          "call_id": "c-5f2a91d07b3e",
+          "line": "call1",
+          "digits": "1"
+        }
+      },
+      "lanes": [
+        "kafka"
+      ],
+      "received_at": "2026-11-29T22:04:03.000Z",
+      "latency_ms": 220
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 3,
+      "kafka_events": 1,
+      "duplicates": 3,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:03.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-5",
+        "source": "miva-edge",
+        "type": "com.miva.call.ended.v1",
+        "subject": "call/c-5f2a91d07b3e",
+        "time": "2026-11-29T22:04:04.000Z",
+        "datacontenttype": "application/json",
+        "seq": 4,
+        "data": {
+          "call_id": "c-5f2a91d07b3e",
+          "line": "call1",
+          "reason": "hung_up_by_miva",
+          "duration_s": 42.5,
+          "answered": true
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:04.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 4,
+      "kafka_events": 1,
+      "duplicates": 3,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:04.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-5",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 4,
+      "kafka_events": 1,
+      "duplicates": 4,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:04.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-6",
+        "source": "miva-edge",
+        "type": "com.miva.call.incoming.v1",
+        "subject": "call/c-0b7e44c1a9d2",
+        "time": "2026-11-29T22:04:05.000Z",
+        "datacontenttype": "application/json",
+        "seq": 1,
+        "data": {
+          "call_id": "c-0b7e44c1a9d2",
+          "line": "call1",
+          "number": "+919845002345",
+          "name": null,
+          "known_contact": false
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:05.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 5,
+      "kafka_events": 1,
+      "duplicates": 4,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:05.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-6",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 5,
+      "kafka_events": 1,
+      "duplicates": 5,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:05.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-7",
+        "source": "miva-edge",
+        "type": "com.miva.call.ended.v1",
+        "subject": "call/c-0b7e44c1a9d2",
+        "time": "2026-11-29T22:04:06.000Z",
+        "datacontenttype": "application/json",
+        "seq": 2,
+        "data": {
+          "call_id": "c-0b7e44c1a9d2",
+          "line": "call1",
+          "reason": "ended",
+          "duration_s": 0,
+          "answered": false
+        }
+      },
+      "lanes": [
+        "direct"
+      ],
+      "received_at": "2026-11-29T22:04:06.000Z",
+      "latency_ms": 38
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 6,
+      "kafka_events": 1,
+      "duplicates": 5,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:06.000Z"
+    }
+  },
+  {
+    "type": "lane",
+    "event_id": "sample-7",
+    "via": "kafka",
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 6,
+      "kafka_events": 1,
+      "duplicates": 6,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:06.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-8",
+        "source": "miva-edge",
+        "type": "com.miva.call.missed.v1",
+        "subject": "call/c-0b7e44c1a9d2",
+        "time": "2026-11-29T22:04:07.000Z",
+        "datacontenttype": "application/json",
+        "seq": 3,
+        "data": {
+          "call_id": "c-0b7e44c1a9d2",
+          "line": "call1",
+          "number": "+919845002345",
+          "name": null,
+          "ring_duration_s": 18.2
+        }
+      },
+      "lanes": [
+        "kafka"
+      ],
+      "received_at": "2026-11-29T22:04:07.000Z",
+      "latency_ms": 220
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 6,
+      "kafka_events": 2,
+      "duplicates": 6,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:07.000Z"
+    }
+  },
+  {
+    "type": "event",
+    "item": {
+      "event": {
+        "specversion": "1.0",
+        "id": "sample-9",
+        "source": "miva-edge",
+        "type": "com.miva.contacts.synced.v1",
+        "subject": "contacts",
+        "time": "2026-11-29T22:04:08.000Z",
+        "datacontenttype": "application/json",
+        "seq": 1,
+        "data": {
+          "count": 602
+        }
+      },
+      "lanes": [
+        "kafka"
+      ],
+      "received_at": "2026-11-29T22:04:08.000Z",
+      "latency_ms": 220
+    },
+    "stats": {
+      "started_at": "2026-11-29T22:04:00.000Z",
+      "updated_at": "2026-11-29T22:04:00.000Z",
+      "direct": "live",
+      "kafka": "live",
+      "direct_events": 6,
+      "kafka_events": 3,
+      "duplicates": 6,
+      "gaps_open": 0,
+      "gaps_lost": 0,
+      "last_event_at": "2026-11-29T22:04:08.000Z"
+    }
+  }
+]

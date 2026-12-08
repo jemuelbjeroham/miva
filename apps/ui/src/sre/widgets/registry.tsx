@@ -15,6 +15,7 @@ import {
   type WidgetCtx,
 } from "./coreWidgets";
 import { LiveActivity } from "./liveActivity";
+import { PhoneEventsWidget } from "./phoneEvents";
 
 export interface WidgetDef {
   /** Name in the widget library. */
@@ -52,6 +53,14 @@ export const WIDGETS: Record<string, WidgetDef> = {
     description: "What each agent is doing on each incident, step by step, with the executor's approvals",
     defaultSpan: 5,
     render: (c) => (c.activity ? <LiveActivity {...c.activity} now={c.now} /> : <Activity {...c} />),
+  },
+  phone: {
+    name: "Phone events",
+    title: () => "Phone events",
+    subtitle: () => "live stream + Kafka",
+    description: "The paired phone's calls, link and syncs as the listener hears them on both lanes (temporary)",
+    defaultSpan: 5,
+    render: (c) => (c.phone ? <PhoneEventsWidget {...c.phone} /> : <p className="empty small">Phone events are not available here.</p>),
   },
   incidents: {
     name: "Open incidents",
