@@ -401,6 +401,7 @@ class PhoneEdgeSettings(BaseModel):
     dbus_timeout_s: float = 15.0  # one D-Bus call
     dial_min_interval_s: float = 5.0  # two dials at least this far apart
     action_settle_s: float = 0.6  # after answer / hang up / hold, wait this long before reporting the calls
+    hangup_wait_s: float = 3.0  # after a hang up, report the calls once the phone has dropped the call (at most this)
     # events publisher (miva_contracts.events): D-Bus signals wake the watcher; it also polls as a safety net
     events_enabled: bool = True
     events_poll_s: float = 2.0

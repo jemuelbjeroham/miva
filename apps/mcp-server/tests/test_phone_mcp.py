@@ -190,7 +190,7 @@ async def test_a_dial_waits_for_approval_with_a_masked_readback_then_runs_once(a
 
 
 async def test_a_number_outside_india_never_becomes_a_request(app, handset):
-    for bad in ("+44 7700 900123", "+1 555 0100", "12345"):
+    for bad in ("+44 7700 900123", "+1 555 0100", "99999"):
         res, _ = await _call(app, p.DIAL_NUMBER, {"number": bad})
         assert res.is_error, bad
     assert handset.calls_made == []
@@ -277,3 +277,12 @@ async def test_adapter_reports_an_unreachable_edge():
 
 def test_scrub_masks_numbers_but_keeps_call_ids():
     assert scrub("dial +91 98450 00001 on call1") == "dial +91…001 on call1"
+
+
+async def test_a_carrier_short_code_can_be_asked_for_but_an_emergency_number_never(app, handset):
+    _, out = await _call(app, p.DIAL_NUMBER, {"number": "121"})
+    assert out["status"] == "pending_approval" and out["pending"]["readback"] == "Dial 121 from the phone?"
+    for code in ("112", "100", "108"):
+        res, _ = await _call(app, p.DIAL_NUMBER, {"number": code})
+        assert res.is_error, code
+    assert handset.calls_made == []

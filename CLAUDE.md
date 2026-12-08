@@ -36,7 +36,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   endpoint per agent. Ticketing adapters (simulated / Jira / ServiceNow). Internal routes for approvals/cancel/kill switch.
   `miva-phone-mcp` (`miva_mcp/phone/`): the paired phone's 19 tools (the phone edge's routes, tool name = operation id)
   as a separate MCP server at `/phone/agents/<agent>/mcp` (SRE only), on the same dispatcher; every call action is
-  approved by a person, `dial_number` takes only +91 / 1800 numbers, keypad digits never come back.
+  approved by a person, `dial_number` takes only +91 / 1800 / non-emergency short codes, keypad digits never come back.
 - `apps/caller-agent` (`miva_caller`, :8040): phones the on-call ladder about an incident that pages (Twilio,
   `TWILIO_*` in `.env`). It is reached only through MCP `phone_call` from the backend `caller_agent`, which picks
   the people from `oncall.yaml` in code. Numbers live only in the gitignored `policies/phone_directory.yaml`. It
@@ -44,7 +44,7 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   ladder. Composition root: `miva_caller/application.py`.
 - `apps/phone-edge` (`miva_phone`, :8050): runs on the Linux phone edge (Debian VM with the Bluetooth dongle) as the
   systemd unit `miva-phone.service`. Drives the paired phone over D-Bus: dial (PipeWire Telephony, HFP), contacts and
-  call history (obexd PBAP), connect / disconnect (BlueZ). Dials only Indian (+91) or toll-free (1800) numbers. Bearer
+  call history (obexd PBAP), connect / disconnect (BlueZ). Dials only Indian (+91), toll-free (1800) or non-emergency short codes (121; never 100-109x / 112). Bearer
   `PHONE_EDGE_TOKEN`. Deployed with `make phone-deploy` (scp, tests on the VM, release switch, rollback).
   Publishes the phone's state as CloudEvents (`miva_contracts.events`): an SSE live stream for direct events, and an
   outbox the relay produces to Kafka (compose `kafka`, KRaft, the only message broker; Pub/Sub was removed).

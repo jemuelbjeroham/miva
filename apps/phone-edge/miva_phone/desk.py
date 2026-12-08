@@ -1,7 +1,8 @@
 """The phone desk: every tool's logic, in deterministic code. Routes (main.py) only translate HTTP.
 
 Rules enforced here (MIVA's MCP server adds its own policy and approvals on top):
-- dial_number dials only an Indian number (+91 and 10 digits) or an Indian toll-free number (1800...).
+- dial_number dials only an Indian number (+91 and 10 digits), an Indian toll-free number (1800...) or a carrier /
+  service short code (121, 198, ...); never an emergency or helpline code (100-109x, 112, 181, 1930, 14567).
 - dial_contact resolves the name in the contacts cache; several matches -> 409 with the candidates, never a guess;
   the contact's number must pass the same Indian-number rule.
 - one call at a time (409 while a call is up) and dials at least `dial_min_interval_s` apart (429).
@@ -165,7 +166,9 @@ class PhoneDesk:
         dial = indian_dialable(number)
         if dial is None:
             raise PhoneError(
-                422, "only Indian numbers (+91 and 10 digits) or toll-free numbers (1800...) can be dialled"
+                422,
+                "only Indian numbers (+91 and 10 digits), toll-free (1800...) or non-emergency short codes can be "
+                "dialled",
             )
         return await self._dial(dial, None)
 
@@ -229,7 +232,9 @@ class PhoneDesk:
                              extra={"candidates": [c.model_dump() for c in fits]})  # fmt: skip
         return fits[0]
 
-    async def _do(self, action: str, op, call_id: str | None) -> CallActionResult:
+    async def _do(self, action: str, op, call_id: str | None, gone: set[str] | None = None) -> CallActionResult:
+        """Run a call action, then report the calls. `gone`: calls this action ends; the report waits (up to
+        hangup_wait_s) until the phone has dropped them, so the result never shows a call that is already ending."""
         try:
             await op()
         except LookupError as e:
@@ -244,6 +249,11 @@ class PhoneDesk:
         if self.cfg.action_settle_s:
             await asyncio.sleep(self.cfg.action_settle_s)
         calls = await self.tel.calls()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.cfg.hangup_wait_s
+        while gone and any(c.id in gone and c.state != "disconnected" for c in calls) and loop.time() < deadline:
+            await asyncio.sleep(0.2)
+            calls = await self.tel.calls()
         log.info("call action", extra={"action": action, "call_id": call_id, "calls": len(calls)})
         return CallActionResult(action=action, call_id=call_id, calls=calls)  # type: ignore[arg-type]
 
@@ -261,16 +271,18 @@ class PhoneDesk:
         live = await self._live()
         call = self._pick(live, call_id, ("dialing", "alerting", "active", "held", "incoming", "waiting"), "live")
         self.intents.mark("hangup", call.id)
-        return await self._do("hang_up", lambda: self.tel.hangup(call.id), call.id)
+        return await self._do("hang_up", lambda: self.tel.hangup(call.id), call.id, gone={call.id})
 
     @command("hang_up_all")
     async def hang_up_all(self) -> CallActionResult:
         live = await self._live()
-        if not live:
+        if not live and await self.tel.audio_link() not in ("active", "pending"):
             raise PhoneError(404, "no call to hang up")
+        # No call listed but the call audio is up: a call the edge cannot see. HangupAll goes to the gateway, not to
+        # a call, so it still ends it (a stuck call must always be endable from MIVA).
         for c in live:
             self.intents.mark("hangup", c.id)
-        return await self._do("hang_up_all", self.tel.hangup_all, None)
+        return await self._do("hang_up_all", self.tel.hangup_all, None, gone={c.id for c in live})
 
     @command("put_on_hold")
     async def put_on_hold(self) -> CallActionResult:
@@ -280,7 +292,13 @@ class PhoneDesk:
         active = [c for c in live if c.state == "active"]
         if not active:
             raise PhoneError(404, "no active call to put on hold")
-        return await self._do("put_on_hold", self.tel.swap, active[0].id if len(active) == 1 else None)
+        try:
+            return await self._do("put_on_hold", self.tel.swap, active[0].id if len(active) == 1 else None)
+        except PhoneError as e:
+            if e.status == 409 and len(live) == 1:  # PipeWire 1.4.2 only swaps two calls: it cannot hold the only one
+                raise PhoneError(501, "the phone edge cannot hold a call when it is the only call (PipeWire only "
+                                      "swaps two calls); hang up or keep the call") from e  # fmt: skip
+            raise
 
     @command("send_tones")
     async def send_tones(self, tones: str) -> CallActionResult:

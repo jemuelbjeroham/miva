@@ -62,7 +62,7 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None) -> None:
     async def dial_number(number: str) -> dict:
         dialable = indian_dialable(number)  # checked again here: an approved request is replayed from the store
         if dialable is None:
-            raise ValueError("only Indian (+91) or toll-free (1800) numbers can be dialled")
+            raise ValueError("only Indian (+91), toll-free (1800) or non-emergency short codes can be dialled")
         return (await _handset(handset).dial_number(dialable)).model_dump(mode="json")
 
     async def dial_contact(name: str, label: str | None = None) -> dict:

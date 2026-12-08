@@ -48,6 +48,10 @@ def make_desk(tmp_path, tel=None, bt=None, pb=None, **cfg) -> tuple[PhoneDesk, F
         ("1800 123 4567", "18001234567"),
         ("+91 1800 123 456", "1800123456"),
         ("01800-123-4567", "18001234567"),
+        ("121", "121"),
+        ("198", "198"),
+        ("1909", "1909"),
+        ("12345", "12345"),
     ],
 )
 def test_indian_and_toll_free_numbers_are_dialable(raw, dial):
@@ -55,10 +59,49 @@ def test_indian_and_toll_free_numbers_are_dialable(raw, dial):
 
 
 @pytest.mark.parametrize(
-    "raw", ["9845001234", "+4915123456789", "+91 98450", "+9109845001234", "1860 123 4567", "*#06#"]
+    "raw",
+    [
+        "9845001234",
+        "+4915123456789",
+        "+91 98450",
+        "+9109845001234",
+        "1860 123 4567",
+        "*#06#",
+        "12",
+        "123456",
+        "+91 121",
+        "18001",
+        "*121#",
+    ],
 )
 def test_other_numbers_are_refused(raw):
     assert indian_dialable(raw) is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "100",
+        "101",
+        "102",
+        "104",
+        "108",
+        "1070",
+        "1073",
+        "1077",
+        "1078",
+        "1091",
+        "1098",
+        "112",
+        "181",
+        "1930",
+        "14567",
+        "1 1 2",
+        "10-8",
+    ],
+)
+def test_emergency_and_helpline_numbers_are_never_dialable(code):
+    assert indian_dialable(code) is None
 
 
 def test_normalise_and_mask():
@@ -308,6 +351,14 @@ async def test_hang_up_all_ends_a_conference(tmp_path):
     assert out.calls == [] and tel.actions == ["hangup_all"]
 
 
+async def test_hang_up_all_still_ends_a_call_the_edge_cannot_see(tmp_path):
+    """Call audio up but no call listed (what PipeWire 1.4.2 did before GetCalls): HangupAll must still go out."""
+    desk, tel, _, _ = make_desk(tmp_path)
+    tel.link = "active"
+    await desk.hang_up_all()
+    assert tel.actions == ["hangup_all"]
+
+
 async def test_hold_and_release(tmp_path):
     desk, tel, _, _ = make_desk(tmp_path)
     with pytest.raises(PhoneError) as e:
@@ -326,13 +377,51 @@ async def test_hold_and_release(tmp_path):
     assert e.value.status == 404, "nothing on hold"
 
 
-async def test_hold_refused_by_the_phone_is_reported(tmp_path):
+async def test_holding_the_only_call_is_reported_as_not_supported(tmp_path):
+    """PipeWire 1.4.2 refuses SwapCalls / HoldAndAnswer with a single call (InvalidState): say so plainly."""
     tel = FakeTelephony(refuse=DbusError("org.pipewire.Telephony.Error.InvalidState", "wrong state"))
     tel.ring(state="active")
     desk, _, _, _ = make_desk(tmp_path, tel=tel)
     with pytest.raises(PhoneError) as e:
         await desk.put_on_hold()
+    assert e.value.status == 501 and "only call" in e.value.detail
+
+
+async def test_hold_refused_with_two_calls_is_reported_as_is(tmp_path):
+    tel = FakeTelephony(refuse=DbusError("org.pipewire.Telephony.Error.InvalidState", "wrong state"))
+    tel.ring(state="active")
+    tel.ring("+919845002345", state="waiting")
+    desk, _, _, _ = make_desk(tmp_path, tel=tel)
+    with pytest.raises(PhoneError) as e:
+        await desk.put_on_hold()
     assert e.value.status == 409 and "wrong state" in e.value.detail
+
+
+class LingeringTelephony(FakeTelephony):
+    """A hung-up call stays listed as active for a few reads, as the real phone does for a moment."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ending: list = []
+        self.reads_left = 0
+
+    async def calls(self):
+        if self.reads_left:
+            self.reads_left -= 1
+            return list(self.ending)
+        return list(self.live)
+
+    async def hangup_all(self) -> None:
+        self.ending, self.reads_left = list(self.live), 3
+        await super().hangup_all()
+
+
+async def test_hang_up_reports_the_calls_once_the_phone_has_dropped_them(tmp_path):
+    tel = LingeringTelephony()
+    tel.ring(state="active")
+    desk, _, _, _ = make_desk(tmp_path, tel=tel)
+    out = await desk.hang_up_all()
+    assert out.calls == [], "the result must not show the call that was just hung up"
 
 
 async def test_call_control_needs_the_phone(tmp_path):

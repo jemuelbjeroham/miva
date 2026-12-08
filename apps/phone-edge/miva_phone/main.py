@@ -1,7 +1,7 @@
 """miva_phone HTTP entrypoint (:8050). Every route but /healthz needs `Authorization: Bearer PHONE_EDGE_TOKEN`.
 Each route's operation id is the tool name MIVA uses.
 
-- POST /calls                     dial_number          {number}: an Indian (+91) or toll-free (1800) number
+- POST /calls                     dial_number          {number}: +91, toll-free (1800) or a short code (121)
 - POST /calls/contact             dial_contact         {name, label?}: a contact from the phonebook cache
 - GET  /calls                     list_calls           the calls the phone has now
 - POST /calls/answer              answer_call          {call_id?}: answer the ringing call (a waiting one: the

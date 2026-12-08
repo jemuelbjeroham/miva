@@ -69,9 +69,10 @@ tools:
 
   # ---- miva-phone-mcp (2026-12-08): the paired phone on the Linux phone edge (apps/phone-edge). Reads run at once.
   # Anything that rings, answers, holds, ends, keys into or drops a call waits for a person: a real phone and real
-  # people are on the other end. Bounded in code too: dial_number takes only Indian (+91) or toll-free (1800)
-  # numbers (on the MCP server and again on the edge), the edge dials at most once per dial_min_interval_s, keypad
-  # digits are never echoed back, and the kill switch stops every action like any tool.
+  # people are on the other end. Bounded in code too: dial_number takes only Indian (+91), toll-free (1800) or
+  # non-emergency short codes, never 100-109x, 112, 181, 1930 or 14567 (on the MCP server and again on the edge);
+  # the edge dials at most once per dial_min_interval_s; keypad digits are never echoed back; and the kill switch
+  # stops every action like any tool.
   phone_status:            { tier: read_only }
   list_calls:              { tier: read_only }
   get_missedcalls:         { tier: read_only }

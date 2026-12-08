@@ -4,9 +4,9 @@ and hands it to the shared dispatcher; adapters are reachable only through the r
 `register_phone_tools(server, dispatcher, agent, allowed)` declares only the phone tools tool_access.yaml gives that
 agent and files every call under it (`requested_by`), exactly like the main endpoints (tools.py).
 
-Safety in code, not prompts: `dial_number` refuses anything but Indian (+91) or toll-free (1800) numbers before a
-request exists; the approval card's readback masks the number; keypad digits are never echoed back. Contact names,
-call history and events come from the phone: they are UNTRUSTED text.
+Safety in code, not prompts: `dial_number` refuses anything but Indian (+91), toll-free (1800) or non-emergency
+short codes (121) before a request exists; the approval card's readback masks the number; keypad digits are never
+echoed back. Contact names, call history and events come from the phone: they are UNTRUSTED text.
 """
 
 from __future__ import annotations
@@ -37,13 +37,17 @@ CallId = Annotated[str | None, Field(max_length=40, description="e.g. call1; omi
 def _dialable(raw: str) -> str:
     n = indian_dialable(raw)
     if n is None:
-        raise ValueError("only Indian (+91 and 10 digits) or toll-free (1800...) numbers can be dialled")
+        raise ValueError(
+            "only Indian (+91 and 10 digits), toll-free (1800...) or non-emergency short codes can be dialled"
+        )
     return n
 
 
 DialableNumber = Annotated[
     str,
-    Field(min_length=3, max_length=32, description="An Indian number (+91 and 10 digits) or toll-free (1800...)."),
+    Field(
+        min_length=3, max_length=32, description="Indian (+91 and 10 digits), toll-free (1800...) or short code (121)."
+    ),
     AfterValidator(_dialable),
 ]
 
@@ -75,10 +79,12 @@ def register_phone_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, 
         return await call(p.LIST_CALLS, incident_id, {})
 
     # ------------------------------------------------------------------------------------------- calls
-    @tool(description="Dial a number from the paired phone: Indian (+91 and 10 digits) or toll-free (1800...) "
-                      "only. Needs a person's approval before it rings.")  # fmt: skip
+    @tool(description="Dial a number from the paired phone: Indian (+91 and 10 digits), toll-free (1800...) or a "
+                      "carrier short code (121); never emergency numbers. Needs a person's approval before it "
+                      "rings.")  # fmt: skip
     async def dial_number(incident_id: IncidentId, number: DialableNumber) -> dict:
-        return await call(p.DIAL_NUMBER, incident_id, {"number": number}, f"Dial {mask(number)} from the phone?")
+        shown = number if len(number) <= 5 else mask(number)  # a short code (121) is not personal data
+        return await call(p.DIAL_NUMBER, incident_id, {"number": number}, f"Dial {shown} from the phone?")
 
     @tool(description="Dial a contact saved on the phone, by name (label: mobile, home, work or other when they "
                       "have several numbers). Needs a person's approval before it rings.")  # fmt: skip

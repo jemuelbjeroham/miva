@@ -15,6 +15,12 @@ from pydantic import BaseModel, Field
 _FORMATTING = re.compile(r"[\s\-().]")
 _INDIAN = re.compile(r"^\+91[1-9]\d{9}$")  # +91 and a 10-digit national number (mobiles 6-9, landlines 1-5 STD)
 _TOLL_FREE = re.compile(r"^(?:\+91|0)?(1800\d{6,7})$")  # 1800 toll-free, dialled without the country code
+_SHORT_CODE = re.compile(r"^1\d{2,4}$")  # carrier / service short codes: 121, 198, 199, 1909 ...
+# Emergency and helpline numbers MIVA must never dial, whatever it is asked: every 10x / 10xx code (police 100,
+# fire 101, ambulance 102, 108, women 1091, child 1098, disaster 1070 / 1077 / 1078, road accident 1073, ...),
+# the national emergency number 112, the women's helpline 181, cyber crime 1930 and the elder helpline 14567.
+_NEVER_DIAL_PREFIX = "10"
+_NEVER_DIAL = frozenset({"112", "181", "1930", "14567"})
 
 
 def clean_number(raw: str) -> str:
@@ -22,12 +28,20 @@ def clean_number(raw: str) -> str:
     return _FORMATTING.sub("", raw.strip())
 
 
+def is_emergency(code: str) -> bool:
+    """An emergency or helpline short code (never dialled by MIVA)."""
+    return code.startswith(_NEVER_DIAL_PREFIX) or code in _NEVER_DIAL
+
+
 def indian_dialable(raw: str) -> str | None:
-    """The number to dial if `raw` is an Indian number (+91 and 10 digits) or an Indian toll-free number (1800...),
-    else None. Toll-free numbers come back without the country code, the way they are dialled from an Indian SIM."""
+    """The number to dial if `raw` is an Indian number (+91 and 10 digits), an Indian toll-free number (1800...) or a
+    carrier / service short code (1 and 2-4 more digits, e.g. 121), else None. Toll-free numbers come back without
+    the country code, the way they are dialled from an Indian SIM. Emergency and helpline codes are always None."""
     n = clean_number(raw)
     if m := _TOLL_FREE.match(n):  # first: +91 1800... is also "+91 and 10 digits"
         return m.group(1)
+    if _SHORT_CODE.match(n):
+        return None if is_emergency(n) or n.startswith(("1800", "1860")) else n
     if _INDIAN.match(n):
         return n
     return None
@@ -60,7 +74,9 @@ CallKind = Literal["missed", "dialed", "received", "unknown"]
 
 
 class DialNumberRequest(BaseModel):
-    number: str = Field(min_length=3, max_length=32, description="An Indian number (+91...) or toll-free (1800...)")
+    number: str = Field(
+        min_length=3, max_length=32, description="An Indian number (+91...), toll-free (1800...) or short code (121)"
+    )
 
 
 class DialContactRequest(BaseModel):

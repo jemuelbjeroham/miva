@@ -13,13 +13,13 @@ MIVA ──HTTP (bearer PHONE_EDGE_TOKEN)──▶ miva_phone ──D-Bus──�
 
 | Tool (operation id) | Route | What it does |
 |---|---|---|
-| `dial_number` | `POST /calls` `{number}` | Dials an Indian number (+91 and 10 digits) or a toll-free number (1800...). Anything else: 422. |
+| `dial_number` | `POST /calls` `{number}` | Dials an Indian number (+91 and 10 digits), a toll-free number (1800...) or a carrier / service short code (121, 198, 1909). Emergency and helpline codes (100-109x, 112, 181, 1930, 14567) and anything else: 422. |
 | `dial_contact` | `POST /calls/contact` `{name, label?}` | Dials a contact from the cache. Several matches: 409 with the candidates, never a guess. |
 | `list_calls` | `GET /calls` | The calls the phone has now. |
 | `answer_call` | `POST /calls/answer` `{call_id?}` | Answers the ringing call. A waiting call (another call is up): the active one goes on hold. |
 | `hang_up` | `POST /calls/hangup` `{call_id?}` | Hangs up one call. Several live calls and no `call_id`: 409 with the candidates. |
-| `hang_up_all` | `POST /calls/hangup-all` | Hangs up every call, a conference call included. |
-| `put_on_hold` | `POST /calls/hold` | Holds the active call (refused if another call is already held: that would swap). |
+| `hang_up_all` | `POST /calls/hangup-all` | Hangs up every call, a conference call included. Sent to the gateway, so it also ends a call the edge cannot list while the call audio is up. |
+| `put_on_hold` | `POST /calls/hold` | Holds the active call (refused if another call is already held: that would swap). PipeWire 1.4.2 only swaps two calls, so holding the only call is refused (501). |
 | `release_on_hold` | `POST /calls/unhold` | Resumes the held call; an active call, if any, goes on hold (the phone swaps them). |
 | `send_tones` | `POST /calls/tones` `{tones}` | Keypad presses on the active call (IVR menus, extensions): 0-9, *, #, A-D. Only the count is logged. |
 | `get_missedcalls` | `GET /calls/missed?limit=10` | Missed calls, newest first (PBAP `mch`). |
@@ -30,6 +30,10 @@ MIVA ──HTTP (bearer PHONE_EDGE_TOKEN)──▶ miva_phone ──D-Bus──�
 | `connect_bluetooth` | `POST /bluetooth/connect` | Connects the paired phone and waits for its telephony. |
 | `disconnect_bluetooth` | `POST /bluetooth/disconnect` | Disconnects the phone. |
 | `phone_status` | `GET /status` | Adapter, phone, telephony, audio link, calls, contacts cache. |
+
+Calls are read from the gateway's `org.ofono.VoiceCallManager.GetCalls`: PipeWire 1.4.2 creates each call object
+(`agN/callM`, `Dial` returns its path) but never lists it in the root `GetManagedObjects`, so reading only that sees
+no call, no call events, and no hang-up (found and fixed 2026-12-09; `tests/test_telephony_dbus.py`).
 
 Rules in code (`desk.py`): the Indian-number rule, one call at a time (409), dials at least
 `phone_edge.dial_min_interval_s` apart (429), numbers masked in logs. MIVA reaches these routes through the MCP
