@@ -386,6 +386,24 @@ class CallerSettings(BaseModel):
     request_timeout_s: float = 15.0  # MCP -> caller agent, caller agent -> Twilio / backend
 
 
+class PhoneEdgeSettings(BaseModel):
+    """miva_phone (apps/phone-edge, :8050): runs on the Linux phone edge (the Debian VM with the Bluetooth dongle)
+    and drives the paired phone: dial over HFP (PipeWire Telephony), contacts and call history over PBAP (obexd),
+    connect / disconnect over BlueZ. Bearer PHONE_EDGE_TOKEN (.env on both machines)."""
+
+    bind_host: str = "0.0.0.0"  # the VM's host-only network; every route but /healthz needs the token
+    port: int = 8050
+    data_dir: Path = Path.home() / ".local" / "share" / "miva_phone"  # contacts cache (owner-only)
+    phone_name: str | None = None  # which paired phone; None = the paired phone that is a hands-free gateway
+    dial_wait_s: float = 8.0  # after Dial, wait this long for the call to appear
+    connect_wait_s: float = 20.0  # after Connect, wait this long for the phone's telephony to come up
+    pbap_timeout_s: float = 60.0  # one phonebook / call-history pull (the first one waits for the phone's prompt)
+    dbus_timeout_s: float = 15.0  # one D-Bus call
+    dial_min_interval_s: float = 5.0  # two dials at least this far apart
+    action_settle_s: float = 0.6  # after answer / hang up / hold, wait this long before reporting the calls
+    history_limit: int = 50  # call-history entries pulled at most
+
+
 class ContextSettings(BaseModel):
     """Context engine (backend POST /context/pack): the live picture kept ready for the user-facing agents, and how
     much of it one reply may carry. Which sections each audience gets: policies/context_profiles.yaml."""
@@ -554,6 +572,7 @@ class Settings(BaseSettings):
     mcp_url: str = "http://localhost:8020"
     simulator_url: str = "http://localhost:8001"
     caller_agent_url: str = "http://localhost:8040"
+    phone_edge_url: str = "http://192.168.64.2:8050"  # miva_phone on the Debian VM (UTM host-only network)
     mcp_host: str = "127.0.0.1"  # MCP DNS-rebinding guard; 0.0.0.0 in containers
     # Browser origins of the consoles (apps/ui) allowed to call the backend directly (CORS), e.g. /conversations
     ui_origins: list[str] = Field(
@@ -585,6 +604,7 @@ class Settings(BaseSettings):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     caller: CallerSettings = Field(default_factory=CallerSettings)
+    phone_edge: PhoneEdgeSettings = Field(default_factory=PhoneEdgeSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -617,6 +637,7 @@ class Settings(BaseSettings):
     sso_client_secret: SecretStr | None = None  # the OIDC client secret, when SSO is enabled
     twilio_account_sid: SecretStr | None = None  # caller agent (caller.provider = "twilio")
     twilio_auth_token: SecretStr | None = None  # also checks the X-Twilio-Signature of Twilio's webhooks
+    phone_edge_token: SecretStr | None = None  # MIVA -> miva_phone on the phone edge VM (bearer)
 
     @field_validator(
         "google_api_key",
@@ -639,6 +660,7 @@ class Settings(BaseSettings):
         "sso_client_secret",
         "twilio_account_sid",
         "twilio_auth_token",
+        "phone_edge_token",
         mode="before",
     )
     @classmethod

@@ -1,0 +1,24 @@
+# miva_phone on the phone edge VM. Installed by deploy/remote.sh (placeholders @USER@ @UID@ @BASE@ filled in).
+# A system unit (visible in `systemctl status miva-phone`) that runs as the desktop user: PipeWire's Telephony
+# service and obexd live on that user's session bus, which lingering keeps up without a login.
+[Unit]
+Description=MIVA phone edge (miva_phone :8050): dial, contacts, call history, Bluetooth for the paired phone
+After=network-online.target bluetooth.service user@@UID@.service
+Wants=network-online.target user@@UID@.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@BASE@/current
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@BASE@/current/.venv/bin/python -m miva_phone
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

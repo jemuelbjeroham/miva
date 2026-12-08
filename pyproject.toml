@@ -16,6 +16,7 @@ dependencies = [
     "miva-auth",
     "miva-ingestion",
     "miva-caller-agent",
+    "miva-phone-edge",
 ]
 
 [tool.uv.sources]
@@ -30,6 +31,7 @@ miva-graph = { workspace = true }
 miva-auth = { workspace = true }
 miva-ingestion = { workspace = true }
 miva-caller-agent = { workspace = true }
+miva-phone-edge = { workspace = true }
 
 [tool.uv.workspace]
 members = [
@@ -44,6 +46,7 @@ members = [
   "sim/broadcast-simulator",
   "apps/ingestion",
   "apps/caller-agent",
+  "apps/phone-edge",
 ]
 
 [dependency-groups]

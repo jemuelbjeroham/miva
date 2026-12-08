@@ -9,6 +9,7 @@ SECRET_FIELDS = {
     "openai_api_key",
     "twilio_account_sid",
     "twilio_auth_token",
+    "phone_edge_token",
     "typesafe_api_key",
     "mcp_internal_token",
     "google_chat_webhook_url",
