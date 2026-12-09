@@ -476,6 +476,12 @@ class PhoneAudioSettings(BaseModel):
     barge_mute_s: float = 2.5
     # Without miva-turn (unreachable): Gemini's own VAD, and MIVA cuts in after talk_over_s of unanswered talking.
     talk_over_s: float = 3.0
+    # Ending the call: when MIVA calls end_call, the hang-up waits until MIVA's queued voice has played out
+    # (+ end_tail_s for the line's buffer) and no new MIVA audio for end_quiet_s, so its goodbye is never cut
+    # off. end_max_wait_s caps the wait. While it ends, the caller's voice does not cut MIVA's goodbye.
+    end_tail_s: float = 1.0
+    end_quiet_s: float = 1.2
+    end_max_wait_s: float = 15.0
     # Test calls: record each call's audio (caller 16 kHz + MIVA 24 kHz WAVs, owner-only) for tuning turn-taking.
     record_calls: bool = False
     record_dir: Path = REPO_ROOT / ".miva" / "phone-audio" / "recordings"

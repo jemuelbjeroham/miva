@@ -25,7 +25,7 @@ from miva_voice.phone.brains import (
     resample,
 )
 from miva_voice.phone.caller import CallerAgent, CallerTools
-from miva_voice.phone.prompting import TALK_OVER
+from miva_voice.phone.prompting import GOODBYE, TALK_OVER
 from miva_voice.phone.recorder import CallRecorder
 from miva_voice.phone.reporter import MemoryReporter
 from miva_voice.phone.session import CallSession
@@ -95,6 +95,51 @@ async def test_a_barge_in_stops_miva_at_once_and_drops_the_rest_of_that_reply():
     await settle()
     assert out.pcm[-1] == b"\x03" * 960, "after their turn, MIVA's next reply plays"
     await stop(run, q)
+
+
+async def test_end_call_hangs_up_only_after_mivas_goodbye_has_played_out():
+    agent, resp, clock, box = agent_with("gemini", True, end_tail_s=1.0, end_quiet_s=1.2)
+    session, out, q, run = await start(agent)
+    ev = resp.live.events_q
+    clock.t = 2.0  # the opening "Hello?" is over
+    ev.put_nowait(BrainEvent("audio", pcm=b"\x01" * 96000))  # "Thank you, goodbye!": 2 s at 24 kHz
+    ev.put_nowait(BrainEvent("tool_call", calls=(ToolCall("t1", "end_call", {}),)))  # sent while it still plays
+    await settle()
+    assert not [c for c in box.calls if c.name == "end_call"], "the phone is not hung up mid-goodbye"
+    assert resp.live.results == [], "no tool result: it would make the model speak (and end) again"
+    ev.put_nowait(BrainEvent("tool_call", calls=(ToolCall("t2", "end_call", {}),)))  # a repeat is ignored
+    await settle()
+    assert resp.live.results == [] and len(resp.live.texts) == 1, "no second goodbye asked for"
+    ev.put_nowait(BrainEvent("caller_speech_start"))  # the caller says "bye" over it
+    await settle()
+    assert out.flushes == 0, "a caller's bye does not cut MIVA's goodbye off"
+    clock.t = 4.5  # goodbye played (until 4.0) but the line's tail (1 s) has not
+    await settle()
+    assert not [c for c in box.calls if c.name == "end_call"]
+    clock.t = 5.2
+    await asyncio.wait_for(run, 3)
+    await asyncio.gather(*agent._after)
+    assert [c.args for c in box.calls if c.name == "end_call"] == [{"call_id": "call1"}]
+    assert session.view.end_reason == "miva ended the call"
+
+
+async def test_a_model_that_ends_before_speaking_still_gets_its_goodbye_out():
+    agent, resp, clock, box = agent_with("gemini", True, end_tail_s=1.0, end_quiet_s=1.2)
+    _, out, q, run = await start(agent)
+    ev = resp.live.events_q
+    clock.t = 5.0
+    ev.put_nowait(BrainEvent("tool_call", calls=(ToolCall("t1", "end_call", {}),)))
+    await settle()
+    assert resp.live.texts[-1] == GOODBYE and resp.live.results == [], "no goodbye yet: asked for one, once"
+    clock.t = 5.5
+    ev.put_nowait(BrainEvent("audio", pcm=b"\x01" * 48000))  # its goodbye: 1 s (MIVA's window then runs to 8.0)
+    await settle()
+    clock.t = 8.5  # played, but the line's tail runs to 9.0
+    await settle()
+    assert not [c for c in box.calls if c.name == "end_call"]
+    clock.t = 9.2
+    await asyncio.wait_for(run, 3)
+    assert [c.name for c in box.calls] == ["end_call"]
 
 
 async def test_two_short_hellos_unanswered_make_miva_cut_in_after_the_grace():

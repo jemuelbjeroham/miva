@@ -173,7 +173,8 @@ The phone edge streams each connected call's audio here (`WS /phone/call-audio`)
 one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instructions for that call):
 
 - outgoing (the SRE console's dial_number with a `message`): says "Hello?", waits, introduces itself as MIVA calling
-  on the owner's behalf, delivers the message, ends the call (end_call);
+  on the owner's behalf, delivers the message, asks "anything else?", says goodbye, then ends the call (end_call:
+  the hang-up waits, in code, until the goodbye has played out);
 - incoming (`incoming.py` answers every ringing call in code): waits a second, "<owner>'s desk, how can I help
   you?"; a caller who wants the owner is asked to hold (ask_owner) and the SRE console shows Take / Busy; Busy ->
   MIVA offers to take a message (take_message); Take -> MIVA hands over and leaves the call (no hang-up);

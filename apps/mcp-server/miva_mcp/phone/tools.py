@@ -190,8 +190,8 @@ def register_phone_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, 
     async def answer_incoming_call(incident_id: IncidentId, call_id: ClientCallId) -> dict:
         return await call(p.ANSWER_INCOMING_CALL, incident_id, {"call_id": call_id})
 
-    @tool(description="End this phone call. Say goodbye first. Use it when the conversation is over, or when the "
-                      "other side stopped responding.")  # fmt: skip
+    @tool(description="End this phone call, after your goodbye: only once the other person said there is nothing "
+                      "else (or said bye). The line is hung up after your goodbye has finished playing.")  # fmt: skip
     async def end_call(incident_id: IncidentId, call_id: ClientCallId) -> dict:
         return await call(p.END_CALL, incident_id, {"call_id": call_id})
 

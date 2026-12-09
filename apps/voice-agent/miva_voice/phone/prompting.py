@@ -44,6 +44,7 @@ def opening(hello: CallAudioHello, owner: str) -> str:
     return f'{NOTE} The call is connected. Say only: "Hello?" Then stop and wait for them to answer.'
 
 
+GOODBYE = f'{NOTE} The call is ending. Say only: "Thank you, goodbye!"'
 AUDIBLE = f'{NOTE} You have not heard the other person for a while. Say only: "Am I audible?" Then wait.'
 TALK_OVER = (
     f'{NOTE} The other person keeps talking (maybe "hello? hello?"): they may not be hearing you. Cut in now, '

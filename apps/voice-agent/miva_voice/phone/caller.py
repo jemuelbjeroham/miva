@@ -9,6 +9,8 @@ What code does, never the model, for every voice:
 - the owner's answer from the console (Take -> MIVA tells the caller and leaves the call to them, no hang-up;
   Busy -> MIVA says the owner is unavailable and offers to take a message);
 - which call the tools act on (end_call's call id comes from the transport; a simulated call never reaches the phone);
+- the hang-up: when the model calls end_call, the call ends only once MIVA's goodbye has played out (end_tail_s,
+  end_quiet_s, at most end_max_wait_s); meanwhile the caller's voice does not cut the goodbye off;
 - after the call: the transcript is summarised and remembered for the number (in the background).
 Gemini voice only (MIVA's turn-taking, miva-turn):
 - barge-in: the caller starts speaking while MIVA talks -> MIVA's voice stops at once (and the rest of that reply is
@@ -37,7 +39,7 @@ from miva_contracts.phone import mask
 from ..conversation.tools import ToolCall, ToolSpec
 from .agents import CallOutput, LevelMeter, dbfs
 from .brains import BrainFactory, CallBrain
-from .prompting import AUDIBLE, OWNER_BUSY, OWNER_TAKES, TALK_OVER, call_instructions, opening
+from .prompting import AUDIBLE, GOODBYE, OWNER_BUSY, OWNER_TAKES, TALK_OVER, call_instructions, opening
 from .session import CallSession, now
 from .store import CallMemory, CallStore
 from .summary import Summarizer
@@ -46,6 +48,7 @@ log = logging.getLogger(__name__)
 END_CALL, ASK_OWNER, TAKE_MESSAGE = "end_call", "ask_owner", "take_message"
 TRANSPORT_ARGS = ("call_id",)  # filled from the call, never shown to the model
 IMPATIENT_GRACE_S = 0.7  # after the last "hello?", give the model this long to answer by itself
+GOODBYE_RECENT_S = 3.0  # end_call within this long of MIVA's last audio: its goodbye was just said
 
 
 class CallerTools:
@@ -97,6 +100,7 @@ class _State:
         self.short_burst: float | None = None  # the last speech stretch was a short burst (its end time)
         self.bursts: list[float] = []  # short, complete bursts since MIVA last spoke
         self.impatient_at: float | None = None
+        self.ending_at: float | None = None  # MIVA called end_call: hang up once its goodbye has played out
         self.opened = False
         self.done = asyncio.Event()
         self.reason = "ended"
@@ -205,10 +209,12 @@ class CallerAgent:
                 st.miva_until = max(st.miva_until, t) + len(ev.pcm) / 2 / rate
                 st.miva_spoke, st.talking_since, st.bursts, st.impatient_at = t, None, [], None
             elif ev.kind == "interrupted":
-                await out.flush()
-                st.miva_until = t
+                if st.ending_at is None:  # while ending, what is already queued of the goodbye still plays
+                    await out.flush()
+                    st.miva_until = t
             elif ev.kind == "caller_speech_start":
-                if t < st.miva_until and t >= st.mute_until:  # barge-in: MIVA stops now, drops the rest of it
+                ending = st.ending_at is not None  # a "bye" over MIVA's goodbye does not cut it off
+                if t < st.miva_until and t >= st.mute_until and not ending:  # barge-in: MIVA stops, drops the rest
                     await out.flush()
                     st.miva_until, st.drop_audio = t, True
             elif ev.kind == "caller_speech_end":
@@ -230,13 +236,28 @@ class CallerAgent:
             elif ev.kind == "tool_call":
                 results = []
                 for call in ev.calls:
+                    if call.name == END_CALL:
+                        await self._ending(brain, session, st, t)
+                        continue  # no result: a tool result makes the model speak again (a goodbye loop)
                     res = await tools.call(call)
                     results.append((call, res))
                     log.info("caller agent tool", extra={"session_id": session.session_id, "tool": call.name,
                                                          "ok": bool(res.get("ok"))})  # fmt: skip
-                    if call.name == END_CALL and res.get("ok"):
-                        st.end("miva ended the call")
-                await brain.tool_results(results)
+                if results:
+                    await brain.tool_results(results)
+
+    async def _ending(self, brain: CallBrain, session: CallSession, st: _State, t: float) -> None:
+        """The model called end_call. The watchdog hangs up once MIVA's goodbye has played out. The model gets no
+        tool result (that would start another turn: another goodbye, another end_call). If it has not just said
+        goodbye, it is asked to, once."""
+        first = st.ending_at is None
+        log.info("caller agent tool", extra={"session_id": session.session_id, "tool": END_CALL, "ok": True,
+                                             "first": first})  # fmt: skip
+        if not first:
+            return
+        st.ending_at = t
+        if t - st.miva_spoke > GOODBYE_RECENT_S:  # ended without a goodbye: one, then the hang-up
+            await self._say(brain, st, GOODBYE)
 
     async def _watchdog(self, brain: CallBrain, session: CallSession, tools: CallerTools, st: _State) -> None:
         pa = self.pa
@@ -245,6 +266,17 @@ class CallerAgent:
             t = self.clock()
             if not st.opened:
                 continue
+            if st.ending_at is not None:
+                played_out = (
+                    t >= st.miva_until + pa.end_tail_s and t - max(st.miva_spoke, st.ending_at) >= pa.end_quiet_s
+                )
+                if played_out or t - st.ending_at >= pa.end_max_wait_s:
+                    res = await tools.call(ToolCall("end", END_CALL, {}))
+                    log.info("MIVA ends the call", extra={"session_id": session.session_id, "ok": bool(res.get("ok")),
+                                                          "waited_s": round(t - st.ending_at, 1)})  # fmt: skip
+                    st.end("miva ended the call")
+                    return
+                continue  # no silence check or cut-in while MIVA says goodbye
             if session.view.status in ("waiting_owner", "owner_taking"):  # the caller is holding: silence expected
                 st.last_voice, st.stage, st.talking_since, st.bursts, st.impatient_at = t, 0, None, [], None
                 continue
