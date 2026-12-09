@@ -48,7 +48,7 @@ from .conversation.context import (
 from .conversation.controller import ConversationController
 from .conversation.responder import GeminiLiveResponder, Responder
 from .conversation.state import ConversationStateMachine
-from .conversation.tools import McpToolbox, NoTools, Toolbox
+from .conversation.tools import CompositeToolbox, McpToolbox, NoTools, Toolbox
 from .conversation.wake import WakeWordDetector
 from .core.bus import EventBus
 from .core.clock import Clock, SystemClock
@@ -153,7 +153,11 @@ class VoiceAgentApplication:
             return NoTools()
         if self.ports.console_toolbox is not None:
             return self.ports.console_toolbox(cfg, agent, scope)
-        return McpToolbox(cfg.mcp_agent_url(agent), scope, timeout_s=cfg.tools.live_tool_timeout_s)
+        main = McpToolbox(cfg.mcp_agent_url(agent), scope, timeout_s=cfg.tools.live_tool_timeout_s)
+        if agent == "sre":  # the SRE console also calls through the phone (miva-phone-mcp: dial, hang up, contacts)
+            phone = McpToolbox(cfg.phone_mcp_agent_url(agent), scope, timeout_s=cfg.tools.live_tool_timeout_s)
+            return CompositeToolbox(main, phone)
+        return main
 
     async def console(
         self, session_id: str, console: Console, seat: str, transport: ConsoleTransport, *, principal=None

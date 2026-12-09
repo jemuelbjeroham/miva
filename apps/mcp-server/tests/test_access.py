@@ -116,7 +116,7 @@ async def _call(app, agent, tool, args):
 def test_every_listed_tool_has_a_risk_tier_and_operator_tools_need_no_approval():
     access = ToolAccess.from_dir(POLICY_DIR)
     policy = PolicyEngine.from_dir(POLICY_DIR)
-    assert set(access.agents) == {"backend", "meeting", "operator", "sre", "executor"}
+    assert set(access.agents) == {"backend", "meeting", "operator", "sre", "executor", "phone_caller"}
     for agent in access.agents:
         for tool in access.tools_for(agent):
             assert policy.evaluate(tool).allowed, f"{agent}: {tool} needs an actions.yaml entry"

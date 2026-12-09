@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from miva_contracts import CreatedMeeting, CreateMeetingRequest, MeetActionResult, WebSearchResponse
+from miva_contracts.call_audio import CallBrief, CallDeskResult, OwnerRequest, TakenMessage
 from miva_contracts.caller import PhoneCallRequest, PhoneCallResult
 from miva_contracts.events import CloudEvent, KafkaRelayStatus
 from miva_contracts.handoff import HandoffRequest, HandoffResult
@@ -65,6 +66,14 @@ class PhoneCaller(Protocol):
     numbers live only in the caller agent's private directory."""
 
     async def call(self, req: PhoneCallRequest) -> PhoneCallResult: ...
+
+
+class CallDesk(Protocol):
+    """miva-wss, the caller agent's service: call briefs, the owner's requests and messages taken on calls."""
+
+    async def put_brief(self, brief: CallBrief) -> CallDeskResult: ...
+    async def owner_request(self, req: OwnerRequest) -> CallDeskResult: ...
+    async def take_message(self, msg: TakenMessage) -> CallDeskResult: ...
 
 
 class Handset(Protocol):

@@ -51,26 +51,14 @@ agents:
       - meet_add_participant
       - meet_end
       - restart_pod
-      # miva-phone-mcp (/phone/agents/sre/mcp): the paired phone on the phone edge. Every action is approved.
-      - phone_status
-      - list_calls
-      - get_missedcalls
-      - last_called
-      - get_contacts
+      # miva-phone-mcp (/phone/agents/sre/mcp): only what the owner asked the SRE console agents to have: look a
+      # contact's number up, call someone (MIVA's caller agent delivers the message), hang up. Every action approved.
       - get_number
-      - recent_events
-      - relay_status
-      - refresh_contacts
-      - connect_bluetooth
       - dial_number
-      - dial_contact
-      - answer_call
       - hang_up
-      - hang_up_all
-      - put_on_hold
-      - release_on_hold
-      - send_tones
-      - disconnect_bluetooth
+  phone_caller:
+    description: "MIVA's caller agent (miva-wss, Gemini Live) on a phone call: answers, ends its own call, asks the owner, takes messages"
+    tools: [answer_incoming_call, end_call, ask_owner, take_message]
   executor:
     description: "Backend executor agent: runs the troubleshooting plan step by step for an incident"
     # Reads run at once; every action waits for a person's Approve on the SRE console (whatever its tier).

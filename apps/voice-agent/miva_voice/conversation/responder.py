@@ -8,7 +8,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from google.genai import types
 from miva_config import Settings
@@ -41,32 +41,70 @@ class ResponderSession(Protocol):
 
 
 class Responder(Protocol):
-    async def connect(self, tools: Sequence[ToolSpec] = (), *, prompt: str = "voice") -> ResponderSession: ...
+    async def connect(
+        self, tools: Sequence[ToolSpec] = (), *, prompt: str = "voice", instructions: str = "", vad: Any = None
+    ) -> ResponderSession: ...
 
 
 class GeminiLiveResponder:
     def __init__(self, cfg: Settings) -> None:
         self.cfg = cfg
 
-    def connect_config(self, tools: Sequence[ToolSpec] = (), prompt: str = "voice") -> types.LiveConnectConfig:
+    def connect_config(
+        self, tools: Sequence[ToolSpec] = (), prompt: str = "voice", instructions: str = "", vad: Any = None
+    ) -> types.LiveConnectConfig:
+        """`instructions`: per-session text appended to the prompt (e.g. a phone call's brief), built by code.
+        `vad`: turn-taking settings (vad_start_sensitivity, vad_end_sensitivity, vad_silence_ms, vad_prefix_ms), e.g.
+        phone_audio for a phone line; None keeps Gemini's defaults."""
         decls = [
             types.FunctionDeclaration(name=t.name, description=t.description, parameters_json_schema=t.parameters)
             for t in tools
         ]
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
-            system_instruction=load_prompt(prompt),
+            system_instruction=load_prompt(prompt) + (f"\n\n{instructions}" if instructions else ""),
             input_audio_transcription=types.AudioTranscriptionConfig(custom_vocabulary=["MIVA"]),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             tools=[types.Tool(function_declarations=decls)] if decls else None,
+            realtime_input_config=realtime_input(vad) if vad is not None else None,
         )
 
-    async def connect(self, tools: Sequence[ToolSpec] = (), *, prompt: str = "voice") -> ResponderSession:
-        cm = genai_client(self.cfg).aio.live.connect(
-            model=self.cfg.gemini_live_model, config=self.connect_config(tools, prompt)
-        )
+    async def connect(
+        self,
+        tools: Sequence[ToolSpec] = (),
+        *,
+        prompt: str = "voice",
+        instructions: str = "",
+        vad: Any = None,
+        model: str | None = None,
+        manual_activity: bool = False,
+    ) -> ResponderSession:
+        """`model`: another Live model for this session (phone calls: phone_audio.gemini_model). `manual_activity`:
+        Gemini's own VAD off; the caller sends activity_start / activity_end (MIVA's turn-taking, miva-turn)."""
+        config = self.connect_config(tools, prompt, instructions, vad)
+        if manual_activity:
+            config.realtime_input_config = types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(disabled=True)
+            )
+        cm = genai_client(self.cfg).aio.live.connect(model=model or self.cfg.gemini_live_model, config=config)
         session = await cm.__aenter__()
         return _LiveSession(cm, session, self.cfg.audio.sample_rate)
+
+
+def realtime_input(vad: Any) -> types.RealtimeInputConfig:
+    """Gemini Live's automatic turn-taking, tuned (a person starting to speak still interrupts MIVA)."""
+    start = {"low": types.StartSensitivity.START_SENSITIVITY_LOW, "high": types.StartSensitivity.START_SENSITIVITY_HIGH}
+    end = {"low": types.EndSensitivity.END_SENSITIVITY_LOW, "high": types.EndSensitivity.END_SENSITIVITY_HIGH}
+    return types.RealtimeInputConfig(
+        automatic_activity_detection=types.AutomaticActivityDetection(
+            disabled=False,
+            start_of_speech_sensitivity=start[vad.vad_start_sensitivity],
+            end_of_speech_sensitivity=end[vad.vad_end_sensitivity],
+            prefix_padding_ms=vad.vad_prefix_ms,
+            silence_duration_ms=vad.vad_silence_ms,
+        ),
+        activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
+    )
 
 
 class _LiveSession:
@@ -94,6 +132,14 @@ class _LiveSession:
     async def end_audio(self) -> None:
         """Push-to-talk released: the speaker's turn is over."""
         await self._s.send_realtime_input(audio_stream_end=True)
+
+    async def activity_start(self) -> None:
+        """Manual turn-taking: the other person started speaking (their turn begins)."""
+        await self._s.send_realtime_input(activity_start=types.ActivityStart())
+
+    async def activity_end(self) -> None:
+        """Manual turn-taking: their turn is over: Gemini answers now."""
+        await self._s.send_realtime_input(activity_end=types.ActivityEnd())
 
     async def send_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
         await self._s.send_tool_response(

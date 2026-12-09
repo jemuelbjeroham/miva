@@ -5,7 +5,9 @@ For each call the edge reports connected (`CallTracker`), one `CallStream`: a We
 - up:   20 ms frames of the caller's voice from the virtual speaker (pw-record <- miva_in) as binary frames;
 - down: MIVA's voice (binary) into the virtual mic (pw-play -> miva_out); `flush` drops what is queued; `end` stops.
 miva-wss unreachable or dropped mid-call: reconnect with backoff while the call lasts. The call ends: `end`, close.
-Only the call's id and subject cross the socket, never its number.
+The call is taken on the handset (the phone's call audio leaves the VM: `audio.transport_changed` idle while the
+call is up): the stream stops without hanging up, and is not restarted for that call.
+The other party's number crosses only this authenticated socket (MIVA needs it); it is never logged in full.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol
@@ -55,7 +58,8 @@ class CallStream:
         self.call, self.url, self.connect, self.pipes = call, url, connect, pipes
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
         self.hello = CallAudioHello(call_id=call.call_id, subject=call.subject, direction=call.direction,  # type: ignore[arg-type]
-                                    in_rate=in_rate, out_rate=out_rate, frame_ms=frame_ms)  # fmt: skip
+                                    number=call.number, name=call.name, in_rate=in_rate, out_rate=out_rate,
+                                    frame_ms=frame_ms)  # fmt: skip
         self.frame = frame_bytes(in_rate, frame_ms)
         self.backoff_max_s = backoff_max_s
         self.stop = asyncio.Event()
@@ -135,21 +139,31 @@ class CallStream:
 class CallAudioClient:
     """Starts a `CallStream` when a call connects and stops it when the call ends."""
 
-    def __init__(self, events: Callable[[], AsyncIterator[list[CloudEvent] | CloudEvent]],
-                 stream: Callable[[LiveCall], CallStream]) -> None:  # fmt: skip
-        self.events, self.make_stream = events, stream
+    HANDSET_GRACE_S = 2.0  # the call audio link settles in its first seconds: idle then is not the handset
+
+    def __init__(
+        self,
+        events: Callable[[], AsyncIterator[list[CloudEvent] | CloudEvent]],
+        stream: Callable[[LiveCall], CallStream],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.events, self.make_stream, self.clock = events, stream, clock
         self.tracker = CallTracker()
         self.streams: dict[str, tuple[CallStream, asyncio.Task]] = {}
+        self.on_handset: set[str] = set()  # calls the owner took on the phone itself: MIVA stays off them
+        self.started_at: dict[str, float] = {}
 
     def _start(self, call: LiveCall) -> None:
-        if call.subject in self.streams:
+        if call.subject in self.streams or call.subject in self.on_handset:
             return
         s = self.make_stream(call)
         self.streams[call.subject] = (s, asyncio.create_task(s.run()))
+        self.started_at[call.subject] = self.clock()
         log.info("call connected: streaming its audio", extra={"subject": call.subject})
 
     async def _stop(self, subject: str) -> None:
         entry = self.streams.pop(subject, None)
+        self.started_at.pop(subject, None)
         if entry is None:
             return
         s, task = entry
@@ -157,6 +171,14 @@ class CallAudioClient:
         with contextlib.suppress(Exception):
             await asyncio.wait_for(task, 5)
         log.info("call over: audio stream stopped", extra={"subject": subject})
+
+    async def _handset(self) -> None:
+        """The call audio left the VM while calls are up: the owner took the call on the phone."""
+        now = self.clock()
+        for subject in [s for s in self.streams if now - self.started_at.get(s, now) >= self.HANDSET_GRACE_S]:
+            self.on_handset.add(subject)
+            log.info("call taken on the handset: MIVA leaves it", extra={"subject": subject})
+            await self._stop(subject)
 
     async def handle(self, item: list[CloudEvent] | CloudEvent) -> None:
         if isinstance(item, list):  # snapshot after a (re)connect: keep exactly the calls that are up now
@@ -166,12 +188,16 @@ class CallAudioClient:
             for call in self.tracker.live.values():
                 self._start(call)
             return
+        if item.subject == "audio" and (item.data or {}).get("state") == "idle" and self.streams:
+            await self._handset()
+            return
         change = self.tracker.apply(item)
         if change is None:
             return
         if change[0] == "start" and change[1] is not None:
             self._start(change[1])
         else:
+            self.on_handset.discard(item.subject)
             await self._stop(item.subject)
 
     async def run(self) -> None:

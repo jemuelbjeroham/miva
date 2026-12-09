@@ -8,6 +8,7 @@ export const DEFAULT_LAYOUT: StoredLayout = {
   version: 1,
   widgets: [
     { id: "kpis", type: "kpis", span: 12 },
+    { id: "calls", type: "calls", span: 7 },
     { id: "bridges", type: "bridges", span: 7 },
     { id: "activity", type: "activity", span: 5 },
     { id: "incidents", type: "incidents", span: 7 },

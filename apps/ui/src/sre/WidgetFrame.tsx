@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type ReactNode } from "react";
+import { Component, useState, type DragEvent, type ErrorInfo, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Close, Grip, Narrower, Wider } from "../ui/icons";
 
 export interface EditHandlers {
@@ -21,6 +21,28 @@ interface Props {
 }
 
 const DRAG_MIME = "application/x-miva-widget";
+
+/** One widget's failure stays in that widget: the rest of the console keeps working (and it can try again). */
+export class WidgetGuard extends Component<{ title: string; children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(e: unknown) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error(`widget "${this.props.title}" failed`, error, info.componentStack);
+  }
+  render() {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <p className="error small" role="alert">
+        This widget hit an error ({this.state.error}).{" "}
+        <button className="link-btn" type="button" onClick={() => this.setState({ error: null })}>
+          Try again
+        </button>
+      </p>
+    );
+  }
+}
 
 /** A floating card on the 12-column grid. In customize mode it can be dragged, resized and removed. */
 export function WidgetFrame({ id, span, title, subtitle, frameless, editing, isNew, edit, children }: Props) {
@@ -88,7 +110,9 @@ export function WidgetFrame({ id, span, title, subtitle, frameless, editing, isN
           )}
         </header>
       )}
-      <div className={editing ? "widget-body dim" : "widget-body"}>{children}</div>
+      <div className={editing ? "widget-body dim" : "widget-body"}>
+        <WidgetGuard title={title}>{children}</WidgetGuard>
+      </div>
     </section>
   );
 }

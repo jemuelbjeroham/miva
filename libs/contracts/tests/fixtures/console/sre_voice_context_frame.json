@@ -3,6 +3,7 @@
   "console": "sre",
   "widgets": [
     "kpis",
+    "calls",
     "bridges",
     "activity",
     "incidents",

@@ -715,3 +715,54 @@ export interface PhoneEventFrame {
   via?: PhoneLane | null;
   stats?: PhoneListenerStats | null;
 }
+
+// ------------------------------------------------------------------ phone calls (MIVA's caller agent)
+/** libs/contracts console.PhoneCallStatus */
+export type PhoneCallStatus = "connecting" | "talking" | "waiting_owner" | "owner_taking" | "ended";
+
+export interface PhoneTakenMessage {
+  text: string;
+  caller_name: string | null;
+  callback: string | null;
+  at: string;
+}
+
+/** One phone call MIVA is on. `party`: the contact name or the number masked (never a full number). */
+export interface PhoneCallView {
+  session_id: string;
+  subject: string;
+  direction: "outgoing" | "incoming";
+  party: string;
+  status: PhoneCallStatus;
+  started_at: string;
+  ended_at: string | null;
+  purpose: string | null;
+  owner_request: string | null;
+  owner_reply: "take" | "busy" | null;
+  messages: PhoneTakenMessage[];
+  summary: string | null;
+  end_reason: string | null;
+}
+
+/** One turn of a call's live transcript; sent again as it grows (same `turn`). */
+export interface PhoneTranscriptLine {
+  session_id: string;
+  turn: number;
+  speaker: "caller" | "miva";
+  text: string;
+  at: string;
+  final: boolean;
+}
+
+/** WS /phone/calls/stream */
+export interface PhoneCallFrame {
+  type: "call" | "line";
+  call: PhoneCallView | null;
+  line: PhoneTranscriptLine | null;
+}
+
+/** miva-wss's answer to the owner's Take / Busy (POST /phone/calls/{id}/owner-reply). */
+export interface CallDeskResult {
+  ok: boolean;
+  detail: string;
+}

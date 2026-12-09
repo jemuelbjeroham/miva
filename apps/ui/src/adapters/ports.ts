@@ -4,6 +4,8 @@
  */
 import type {
   ActivityItem,
+  CallDeskResult,
+  PhoneCallFrame,
   PhoneEventFrame,
   ChatContext,
   ChatEvent,
@@ -154,6 +156,16 @@ export interface PhoneEventsStream {
   subscribe(onFrame: (frame: PhoneEventFrame) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
 }
 
+/**
+ * The phone calls MIVA's caller agent is on (backend WS /phone/calls/stream): each call's state and live transcript.
+ * `reply`: the owner's answer when a caller asks for them (Take: they pick up the phone; Busy: MIVA takes a message).
+ */
+export interface PhoneCallsPort {
+  /** The latest calls and their transcripts first, then each change. */
+  subscribe(onFrame: (frame: PhoneCallFrame) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+  reply(sessionId: string, decision: "take" | "busy"): Promise<CallDeskResult>;
+}
+
 // ------------------------------------------------------------------ sign-in and user management
 export interface AuthPort {
   config(signal?: AbortSignal): Promise<AuthConfig>;
@@ -244,6 +256,7 @@ export interface Adapters {
   activity: ActivityStream;
   /** The paired phone's events (follows the voice source in sample mode, like activity). */
   phoneEvents: PhoneEventsStream;
+  phoneCalls: PhoneCallsPort;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
   /** Sign-in, the session, and the admin's user management. */

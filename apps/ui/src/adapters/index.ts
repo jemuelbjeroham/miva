@@ -5,11 +5,13 @@ import { HttpConversations, HttpOperatorData, HttpSourceFeed, HttpSreData } from
 import { HttpAuth } from "./live/httpAuth";
 import { MockAuth } from "./mock/mockAuth";
 import { WsActivity } from "./live/wsActivity";
+import { WsPhoneCalls } from "./live/wsPhoneCalls";
 import { WsPhoneEvents } from "./live/wsPhoneEvents";
 import { WsChat } from "./live/wsChat";
 import { WsVoice } from "./live/wsVoice";
 import { LocalLayoutStore } from "./localLayout";
 import { MockActivity } from "./mock/mockActivity";
+import { MockPhoneCalls } from "./mock/mockPhoneCalls";
 import { MockPhoneEvents } from "./mock/mockPhoneEvents";
 import { MockChat, MockSreData, MockVoice } from "./mock/mockAdapters";
 import { MockChatLink } from "./mock/mockChat";
@@ -35,6 +37,7 @@ export function createAdapters(cfg: UiConfig): Adapters {
       conversations: new HttpConversations(cfg.backendUrl, undefined, log),
       activity: new WsActivity(cfg.backendUrl, undefined, undefined, log),
       phoneEvents: new WsPhoneEvents(cfg.backendUrl, undefined, log),
+      phoneCalls: new WsPhoneCalls(cfg.backendUrl, undefined, log),
       log,
       auth: new HttpAuth(cfg.backendUrl, undefined, log),
     };
@@ -58,6 +61,7 @@ export function createAdapters(cfg: UiConfig): Adapters {
     // MIVA's live activity comes from the real backend whenever talk and chat do (VITE_VOICE_SOURCE=mock: sample).
     activity: liveMiva ? new WsActivity(cfg.backendUrl, undefined, undefined, log) : new MockActivity(),
     phoneEvents: liveMiva ? new WsPhoneEvents(cfg.backendUrl, undefined, log) : new MockPhoneEvents(),
+    phoneCalls: liveMiva ? new WsPhoneCalls(cfg.backendUrl, undefined, log) : new MockPhoneCalls(),
     log,
     // Sign-in follows the data: the real backend's accounts whenever MIVA is live, else the sample admin / admin.
     auth: liveMiva || liveWall ? new HttpAuth(cfg.backendUrl, undefined, log) : new MockAuth(),

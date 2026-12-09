@@ -9,7 +9,7 @@ const spec: WidgetSpec = { id: "w-1", title: "SEV2 by channel", source: "inciden
 describe("layout", () => {
   it("moves a widget to another widget's slot", () => {
     const l = move(DEFAULT_LAYOUT, "approvals", "bridges");
-    expect(ids(l).slice(0, 3)).toEqual(["kpis", "approvals", "bridges"]);
+    expect(ids(l).slice(0, 4)).toEqual(["kpis", "calls", "approvals", "bridges"]);
   });
 
   it("ignores moves onto itself or unknown ids", () => {

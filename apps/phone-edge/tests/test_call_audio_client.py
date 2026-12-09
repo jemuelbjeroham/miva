@@ -19,8 +19,8 @@ NOW = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 SUBJ = "call/c-0123456789ab"
 
 
-def ev(name: str, subject: str = SUBJ, seq: int = 1, **data) -> CloudEvent:
-    return CloudEvent(id=f"e-{name}-{seq}", source="/miva/phone-edge", type=f"com.miva.{name}.v1", subject=subject,
+def ev(kind: str, subject: str = SUBJ, seq: int = 1, **data) -> CloudEvent:
+    return CloudEvent(id=f"e-{kind}-{seq}", source="/miva/phone-edge", type=f"com.miva.{kind}.v1", subject=subject,
                       time=NOW, seq=seq, data={"call_id": "c-0123456789ab", "line": "call1", **data})  # fmt: skip
 
 
@@ -35,6 +35,13 @@ def test_a_call_streams_from_active_until_it_ends():
     assert kind == "start" and call == LiveCall(SUBJ, "call1", "outgoing")
     assert t.apply(ev("call.held", seq=4)) is None and t.apply(ev("call.resumed", seq=5)) is None
     assert t.apply(ev("call.ended", seq=6)) == ("stop", None) and t.live == {}
+
+
+def test_the_party_travels_with_the_call():
+    t = CallTracker()
+    t.apply(ev("call.incoming", number="+919845000001", name="Asha Rao"))
+    call = t.apply(ev("call.active", seq=2))[1]
+    assert (call.number, call.name, call.direction) == ("+919845000001", "Asha Rao", "incoming")
 
 
 def test_an_incoming_call_is_marked_incoming_and_a_missed_call_never_streams():
@@ -141,7 +148,7 @@ async def test_hello_first_then_the_callers_audio_up_and_mivas_voice_down_until_
     await asyncio.wait_for(task, 2)
     hello = parse_control(ws.sent[0])
     assert isinstance(hello, CallAudioHello) and (hello.call_id, hello.subject) == ("call1", SUBJ)
-    assert "number" not in ws.sent[0], "no phone number crosses the socket"
+    assert hello.direction == "outgoing"
     assert [m for m in ws.sent[1:] if isinstance(m, bytes)] == [bytes([i]) * 640 for i in range(3)]
     assert pipes.written == [b"\x01" * 960, b"\x02" * 960] and pipes.flushes == 1 and pipes.closes == 1
     assert seen == [("ws://miva/phone/call-audio", {"Authorization": "Bearer tok"})]
@@ -245,3 +252,29 @@ def test_the_vm_is_a_hands_free_unit_only():
     """No A2DP: the phone's media audio must never reach the VM or MIVA, only calls."""
     hfp = (DEPLOY / "wireplumber" / "60-miva-hfp-only.conf").read_text()
     assert "bluez5.roles = [ hfp_hf ]" in hfp and "a2dp_sink =" not in hfp
+
+
+async def test_taking_the_call_on_the_handset_stops_miva_without_hanging_up():
+    started, t = [], [0.0]
+
+    class Stub:
+        def __init__(self, call):
+            self.call, self.stop = call, asyncio.Event()
+            started.append(call)
+
+        async def run(self):
+            await self.stop.wait()
+
+    c = CallAudioClient(lambda: None, Stub, clock=lambda: t[0])  # type: ignore[arg-type]
+    await c.handle([ev("call.dialing"), ev("call.active", seq=2)])
+    audio_idle = CloudEvent(id="a1", source="/miva/phone-edge", type="com.miva.audio.transport_changed.v1",
+                            subject="audio", time=NOW, seq=1, data={"state": "idle"})  # fmt: skip
+    await c.handle(audio_idle)
+    assert SUBJ in c.streams, "idle in the call's first seconds is the link settling, not the handset"
+    t[0] = 5.0
+    await c.handle(audio_idle)
+    assert c.streams == {} and SUBJ in c.on_handset
+    await c.handle([ev("call.dialing"), ev("call.active", seq=2)])  # a snapshot after a reconnect
+    assert c.streams == {} and len(started) == 1, "MIVA never rejoins a call the owner took"
+    await c.handle(ev("call.ended", seq=3))
+    assert SUBJ not in c.on_handset

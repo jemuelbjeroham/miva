@@ -10,6 +10,7 @@ COPY apps/voice-agent/pyproject.toml ./apps/voice-agent/
 COPY sim/broadcast-simulator/pyproject.toml ./sim/broadcast-simulator/
 COPY apps/caller-agent/pyproject.toml ./apps/caller-agent/
 COPY apps/phone-edge/pyproject.toml ./apps/phone-edge/
+COPY apps/turn-service/pyproject.toml ./apps/turn-service/
 COPY apps/ingestion ./apps/ingestion
 RUN uv sync --frozen --package miva-ingestion --no-dev
 ENV PORT=8080 KNOWLEDGE__DOCS_ROOT=/app/apps/ingestion/seed/documents

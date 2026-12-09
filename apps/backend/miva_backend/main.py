@@ -49,6 +49,10 @@ Remediation, handoff and the live view (SRE console):
 - WS   /activity/stream                 -> backlog (oldest first), then each new ActivityItem as it happens
 - GET  /phone/events?limit=             -> the paired phone's events the listener heard (newest first) + its status
 - WS   /phone/events/stream             -> PhoneEventFrame: the backlog as `event` frames (oldest first), then live
+- POST /phone/calls/frames              <- PhoneCallFrame[] from miva-wss (service): calls + live transcripts
+- GET  /phone/calls                     -> PhoneCallFeed: the latest calls MIVA was on, with their transcripts
+- WS   /phone/calls/stream              -> PhoneCallFrame: each call's state and transcript turns as they change
+- POST /phone/calls/{id}/owner-reply    PhoneOwnerDecision (Take / Busy) -> miva-wss, as the signed-in user
 - POST /sre/executor/approvals/{token}  <- Approve / Reject an executor action from the console's live view
                                            (only tokens the executor is waiting on; approver = the console seat)
 
@@ -104,6 +108,7 @@ from miva_contracts.auth import (
     WsTicket,
     WsTicketRequest,
 )
+from miva_contracts.call_audio import CallDeskResult, OwnerReply
 from miva_contracts.caller import PhoneCallEvent
 from miva_contracts.console import (
     ActivityItem,
@@ -112,8 +117,11 @@ from miva_contracts.console import (
     ConsoleEvent,
     DismissAllResult,
     OperatorSnapshot,
+    PhoneCallFeed,
+    PhoneCallFrame,
     PhoneEventFeed,
     PhoneEventFrame,
+    PhoneOwnerDecision,
     SourceDetail,
     SourceState,
     SourceStreamFrame,
@@ -816,6 +824,42 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
                 await ws.send_text(frame.model_dump_json())
         except WebSocketDisconnect:
             log.info("phone events socket closed")
+        finally:
+            await follow.aclose()
+
+    @app.post("/phone/calls/frames")
+    async def phone_call_frames(frames: list[PhoneCallFrame], request: Request) -> dict:
+        await be(request).phone_calls.put(frames)
+        return {"stored": len(frames)}
+
+    @app.get("/phone/calls")
+    async def phone_calls(request: Request, limit: Annotated[int, Query(ge=1, le=50)] = 10) -> PhoneCallFeed:
+        return await be(request).phone_calls.feed(limit)
+
+    @app.post("/phone/calls/{session_id}/owner-reply")
+    async def phone_owner_reply(session_id: str, body: PhoneOwnerDecision, request: Request) -> CallDeskResult:
+        who = principal(request)
+        res = await be(request).owner_replies.send(session_id, OwnerReply(decision=body.decision, by=who.username))
+        log.info("owner replied on a call", extra={"session_id": session_id, "decision": body.decision,
+                                                   "ok": res.ok, "by": who.username})  # fmt: skip
+        return res
+
+    @app.websocket("/phone/calls/stream")
+    async def phone_calls_stream(ws: WebSocket) -> None:
+        await ws.accept()
+        backend: BackendApp = ws.app.state.backend
+        store = backend.phone_calls
+        follow = store.follow()
+        try:
+            feed = await store.feed(5)
+            for call in reversed(feed.calls):
+                await ws.send_text(PhoneCallFrame(type="call", call=call).model_dump_json())
+            for line in feed.lines:
+                await ws.send_text(PhoneCallFrame(type="line", line=line).model_dump_json())
+            async for frame in follow:
+                await ws.send_text(frame.model_dump_json())
+        except WebSocketDisconnect:
+            log.info("phone calls socket closed")
         finally:
             await follow.aclose()
 

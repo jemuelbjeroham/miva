@@ -5,6 +5,7 @@ import { Logger, MemorySink } from "../lib/log";
 import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "../adapters/mock/mockOperator";
 import { MockChatLink } from "../adapters/mock/mockChat";
 import { MockActivity } from "../adapters/mock/mockActivity";
+import { MockPhoneCalls } from "../adapters/mock/mockPhoneCalls";
 import { MockPhoneEvents } from "../adapters/mock/mockPhoneEvents";
 import { MockAuth } from "../adapters/mock/mockAuth";
 
@@ -33,6 +34,7 @@ export function testAdapters(overrides: Partial<Adapters> = {}): Adapters & { fe
     conversations: chat.store,
     activity: new MockActivity(Date.now, 0),
     phoneEvents: new MockPhoneEvents(Date.now, 0),
+    phoneCalls: new MockPhoneCalls(Date.now, 0),
     log: new Logger([logs], "test-session", "debug"),
     auth: new MockAuth("admin"),
     feed,

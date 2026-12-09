@@ -3,10 +3,11 @@ tool's validated args and returns a JSON-safe dict (the `ActionResult.output`)."
 
 from __future__ import annotations
 
+from miva_contracts.call_audio import CallBrief, OwnerRequest, TakenMessage
 from miva_contracts.events import CloudEvent, event_name
 from miva_contracts.phone import indian_dialable
 
-from ..adapters.interfaces import Handset
+from ..adapters.interfaces import CallDesk, Handset
 from ..registry import ToolRegistry
 
 # Tool names = the edge's operation ids (apps/phone-edge/miva_phone/main.py); also policies/actions.yaml keys.
@@ -29,11 +30,17 @@ CONNECT_BLUETOOTH = "connect_bluetooth"
 DISCONNECT_BLUETOOTH = "disconnect_bluetooth"
 RECENT_EVENTS = "recent_events"
 RELAY_STATUS = "relay_status"
+# The caller agent's own tools (agent phone_caller, miva-wss): its call only, chosen in code by miva-wss.
+ANSWER_INCOMING_CALL = "answer_incoming_call"
+END_CALL = "end_call"
+ASK_OWNER = "ask_owner"
+TAKE_MESSAGE = "take_message"
 
 PHONE_TOOLS: frozenset[str] = frozenset({
     PHONE_STATUS, LIST_CALLS, DIAL_NUMBER, DIAL_CONTACT, ANSWER_CALL, HANG_UP, HANG_UP_ALL, PUT_ON_HOLD,
     RELEASE_ON_HOLD, SEND_TONES, GET_MISSEDCALLS, LAST_CALLED, GET_CONTACTS, GET_NUMBER, REFRESH_CONTACTS,
     CONNECT_BLUETOOTH, DISCONNECT_BLUETOOTH, RECENT_EVENTS, RELAY_STATUS,
+    ANSWER_INCOMING_CALL, END_CALL, ASK_OWNER, TAKE_MESSAGE,
 })  # fmt: skip
 
 
@@ -52,17 +59,27 @@ def _handset(h: Handset | None) -> Handset:
     return h
 
 
-def bind_phone_tools(registry: ToolRegistry, handset: Handset | None) -> None:
+def _desk(d: CallDesk | None) -> CallDesk:
+    if d is None:
+        raise RuntimeError("miva-wss (the caller agent) is not configured on the MCP server (PHONE_AUDIO_TOKEN)")
+    return d
+
+
+def bind_phone_tools(registry: ToolRegistry, handset: Handset | None, desk: CallDesk | None = None) -> None:
     async def phone_status() -> dict:
         return (await _handset(handset).status()).model_dump(mode="json")
 
     async def list_calls() -> dict:
         return {"calls": [c.model_dump(mode="json") for c in await _handset(handset).calls()]}
 
-    async def dial_number(number: str) -> dict:
+    async def dial_number(number: str, message: str | None = None, contact_name: str | None = None,
+                          requested_by: str = "console") -> dict:  # fmt: skip
         dialable = indian_dialable(number)  # checked again here: an approved request is replayed from the store
         if dialable is None:
             raise ValueError("only Indian (+91), toll-free (1800) or non-emergency short codes can be dialled")
+        if message:  # MIVA's caller agent must know why it calls before the call connects
+            brief = CallBrief(number=dialable, message=message, contact_name=contact_name, requested_by=requested_by)
+            await _desk(desk).put_brief(brief)
         return (await _handset(handset).dial_number(dialable)).model_dump(mode="json")
 
     async def dial_contact(name: str, label: str | None = None) -> dict:
@@ -114,6 +131,27 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None) -> None:
     async def relay_status() -> dict:
         return (await _handset(handset).relay_status()).model_dump(mode="json")
 
+    async def answer_incoming_call(call_id: str) -> dict:
+        return (await _handset(handset).answer_call(call_id)).model_dump(mode="json")
+
+    async def end_call(call_id: str) -> dict:
+        h = _handset(handset)
+        try:
+            return (await h.hang_up(call_id)).model_dump(mode="json")
+        except RuntimeError as e:  # that call id is gone (the phone renumbered it): end what is up, one call at most
+            if "(404)" not in str(e):
+                raise
+            return (await h.hang_up_all()).model_dump(mode="json")
+
+    async def ask_owner(session_id: str, reason: str) -> dict:
+        req = OwnerRequest(session_id=session_id, reason=reason)
+        return (await _desk(desk).owner_request(req)).model_dump(mode="json")
+
+    async def take_message(session_id: str, message: str, caller_name: str | None = None,
+                           callback: str | None = None) -> dict:  # fmt: skip
+        msg = TakenMessage(session_id=session_id, message=message, caller_name=caller_name, callback=callback)
+        return (await _desk(desk).take_message(msg)).model_dump(mode="json")
+
     fns = {
         PHONE_STATUS: phone_status, LIST_CALLS: list_calls, DIAL_NUMBER: dial_number, DIAL_CONTACT: dial_contact,
         ANSWER_CALL: answer_call, HANG_UP: hang_up, HANG_UP_ALL: hang_up_all, PUT_ON_HOLD: put_on_hold,
@@ -121,6 +159,8 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None) -> None:
         LAST_CALLED: last_called, GET_CONTACTS: get_contacts, GET_NUMBER: get_number,
         REFRESH_CONTACTS: refresh_contacts, CONNECT_BLUETOOTH: connect_bluetooth,
         DISCONNECT_BLUETOOTH: disconnect_bluetooth, RECENT_EVENTS: recent_events, RELAY_STATUS: relay_status,
+        ANSWER_INCOMING_CALL: answer_incoming_call, END_CALL: end_call, ASK_OWNER: ask_owner,
+        TAKE_MESSAGE: take_message,
     }  # fmt: skip
     assert set(fns) == PHONE_TOOLS
     for name, fn in fns.items():

@@ -4,7 +4,7 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status phone-audio-sample miva-wss kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
+.PHONY: install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status phone-audio-sample miva-wss miva-turn phone-sim kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth
 
 install:
@@ -48,6 +48,10 @@ phone-audio-sample:  ## the sample agent's test recording (macOS say): .miva/pho
 	rm -f .miva/phone-audio/sample.aiff
 miva-wss:  ## the call audio server in Docker (:8070); the phone edge's miva-phone-audio connects to it
 	docker compose up -d --build miva-wss && sleep 5 && curl -s http://localhost:8070/healthz; echo
+miva-turn:  ## the caller turn-taking service (Silero VAD + Smart Turn v3) in Docker (:8065)
+	docker compose up -d --build miva-turn && sleep 5 && curl -s http://localhost:8065/healthz; echo
+phone-sim:  ## TEMPORARY: talk to MIVA's caller agent from the browser as a fake phone call (http://localhost:8075)
+	docker compose --profile sim up -d --build phone-sim && echo "open http://localhost:8075"
 kafka:  ## Kafka in Docker (KRaft, one node); the VM's relay reaches it at 192.168.64.1:9094 (topics: phone-listener)
 	docker compose up -d kafka
 kafka-topics:  ## each topic's newest offset per partition

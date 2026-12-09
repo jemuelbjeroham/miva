@@ -166,3 +166,36 @@ tool loop, the same tool declarations as Live, at most `chat.max_tool_steps` rou
 - Backend down: the chat still answers, unsaved ("Unsaved conversation"). A new chat's state is re-keyed to its id,
   so a reconnect keeps the form and cards. Logs: `chat message`, `chat tool call`, `chat reply` (tools, steps, ms),
   `conversation resumed`, never what was typed.
+
+## miva-wss: MIVA on phone calls (`miva_voice/phone/`, its own container :8070)
+
+The phone edge streams each connected call's audio here (`WS /phone/call-audio`). The caller agent (`caller.py`) runs
+one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instructions for that call):
+
+- outgoing (the SRE console's dial_number with a `message`): says "Hello?", waits, introduces itself as MIVA calling
+  on the owner's behalf, delivers the message, ends the call (end_call);
+- incoming (`incoming.py` answers every ringing call in code): waits a second, "<owner>'s desk, how can I help
+  you?"; a caller who wants the owner is asked to hold (ask_owner) and the SRE console shows Take / Busy; Busy ->
+  MIVA offers to take a message (take_message); Take -> MIVA hands over and leaves the call (no hang-up);
+- silence check in code: "Am I audible?" after phone_audio.silence_prompt_s, again after silence_recheck_s, then
+  ends the call after silence_final_s; paused while the caller holds for the owner;
+- live transcript to the backend (`reporter.py`); after the call a summary (`summary.py`, prompt
+  `phone_call_summary`) is kept per number in Redis (`store.py`) and given to the next call from that number as notes
+  to use only if the caller brings that conversation up.
+
+Which voice: `phone_audio.voice` in config.py, ONE word ("gemini" or "openai"); `voice_fallback` is tried when it
+cannot start a call. `brains.py` gives both the same events:
+- gemini (`gemini_model`, default gemini-4-live): Gemini's own VAD is off. The caller's audio also goes to miva-turn
+  (apps/turn-service: Silero VAD -> Smart Turn v3); its speech_start / turn_end become Gemini's activity_start /
+  activity_end. Barge-in (the caller talks over MIVA -> MIVA stops at once) and impatience (two short complete
+  "hello?" bursts unanswered -> "Hello, am I audible?") are code in `caller.py`. miva-turn unreachable -> Gemini's
+  own phone-tuned VAD and a time-based cut-in.
+- openai (`openai_model`, gpt-realtime-2.1): OpenAI Realtime's semantic VAD and turn detection; none of MIVA's
+  turn-taking applies.
+Recording (`phone_audio.record_calls`, on in compose for now): caller + MIVA WAVs per call, owner-only, in
+`.miva/phone-audio/recordings/`, for tuning; delete when done.
+
+Phone simulator (temporary): `make phone-sim`, then http://localhost:8075. Your browser's mic is the caller (use
+headphones); "Phone line" squeezes it through 8 kHz. The call is marked simulated: end_call never reaches the phone.
+
+Run: `make miva-wss` (with `make miva-turn`). Evals: `evals/components/phone_caller.py`, `call_summary.py`.

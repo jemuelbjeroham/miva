@@ -443,3 +443,22 @@ input.sum-input { height: 36px; font-weight: 600; }
 .pe .feed-item { grid-template-columns: 66px 14px minmax(0, 1fr); }
 .pe .feed-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pe .feed-body > span:first-child { overflow-wrap: anywhere; }
+
+/* ---- phone calls (MIVA's caller agent) ---- */
+.pc { display: flex; flex-direction: column; gap: 12px; }
+.pc-now { display: flex; flex-direction: column; gap: 8px; }
+.pc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pc-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 196, 87, 0.12); }
+.pc-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pc-transcript { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.pc-turn { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 8px; font-size: 13px; line-height: 1.45; }
+.pc-who { font-weight: 600; color: var(--muted); font-size: 12px; padding-top: 1px; }
+.pc-miva .pc-who { color: var(--accent); }
+.pc-text { overflow-wrap: anywhere; }
+.pc-end { height: 0; }
+.pc-messages { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.pc-before { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line-2); padding-top: 10px; }
+.pc-before li { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; }
+.pc-before .pc-summary { grid-column: 2; overflow-wrap: anywhere; }
+.pc-banner { background: rgba(255, 196, 87, 0.14); border: 1px solid rgba(255, 196, 87, 0.45); display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.pc-banner-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }

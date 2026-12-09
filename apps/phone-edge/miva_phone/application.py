@@ -105,6 +105,9 @@ class PhoneApplication:
                                         backoff_max_s=pe.relay_backoff_max_s)  # fmt: skip
                 self.outbox.on_append(self.relay.offer)
                 self._tasks.append(asyncio.create_task(self.relay.run(), name="kafka-relay"))
+        if pe.contacts_refresh_every_s > 0:
+            self._tasks.append(asyncio.create_task(self._refresh_contacts(pe.contacts_refresh_every_s),
+                                                   name="contacts-refresh"))  # fmt: skip
         log.info("miva_phone ready", extra={"port": pe.port, "contacts_cached": len(book.contacts),
                                             "events": pe.events_enabled,
                                             "kafka": pe.kafka_bootstrap if self.relay else None})  # fmt: skip
@@ -126,6 +129,21 @@ class PhoneApplication:
                 "member='PropertiesChanged',arg0='org.bluez.Device1'",
                 self.watcher.wake,
             )
+
+    async def _refresh_contacts(self, every_s: float, sleep=asyncio.sleep) -> None:
+        """Keep the contacts cache fresh: pull the phonebook every `every_s` (first one after `every_s`; never while a
+        call is up: the phone's Bluetooth is busy enough then)."""
+        while True:
+            await sleep(every_s)
+            try:
+                if any(c.state != "disconnected" for c in await self.desk.calls()):
+                    log.info("contacts refresh skipped: a call is up")
+                    continue
+                await self.desk.refresh_contacts()
+            except Exception as e:  # noqa: BLE001 - the phone may be away; the cache stays as it was
+                log.warning(
+                    "contacts refresh failed: the cache stays", extra={"error": f"{type(e).__name__}: {str(e)[:120]}"}
+                )
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None

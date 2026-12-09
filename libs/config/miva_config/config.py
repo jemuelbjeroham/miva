@@ -411,6 +411,7 @@ class PhoneEdgeSettings(BaseModel):
     outbox_max_bytes: int = 20 * 1024 * 1024  # Kafka outbox: one JSONL file per topic, rotated at this size
     outbox_keep: int = 5  # rotated outbox files kept per topic
     history_limit: int = 50  # call-history entries pulled at most
+    contacts_refresh_every_s: float = 6 * 3600  # the contacts cache is pulled from the phone again this often (0: off)
     # Kafka relay: the outbox's records produced to Kafka (KafkaSettings) from the VM; None = outbox only
     kafka_bootstrap: str | None = "192.168.64.1:9094"  # the Mac's UTM address: compose Kafka's EDGE listener
     relay_batch: int = 200  # records produced per round
@@ -432,12 +433,63 @@ class PhoneEdgeSettings(BaseModel):
 class PhoneAudioSettings(BaseModel):
     """miva-wss (apps/voice-agent `miva_voice.phone`, its own container, :8070): the phone edge's call audio arrives
     here over a WebSocket (bearer PHONE_AUDIO_TOKEN, wire models miva_contracts.call_audio) and goes to a call agent.
-    `sample` plays a fixed recording into the call and measures what it hears (no model, free); `live` is Gemini Live
-    (gemini_live_model, paid): switch it on explicitly."""
+    `live` (default since 2026-12-09, owner's OK): MIVA's caller agent on Gemini Live (gemini_live_model, paid), with
+    its own MCP endpoint (agent phone_caller). `sample` plays a fixed recording and measures what it hears (no
+    model)."""
 
     bind_host: str = "0.0.0.0"
     port: int = 8070
-    agent: Literal["sample", "live"] = "sample"
+    agent: Literal["sample", "live"] = "live"
+    # ---- which voice model talks on calls: change ONE word to swap them ----
+    voice: Literal["gemini", "openai"] = "gemini"
+    # used when `voice` cannot start a call (connect fails, quota); at the start of a call only
+    voice_fallback: Literal["gemini", "openai", "none"] = "openai"
+    # gemini: MIVA's own turn-taking (miva-turn: Silero VAD + Smart Turn v3, impatience in code), Gemini's VAD off.
+    gemini_model: str = "gemini-4-live"
+    # openai: OpenAI Realtime with its own semantic VAD and turn detection (miva-turn and the impatience rule are
+    # bypassed). Model / voice: https://developers.openai.com/api/docs/guides/realtime-conversations
+    openai_model: str = "gpt-realtime-2.1"
+    openai_voice: str = "marin"
+    openai_eagerness: Literal["auto", "low", "medium", "high"] = "auto"
+    openai_rate: int = 24_000  # OpenAI Realtime audio in and out: PCM16 mono at this rate
+    openai_transcribe_model: str = "gpt-live-transcribe"  # the caller's words, live (console + call summary)
+    openai_noise_reduction: Literal["near_field", "far_field"] = "near_field"  # a phone held to the ear
+    turn_url: str = "ws://miva-turn:8080/turn"  # miva-turn (compose); unreachable -> Gemini's own VAD for that call
+    wss_url: str = "http://localhost:8070"  # how the MCP server and the backend reach miva-wss (HTTP side)
+    owner_name: str = "Jemuel"  # whose desk MIVA answers: "<owner>'s desk, how can I help you?"
+    auto_answer: bool = True  # MIVA answers every incoming call (tool answer_incoming_call, agent phone_caller)
+    answer_after_s: float = 1.5  # let it ring this long first
+    greet_delay_s: float = 1.0  # incoming: after the call connects, wait this long, then the greeting
+    # Silence check, in code: no caller voice for silence_prompt_s while MIVA is quiet -> "Am I audible?"; nothing
+    # for silence_recheck_s -> again; nothing for silence_final_s -> MIVA ends the call. Any voice resets it.
+    silence_prompt_s: float = 7.0
+    silence_recheck_s: float = 3.0
+    silence_final_s: float = 10.0
+    speech_dbfs: float = -42.0  # a 20 ms frame louder than this counts as the caller's voice
+    # Impatience (gemini voice, from miva-turn's events): the caller says short complete bursts ("hello?", "hello?")
+    # and MIVA has said nothing since: after `impatient_bursts` such bursts (each <= burst_max_ms, within
+    # burst_window_s) MIVA cuts in ("Hello, am I audible?") and carries on. While it cuts in, a caller's new speech is
+    # not treated as a barge-in for barge_mute_s, so MIVA's words get through.
+    impatient_bursts: int = 2
+    burst_max_ms: int = 1500
+    burst_window_s: float = 10.0
+    barge_mute_s: float = 2.5
+    # Without miva-turn (unreachable): Gemini's own VAD, and MIVA cuts in after talk_over_s of unanswered talking.
+    talk_over_s: float = 3.0
+    # Test calls: record each call's audio (caller 16 kHz + MIVA 24 kHz WAVs, owner-only) for tuning turn-taking.
+    record_calls: bool = False
+    record_dir: Path = REPO_ROOT / ".miva" / "phone-audio" / "recordings"
+    sim_target: str = "http://miva-wss:8080"  # the phone simulator (compose profile `sim`) calls this miva-wss
+    # Gemini Live's turn-taking on a phone line: noise and echo must not count as the caller starting to speak
+    # (start sensitivity low); a short pause ends their turn (end sensitivity high, silence_ms).
+    vad_start_sensitivity: Literal["low", "high"] = "low"
+    vad_end_sensitivity: Literal["low", "high"] = "high"
+    vad_silence_ms: int = 500
+    vad_prefix_ms: int = 200
+    brief_ttl_s: float = 300.0  # a dial's brief waits this long for its call to connect
+    memory_keep: int = 3  # past-call summaries kept per number (Redis), newest first
+    memory_ttl_days: int = 365
+    report_every_s: float = 0.3  # live transcript batches to the backend (SRE console)
     in_rate: int = 16_000  # phone -> MIVA: 16 kHz mono s16le (Gemini Live input); PipeWire converts from 8 kHz CVSD
     out_rate: int = 24_000  # MIVA -> phone: 24 kHz mono s16le (Gemini Live output); PipeWire converts to 8 kHz
     frame_ms: int = 20
@@ -447,6 +499,23 @@ class PhoneAudioSettings(BaseModel):
     sample_delay_s: float = 3.0  # after the call's audio connects
     sample_repeat: int = 2
     sample_gap_s: float = 2.0
+
+
+class TurnSettings(BaseModel):
+    """miva-turn (apps/turn-service, its own container): the caller's audio -> Silero VAD (speech) -> Smart Turn v3
+    (is their turn over) -> TurnEvents to miva-wss. CPU (onnxruntime); both models are small. Used only when
+    phone_audio.voice = "gemini"."""
+
+    bind_host: str = "0.0.0.0"
+    port: int = 8080
+    model_dir: Path = Path("/models")  # silero_vad.onnx, smart-turn-v3.2-cpu.onnx (fetched + checked at build)
+    vad_threshold: float = 0.5  # Silero: a 32 ms chunk above this is speech
+    vad_neg_threshold: float = 0.35  # ... and below this is silence (hysteresis)
+    min_speech_ms: int = 96  # this much speech before speech_start (3 chunks): a click is not a caller
+    end_silence_ms: int = 256  # this much silence ends a stretch of speech -> Smart Turn decides
+    turn_threshold: float = 0.5  # Smart Turn: probability the turn is complete
+    hold_max_ms: int = 1500  # Smart Turn said "not done": end the turn anyway after this much more silence
+    turn_window_s: float = 8.0  # the last this-many seconds go to Smart Turn (its trained window)
 
 
 class KafkaSettings(BaseModel):
@@ -566,6 +635,8 @@ class AgentModels(BaseModel):
     scribe: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
     # console chat (operator / SRE): text, with the console's tools
     chat: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # phone calls: a finished call's transcript -> a short summary MIVA remembers for that number
+    call_summary: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
 
     def for_role(self, role: str) -> AgentModel:
         m = getattr(self, role, None)
@@ -651,6 +722,9 @@ class Settings(BaseSettings):
     caller_agent_url: str = "http://localhost:8040"
     phone_edge_url: str = "http://192.168.64.2:8050"  # miva_phone on the Debian VM (UTM host-only network)
     mcp_host: str = "127.0.0.1"  # MCP DNS-rebinding guard; 0.0.0.0 in containers
+    # More Host headers the guard accepts (on top of localhost): MIVA's containers (miva-wss) reach the MCP server on
+    # the Mac by this name. It resolves only inside Docker, so a web page can never point a browser at it.
+    mcp_allowed_hosts: list[str] = Field(default_factory=lambda: ["host.docker.internal:*"])
     # Browser origins of the consoles (apps/ui) allowed to call the backend directly (CORS), e.g. /conversations
     ui_origins: list[str] = Field(
         default_factory=lambda: [
@@ -685,6 +759,7 @@ class Settings(BaseSettings):
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
     phone_listener: PhoneListenerSettings = Field(default_factory=PhoneListenerSettings)
     phone_audio: PhoneAudioSettings = Field(default_factory=PhoneAudioSettings)
+    turn: TurnSettings = Field(default_factory=TurnSettings)
     agents: AgentSettings = Field(default_factory=AgentSettings)
     activity: ActivitySettings = Field(default_factory=ActivitySettings)
     handoff: HandoffSettings = Field(default_factory=HandoffSettings)
@@ -751,6 +826,10 @@ class Settings(BaseSettings):
     def mcp_agent_url(self, agent: str) -> str:
         """The MCP endpoint for one agent. The endpoint IS the caller's identity for tool access."""
         return f"{self.mcp_url.rstrip('/')}/agents/{agent}/mcp"
+
+    def phone_mcp_agent_url(self, agent: str) -> str:
+        """The agent's miva-phone-mcp endpoint: the paired phone's tools (same dispatcher, same identity rule)."""
+        return f"{self.mcp_url.rstrip('/')}/phone/agents/{agent}/mcp"
 
 
 @lru_cache

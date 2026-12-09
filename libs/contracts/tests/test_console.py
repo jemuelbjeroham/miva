@@ -48,6 +48,7 @@ CASES = {
     "chat_close_frame.json": chat.CHAT_INBOUND,
     "activity_stream.json": TypeAdapter(list[console.ActivityItem]),
     "phone_events_stream.json": TypeAdapter(list[console.PhoneEventFrame]),
+    "phone_calls_stream.json": TypeAdapter(list[console.PhoneCallFrame]),
 }
 
 

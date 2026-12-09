@@ -27,6 +27,8 @@ class LiveCall:
     subject: str  # call/c-<12 hex>
     call_id: str  # the phone's call object (call1, ...)
     direction: str  # outgoing | incoming
+    number: str | None = None  # the other party, as the phone reports it (sent to miva-wss only)
+    name: str | None = None
 
 
 def _base(ev: CloudEvent) -> str:
@@ -45,6 +47,7 @@ class CallTracker:
         self.live: dict[str, LiveCall] = {}
         self._direction: dict[str, str] = {}
         self._line: dict[str, str] = {}
+        self._party: dict[str, tuple[str | None, str | None]] = {}
 
     def apply(self, ev: CloudEvent) -> tuple[str, LiveCall | None] | None:
         """('start', call) | ('stop', None) for the subject, or None when nothing changes."""
@@ -57,13 +60,19 @@ class CallTracker:
             self._direction[subject] = "outgoing"
         if line := data.get("line") or data.get("call_id"):
             self._line[subject] = str(line)
+        if data.get("number") or data.get("name"):
+            num, nm = self._party.get(subject, (None, None))
+            self._party[subject] = (data.get("number") or num, data.get("name") or nm)
         if name in CONNECTED and subject not in self.live:
-            call = LiveCall(subject, self._line.get(subject, subject), self._direction.get(subject, "outgoing"))
+            number, name = self._party.get(subject, (None, None))
+            call = LiveCall(subject, self._line.get(subject, subject), self._direction.get(subject, "outgoing"),
+                            number, name)  # fmt: skip
             self.live[subject] = call
             return "start", call
         if name in OVER:
             self._direction.pop(subject, None)
             self._line.pop(subject, None)
+            self._party.pop(subject, None)
             if self.live.pop(subject, None) is not None:
                 return "stop", None
         return None
@@ -103,7 +112,8 @@ class EdgeCallEvents:
                                              timeout=httpx.Timeout(10.0, read=None)) as client:  # fmt: skip
                     yield await self.recent(client)
                     headers = {"Last-Event-ID": self.last_id} if self.last_id else {}
-                    async with client.stream("GET", "/events", params={"types": "call."}, headers=headers) as r:
+                    params = {"types": "call.,audio."}  # audio.transport_changed: the call moved to the handset
+                    async with client.stream("GET", "/events", params=params, headers=headers) as r:
                         r.raise_for_status()
                         delay = 0.5
                         lines: list[str] = []

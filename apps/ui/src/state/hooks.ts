@@ -7,8 +7,11 @@ import type {
   FormField,
   OperatorSnapshot,
   PendingAction,
+  PhoneCallFrame,
+  PhoneCallView,
   PhoneEventFrame,
   PhoneEventItem,
+  PhoneTranscriptLine,
   PhoneListenerStats,
   ReportOutcome,
   SummaryForReview,
@@ -711,4 +714,61 @@ export function usePhoneEvents(cap = 200): PhoneEvents {
   }, [phoneEvents, cap]);
   useLinkLog(log, "phone_events", link);
   return { ...feed, link };
+}
+
+// ------------------------------------------------------------------ phone calls (MIVA's caller agent)
+export interface PhoneCalls {
+  /** Newest call first. */
+  calls: PhoneCallView[];
+  /** Each call's transcript, oldest turn first. */
+  lines: Record<string, PhoneTranscriptLine[]>;
+  link: LinkStatus;
+  /** The owner's answer when a caller asks for them. Resolves to miva-wss's detail ("" when it worked). */
+  reply: (sessionId: string, decision: "take" | "busy") => Promise<string>;
+}
+
+type CallFeed = Pick<PhoneCalls, "calls" | "lines">;
+
+/** Fold one frame in: a call's view replaces the old one (new calls go first); a turn replaces the same turn. */
+export function applyCallFrame(s: CallFeed, f: PhoneCallFrame, keep = 10): CallFeed {
+  if (f.type === "call" && f.call) {
+    const c = f.call;
+    const rest = s.calls.filter((x) => x.session_id !== c.session_id);
+    const known = rest.length !== s.calls.length;
+    const calls = known ? s.calls.map((x) => (x.session_id === c.session_id ? c : x)) : [c, ...rest].slice(0, keep);
+    return { ...s, calls };
+  }
+  if (f.type === "line" && f.line) {
+    const l = f.line;
+    const had = s.lines[l.session_id] ?? [];
+    const next = had.some((x) => x.turn === l.turn) ? had.map((x) => (x.turn === l.turn ? l : x)) : [...had, l].sort((a, b) => a.turn - b.turn);
+    return { ...s, lines: { ...s.lines, [l.session_id]: next } };
+  }
+  return s;
+}
+
+export function usePhoneCalls(keep = 10): PhoneCalls {
+  const { phoneCalls } = useAdapters();
+  const log = useLog();
+  const [feed, setFeed] = useState<CallFeed>({ calls: [], lines: {} });
+  const [link, setLink] = useState<LinkStatus>("connecting");
+  useEffect(() => {
+    setFeed({ calls: [], lines: {} });
+    return phoneCalls.subscribe((f) => setFeed((s) => applyCallFrame(s, f, keep)), setLink);
+  }, [phoneCalls, keep]);
+  useLinkLog(log, "phone_calls", link);
+  const reply = useCallback(
+    async (sessionId: string, decision: "take" | "busy") => {
+      try {
+        const r = await phoneCalls.reply(sessionId, decision);
+        log.info("phone.owner_reply", { session_id: sessionId, decision, ok: r.ok });
+        return r.ok ? "" : r.detail || "MIVA could not pass that on";
+      } catch (e) {
+        log.warn("phone.owner_reply_failed", { session_id: sessionId, error: errorMessage(e) });
+        return errorMessage(e);
+      }
+    },
+    [phoneCalls, log],
+  );
+  return { ...feed, link, reply };
 }

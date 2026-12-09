@@ -18,9 +18,11 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from miva_config import Settings, settings
 from miva_observability import Observability, get_logger
 
+from .adapters.call_desk import MivaWssCallDesk
 from .adapters.google_calendar import GoogleCalendarScheduler
 from .adapters.knowledge import BackendKnowledge
 from .adapters.operator_desk import BackendOperatorDesk
@@ -61,6 +63,7 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
         troubleshooter=BackendTroubleshooter(cfg),
         knowledge=BackendKnowledge(cfg),
         handset=EdgeHandset(cfg) if cfg.phone_edge_token else None,
+        call_desk=MivaWssCallDesk(cfg) if cfg.phone_audio_token else None,
     )
 
 
@@ -68,7 +71,7 @@ def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dis
     registry = ToolRegistry()  # TODO(day1-2): register simulator adapters from adapters/simulator.py
     a = adapters if adapters is not None else default_adapters(cfg)
     bind_miva_tools(registry, a)
-    bind_phone_tools(registry, a.handset)
+    bind_phone_tools(registry, a.handset, a.call_desk)
     return Dispatcher(
         PolicyEngine.from_dir(cfg.policy_dir),
         registry,
@@ -77,6 +80,21 @@ def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dis
         cfg.agent_actions_enabled,
         cfg.max_actions_per_incident,
         access=ToolAccess.from_dir(cfg.policy_dir),
+    )
+
+
+LOCAL_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+
+
+def transport_security(cfg: Settings) -> TransportSecuritySettings | None:
+    """The DNS-rebinding guard on a local MCP server: localhost plus `mcp_allowed_hosts` (MIVA's containers). None
+    (the SDK's choice: no guard) when the server listens beyond localhost, e.g. in a container."""
+    if cfg.mcp_host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[*LOCAL_HOSTS, *cfg.mcp_allowed_hosts],
+        allowed_origins=[f"http://{h}" for h in LOCAL_HOSTS],
     )
 
 
@@ -122,10 +140,11 @@ def create_app(
 
     token = cfg.mcp_internal_token.get_secret_value() if cfg.mcp_internal_token else ""
     app.include_router(build_router(dispatcher, token))
+    security = transport_security(cfg)
     for agent, server in servers.items():  # mounted last so the routes above win
-        app.mount(f"/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host))  # -> /agents/<agent>/mcp
-    for agent, server in phone_servers.items():
-        app.mount(f"/phone/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host))  # -> .../<agent>/mcp
+        app.mount(f"/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host, transport_security=security))
+    for agent, server in phone_servers.items():  # -> /phone/agents/<agent>/mcp
+        app.mount(f"/phone/agents/{agent}", server.streamable_http_app(host=cfg.mcp_host, transport_security=security))
     return app
 
 

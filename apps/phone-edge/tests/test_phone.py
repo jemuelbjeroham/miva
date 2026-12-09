@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 
@@ -467,3 +468,34 @@ def test_send_tones_route_validates_the_keys(tmp_path):
         assert c.post("/calls/tones", headers=AUTH, json={"tones": ""}).status_code == 422
         r = c.post("/calls/tones", headers=AUTH, json={"tones": "1"})
         assert r.status_code == 404 and r.json()["detail"] == "no active call to send tones to"
+
+
+async def test_the_contacts_cache_is_refreshed_on_a_timer_but_never_during_a_call(tmp_path):
+    from types import SimpleNamespace
+
+    from miva_phone.application import PhoneApplication
+
+    desk, tel, _, _ = make_desk(tmp_path)
+    pulls = []
+    real = desk.refresh_contacts
+
+    async def counted():
+        pulls.append(1)
+        return await real()
+
+    desk.refresh_contacts = counted  # type: ignore[method-assign]
+    rounds = []
+
+    async def sleep(_s):
+        rounds.append(1)
+        if len(rounds) == 2:
+            tel.ring(state="active")  # round 2: a call is up -> skipped
+        if len(rounds) == 3:
+            tel.live = []
+            desk.refresh_contacts = lambda: (_ for _ in ()).throw(RuntimeError("phone away"))  # round 3: fails
+        if len(rounds) == 4:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await PhoneApplication._refresh_contacts(SimpleNamespace(desk=desk), 3600, sleep=sleep)  # type: ignore[arg-type]
+    assert len(pulls) == 1, "refreshed once when idle; skipped during the call; a failure keeps the loop going"

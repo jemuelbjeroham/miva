@@ -54,7 +54,19 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   bluez_input -> virtual speaker `miva_in`, virtual mic `miva_out` -> bluez_output (deploy/pipewire, deploy/wireplumber).
   `miva_phone.audio` (systemd `miva-phone-audio`) streams each call's audio over a WebSocket to `miva-wss`
   (voice agent's `miva_voice/phone/`, its own container :8070, bearer `PHONE_AUDIO_TOKEN`, models
-  `miva_contracts.call_audio`). Call agent `sample` (default: a fixed recording, no model) or `live` (Gemini Live, paid).
+  `miva_contracts.call_audio`). Its call agent `live` (default) is MIVA's caller agent on Gemini Live (prompt
+  `phone_call` + per-call instructions from `phone/prompting.py`; MCP agent `phone_caller`: answer_incoming_call (code
+  only), end_call, ask_owner, take_message). In code, not prompts: the opening ("Hello?" / "<owner>'s desk"), the
+  "Am I audible?" silence check, auto-answer of incoming calls, the owner's Take / Busy from the console. The SRE
+  console agents get get_number / dial_number (with the message) / hang_up; a dial's brief goes to miva-wss first.
+  Calls (view + live transcript) go miva-wss -> backend `POST /phone/calls/frames` -> Redis -> `WS /phone/calls/stream`
+  (SRE console "Phone calls" widget + "asking for you" banner). After a call: a summary (`models.call_summary`) is kept
+  per number in Redis and used only if the caller brings that conversation up.
+- `apps/turn-service` (`miva_turn`, container `miva-turn`): a phone caller's turn-taking for the gemini voice:
+  Silero VAD -> Smart Turn v3 -> `TurnEvent`s (speech_start / speech_end / turn_end / turn_hold) over `WS /turn`.
+  miva-wss drives Gemini's turns with them (Gemini's own VAD off), barge-in and the impatience rule (repeated short
+  "hello?" bursts -> "am I audible?"). The openai voice bypasses it (its own semantic VAD).
+  Phone simulator (temporary test tool): `make phone-sim` -> http://localhost:8075, a fake call from the browser.
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.
@@ -80,10 +92,12 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
    `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
    only for severity and routing classification. **OpenAI is the configured fallback** for the text agents and the
    console chat only (`langchain-openai` / `openai`, `miva_config` `AgentModels`), used when Gemini refuses. Live
-   voice, transcription, embeddings and screen reading stay Gemini-only. Never add the Anthropic SDK to runtime code.
+   voice, transcription, embeddings and screen reading stay Gemini-only, with one exception: MIVA's caller agent on
+   phone calls may use OpenAI Realtime (`phone_audio.voice` = "openai", or as `voice_fallback` at the start of a call). Never add the Anthropic SDK to runtime code.
    (The `mcp` protocol SDK is allowed: it is a transport, not a model. One more exception: a local
    cross-encoder (sentence-transformers, optional `matcher` extra) scores duplicate tickets and reranks retrieved
-   knowledge; it runs offline.)
+   knowledge; it runs offline. And `miva-turn` runs Silero VAD + Smart Turn v3 (ONNX, CPU, pinned checksums) for the
+   phone caller's turn-taking.)
 2. **Every tool call goes through the MCP server's `apps/mcp-server/miva_mcp/dispatcher.py`.** Agents never call
    adapters directly. Approve / cancel / kill switch are internal HTTP routes, never MCP tools.
    Each agent (backend, meeting, operator, sre) connects to its own endpoint `/agents/<agent>/mcp`.

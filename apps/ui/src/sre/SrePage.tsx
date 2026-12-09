@@ -1,3 +1,4 @@
+import { OwnerNeededBanner } from "./widgets/phoneCalls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SreSnapshot, TimeRange, WidgetSpec } from "../contracts";
 import type { StoredLayout, VoiceContext } from "../adapters/ports";
@@ -8,6 +9,7 @@ import {
   useConversation,
   useConversationList,
   useMivaActivity,
+  usePhoneCalls,
   usePhoneEvents,
   useLayout,
   useNow,
@@ -93,6 +95,7 @@ export function SrePage() {
   const voiceApprovals = useVoiceApprovals();
   const activity = useMivaActivity();
   const phone = usePhoneEvents();
+  const calls = usePhoneCalls();
 
   const decide = useApprovalDecider(adapters.sre);
   const alerts = useAlerts();
@@ -156,7 +159,7 @@ export function SrePage() {
       chat.forget(id);
     },
   };
-  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps, activity, phone } : null;
+  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps, activity, phone, calls } : null;
   const head = data ? headline(data) : null;
   const sev1 = data?.incidents.find((i) => i.severity === "SEV1" && i.status !== "closed");
   const suggestions = [
@@ -227,6 +230,8 @@ export function SrePage() {
               Could not load the overview: {error}
             </p>
           )}
+
+          <OwnerNeededBanner calls={calls.calls} reply={calls.reply} />
 
           <VoiceApprovals cards={voiceApprovals.cards} now={now} onDecide={voiceApprovals.decide} />
 

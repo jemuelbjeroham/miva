@@ -92,3 +92,11 @@ tools:
   release_on_hold:         { tier: medium, approver_roles: [playout_sre, shift_lead] }
   send_tones:              { tier: medium, approver_roles: [playout_sre, shift_lead] }
   disconnect_bluetooth:    { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  # ---- MIVA's caller agent (2026-12-09, agent phone_caller = miva-wss on Gemini Live): its own call only. No
+  # approval, by design (it answers and ends calls on its own): answer_incoming_call is chosen in code (every ringing
+  # call, phone_audio.auto_answer), and the call id of end_call is filled by miva-wss from the transport, never the
+  # model. ask_owner and take_message only notify the console. The kill switch stops them like any tool.
+  answer_incoming_call:    { tier: low }
+  end_call:                { tier: low }
+  ask_owner:               { tier: low }
+  take_message:            { tier: low }

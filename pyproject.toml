@@ -47,6 +47,7 @@ members = [
   "apps/ingestion",
   "apps/caller-agent",
   "apps/phone-edge",
+  "apps/turn-service",
 ]
 
 [dependency-groups]

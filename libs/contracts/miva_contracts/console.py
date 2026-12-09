@@ -139,6 +139,68 @@ class PhoneEventFrame(_Wire):
     stats: PhoneListenerStats | None = None
 
 
+PhoneCallStatus = Literal["connecting", "talking", "waiting_owner", "owner_taking", "ended"]
+
+
+class PhoneTakenMessage(_Wire):
+    text: str
+    caller_name: str | None = None
+    callback: str | None = None
+    at: datetime
+
+
+class PhoneCallView(_Wire):
+    """One phone call MIVA is on (miva-wss writes it; the backend stores and streams it). `party` is the contact
+    name or the number masked: the console never gets a full number."""
+
+    session_id: str
+    subject: str
+    direction: Literal["outgoing", "incoming"]
+    party: str
+    status: PhoneCallStatus = "connecting"
+    started_at: datetime
+    ended_at: datetime | None = None
+    purpose: str | None = None  # outgoing: what the owner asked MIVA to say
+    owner_request: str | None = None  # the caller asked for the owner: why (the console shows Take / Busy)
+    owner_reply: Literal["take", "busy"] | None = None
+    messages: list[PhoneTakenMessage] = Field(default_factory=list)
+    summary: str | None = None
+    end_reason: str | None = None
+
+
+class PhoneTranscriptLine(_Wire):
+    """One turn of a call's live transcript. Sent again as it grows (same `turn`): the console replaces it."""
+
+    session_id: str
+    turn: int
+    speaker: Literal["caller", "miva"]
+    text: str
+    at: datetime
+    final: bool = False
+
+
+class PhoneCallFrame(_Wire):
+    """WS /phone/calls/stream (and miva-wss -> backend POST /phone/calls/frames): `call` = a call's state changed;
+    `line` = a transcript turn grew."""
+
+    type: Literal["call", "line"]
+    call: PhoneCallView | None = None
+    line: PhoneTranscriptLine | None = None
+
+
+class PhoneCallFeed(_Wire):
+    """GET /phone/calls: the latest calls (newest first) and the transcript of each, oldest turn first."""
+
+    calls: list[PhoneCallView] = Field(default_factory=list)
+    lines: list[PhoneTranscriptLine] = Field(default_factory=list)
+
+
+class PhoneOwnerDecision(_Wire):
+    """POST /phone/calls/{session_id}/owner-reply from the console (who decided comes from the session)."""
+
+    decision: Literal["take", "busy"]
+
+
 class ChannelHealth(_Wire):
     id: str
     name: str

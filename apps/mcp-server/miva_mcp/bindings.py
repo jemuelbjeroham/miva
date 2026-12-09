@@ -14,6 +14,7 @@ from miva_contracts.retrieval import DocumentSearchRequest, IncidentSearchReques
 from miva_contracts.tickets import TicketDraft, TicketList, TicketQuery
 
 from .adapters.interfaces import (
+    CallDesk,
     Handset,
     KnowledgeSearch,
     MeetingRoom,
@@ -69,6 +70,7 @@ class MivaAdapters:
     troubleshooter: Troubleshooter | None = None  # the backend's troubleshooting agent
     knowledge: KnowledgeSearch | None = None  # the backend's knowledge retrieval
     handset: Handset | None = None  # the paired phone on the phone edge (miva-phone-mcp tools)
+    call_desk: CallDesk | None = None  # miva-wss: call briefs, owner requests, messages (caller agent tools)
 
 
 def _need(adapter, what: str):

@@ -15,6 +15,7 @@ import {
   type WidgetCtx,
 } from "./coreWidgets";
 import { LiveActivity } from "./liveActivity";
+import { PhoneCallsWidget } from "./phoneCalls";
 import { PhoneEventsWidget } from "./phoneEvents";
 
 export interface WidgetDef {
@@ -53,6 +54,14 @@ export const WIDGETS: Record<string, WidgetDef> = {
     description: "What each agent is doing on each incident, step by step, with the executor's approvals",
     defaultSpan: 5,
     render: (c) => (c.activity ? <LiveActivity {...c.activity} now={c.now} /> : <Activity {...c} />),
+  },
+  calls: {
+    name: "Phone calls",
+    title: () => "Phone calls",
+    subtitle: (c) => (c.calls?.calls.some((x) => x.status !== "ended") ? "on a call now" : "MIVA's caller agent"),
+    description: "The call MIVA is on, live: who, why, the transcript, messages taken; earlier calls with summaries",
+    defaultSpan: 7,
+    render: (c) => (c.calls ? <PhoneCallsWidget {...c.calls} /> : <p className="empty small">Phone calls are not available here.</p>),
   },
   phone: {
     name: "Phone events",

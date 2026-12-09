@@ -337,9 +337,10 @@ def _build(choice: ModelChoice, cfg: Settings) -> ChatModel | None:
     return None
 
 
-def chat_model_for(cfg: Settings) -> ChatModel:
-    """The console chat's model from config: primary + fallback (whichever has a key here)."""
-    spec = cfg.models.chat
+def chat_model_for(cfg: Settings, role: str = "chat") -> ChatModel:
+    """A text model from config (`models.<role>`, default the console chat's): primary + fallback (whichever has a
+    key here)."""
+    spec = cfg.models.for_role(role)
     primary = _build(spec.primary, cfg)
     fallback = _build(spec.fallback, cfg) if spec.fallback else None
     log.info(

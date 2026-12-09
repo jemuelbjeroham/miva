@@ -153,3 +153,38 @@ class McpToolbox:
 
     async def aclose(self) -> None:
         await self._drop()
+
+
+class CompositeToolbox:
+    """Several MCP endpoints as one toolbox (the SRE console: its agent endpoint + its miva-phone-mcp endpoint).
+    Each call goes to the endpoint that lists the tool; an endpoint that is down only takes its own tools away."""
+
+    def __init__(self, *boxes: McpToolbox) -> None:
+        self.boxes = boxes
+        self._owner: dict[str, McpToolbox] = {}
+
+    async def specs(self) -> list[ToolSpec]:
+        out: list[ToolSpec] = []
+        for box in self.boxes:
+            for s in await box.specs():
+                if s.name not in self._owner:
+                    self._owner[s.name] = box
+                    out.append(s)
+        return out
+
+    async def _box(self, name: str) -> McpToolbox | None:
+        if name not in self._owner:
+            await self.specs()
+        return self._owner.get(name)
+
+    async def call(self, call: ToolCall) -> dict[str, Any]:
+        box = await self._box(call.name)
+        return await box.call(call) if box else {"ok": False, "error": f"unknown tool '{call.name}'"}
+
+    async def call_raw(self, call: ToolCall) -> dict[str, Any]:
+        box = await self._box(call.name)
+        return await box.call_raw(call) if box else {"ok": False, "error": f"unknown tool '{call.name}'"}
+
+    async def aclose(self) -> None:
+        for box in self.boxes:
+            await box.aclose()

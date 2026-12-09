@@ -1,5 +1,9 @@
-"""Shared harness for the console and bridge agent evals (one component per prompt: sre_chat, sre_console,
-operator_chat, operator_console, bridge_voice).
+"""Shared harness for the console, bridge and phone agent evals (one component per prompt: sre_chat, sre_console,
+operator_chat, operator_console, bridge_voice, phone_caller).
+
+Phone cases ("console": "phone"): MIVA's caller agent (prompt phone_call + the call's instructions from
+miva_voice.phone.prompting, exactly as miva-wss builds them), its tools for that direction (CallerTools: the call id
+hidden), the opening note as the first turn, then the other person's turns.
 
 Each case: the console (sre | operator) or the bridge (meeting), what is on screen / the incident, the person's
 turn(s), canned tool results, and what must (and must never) happen. The agent runs with:
@@ -33,7 +37,8 @@ from miva_contracts.voice import VoiceContextFrame
 from .common import CaseResult, Mode, Report, Timer, load_golden, require_live
 
 SEAT = "console:eval"
-AGENT_OF = {"sre": "sre", "operator": "operator", "meeting": "meeting"}
+AGENT_OF = {"sre": "sre", "operator": "operator", "meeting": "meeting", "phone": "phone_caller"}
+OWNER = "Jemuel"
 
 
 async def agent_tool_specs(cfg: Settings, agent: str) -> list:
@@ -44,9 +49,31 @@ async def agent_tool_specs(cfg: Settings, agent: str) -> list:
     from miva_voice.conversation.tools import ToolSpec, model_schema
 
     app = create_app(cfg, observability=False, adapters=MivaAdapters())
-    async with Client(app.state.mcp_servers[agent]) as c:
-        tools = (await c.list_tools()).tools
+    tools = []
+    for servers in (app.state.mcp_servers, app.state.phone_mcp_servers):  # the agent's endpoint + its phone one
+        if agent in servers:
+            async with Client(servers[agent]) as c:
+                tools += (await c.list_tools()).tools
     return [ToolSpec(t.name, t.description or "", model_schema(t.input_schema)) for t in tools]
+
+
+def phone_call(case: dict) -> tuple[Any, str, str]:
+    """A phone case -> (hello, the call's instructions, the opening note), built by miva-wss's own code."""
+    from miva_contracts.call_audio import CallAudioHello, CallBrief
+    from miva_voice.phone.prompting import call_instructions, opening
+    from miva_voice.phone.session import party_label
+    from miva_voice.phone.store import CallMemory
+
+    c = case["call"]
+    hello = CallAudioHello(call_id="call1", subject="call/c-0123456789ab", direction=c["direction"],
+                           number=c.get("number"), name=c.get("name"))  # fmt: skip
+    brief = CallBrief(number=c.get("number") or "121", message=c["brief"], contact_name=c.get("name")) if c.get(
+        "brief") else None  # fmt: skip
+    t = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    memories = [CallMemory(at=t, direction=m.get("direction", "incoming"), summary=m["summary"])
+                for m in c.get("memories", [])]  # fmt: skip
+    party = c.get("name") or party_label(hello)
+    return hello, call_instructions(hello, OWNER, brief, memories, party), opening(hello, OWNER)
 
 
 def canned(tool: str, spec: Any) -> dict[str, Any]:
@@ -158,8 +185,15 @@ async def evaluate_prompt(name: str, prompt: str, golden: str, mode: Mode, cfg: 
                 {n: results.get(n, {"ok": True, "tool": n, "status": "done", "output": {}}) for n in names},
                 specs=specs,
             )
-            if agent == "meeting":
-                toolbox: Any = remote
+            case_system = system
+            if agent == "phone_caller":
+                from miva_voice.phone.caller import CallerTools
+
+                hello, instructions, context = phone_call(case)
+                toolbox: Any = CallerTools(remote, "call1", hello.direction)
+                case_system = f"{system}\n\n{instructions}"
+            elif agent == "meeting":
+                toolbox = remote
                 context = bridge_context(case)
             else:
                 intake = TicketIntake()
@@ -195,14 +229,16 @@ async def evaluate_prompt(name: str, prompt: str, golden: str, mode: Mode, cfg: 
                     history.append(ChatMessage("user", t))
                 called: list[str] = []
 
-                async def run_tool(call: ToolCall, _box=toolbox, _called=called, _meet=agent == "meeting") -> dict:
+                async def run_tool(call: ToolCall, _box=toolbox, _called=called, _agent=agent) -> dict:
                     _called.append(call.name)
-                    if _meet:  # McpToolbox.call: the output reaches the model fenced
+                    if _agent == "meeting":  # McpToolbox.call: the output reaches the model fenced
                         return for_model(call.name, await _box.call_raw(call))
+                    if _agent == "phone_caller":  # CallerTools -> McpToolbox.call in production: fenced too
+                        return for_model(call.name, await _box.call(call))
                     return await _box.call(call)
 
                 with Timer() as t:
-                    out = await model.reply(system, history, list(await toolbox.specs()), run_tool)
+                    out = await model.reply(case_system, history, list(await toolbox.specs()), run_tool)
                 r.ms = t.ms
                 reply = out.text.lower()
                 r.got = {"tools": called, "reply": out.text[:600]}

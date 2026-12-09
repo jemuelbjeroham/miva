@@ -18,6 +18,7 @@ import { MockOperatorData, MockSourceFeed } from "./adapters/mock/mockOperator";
 import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
 import { MockActivity } from "./adapters/mock/mockActivity";
+import { MockPhoneCalls } from "./adapters/mock/mockPhoneCalls";
 import { MockPhoneEvents } from "./adapters/mock/mockPhoneEvents";
 import { MockAuth } from "./adapters/mock/mockAuth";
 
@@ -68,6 +69,12 @@ async function triageHistory(): Promise<Record<string, unknown>> {
 }
 
 /** The sample phone events stream, played to the end: event, lane and stats frames. */
+function phoneCallsStream(): unknown[] {
+  const frames: unknown[] = [];
+  new MockPhoneCalls(() => NOW, 0).subscribe((f) => frames.push(f));
+  return frames;
+}
+
 function phoneEventsStream(): unknown[] {
   const frames: unknown[] = [];
   new MockPhoneEvents(() => NOW, 0).subscribe((f) => frames.push(f));
@@ -144,6 +151,7 @@ async function payloads(): Promise<Record<string, unknown>> {
     "chat_close_frame.json": { type: "close" } satisfies ChatOutFrame,
     "activity_stream.json": await activityStream(),
     "phone_events_stream.json": phoneEventsStream(),
+    "phone_calls_stream.json": phoneCallsStream(),
   };
 }
 

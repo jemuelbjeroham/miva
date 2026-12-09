@@ -1,11 +1,9 @@
 """Call agents: what MIVA does with a phone call's audio (miva-wss, one agent run per call).
 
-- `SampleCallAgent` (phone_audio.agent = "sample", the default): plays a fixed recording into the call
+- `CallerAgent` (caller.py, phone_audio.agent = "live", the default): MIVA's caller agent on Gemini Live.
+- `SampleCallAgent` (phone_audio.agent = "sample"): plays a fixed recording into the call
   (phone_audio.sample_file) and measures the caller's audio level per second. No model, nothing stored: for checking
   the virtual speaker / mic path end to end.
-- `LiveCallAgent` (phone_audio.agent = "live"): Gemini Live (the voice agent's responder, prompt phone_call). The
-  caller's audio goes in; MIVA's voice comes out; when the caller talks over MIVA, its queued voice is flushed.
-  Paid: switched on explicitly. The caller's speech is UNTRUSTED: it never chooses a tool (this agent has none).
 
 Audio is mono s16le: in at `in_rate` (16 kHz), out at `out_rate` (24 kHz), in `frame_ms` frames.
 """
@@ -19,13 +17,14 @@ import math
 import wave
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from miva_config import Settings
 from miva_contracts.call_audio import CallAudioHello, frame_bytes
 
-from ..conversation.responder import Responder
+if TYPE_CHECKING:
+    from .session import CallSession
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +37,7 @@ class CallOutput(Protocol):
 class CallAgent(Protocol):
     name: str
 
-    async def run(self, call: CallAudioHello, inbound: AsyncIterator[bytes], out: CallOutput) -> None: ...
+    async def run(self, session: CallSession, inbound: AsyncIterator[bytes], out: CallOutput) -> None: ...
 
 
 def dbfs(pcm: bytes) -> float:
@@ -92,7 +91,8 @@ class SampleCallAgent:
         self.meter: LevelMeter | None = None
         self.played = 0
 
-    async def run(self, call: CallAudioHello, inbound: AsyncIterator[bytes], out: CallOutput) -> None:
+    async def run(self, session: CallSession, inbound: AsyncIterator[bytes], out: CallOutput) -> None:
+        call = session.hello
         self.meter = meter = LevelMeter(call.in_rate)
 
         async def listen() -> None:
@@ -130,43 +130,3 @@ class SampleCallAgent:
             await out.send_pcm(pcm[i : i + step])
             await self.sleep(call.frame_ms / 1000)
         self.played += 1
-
-
-class LiveCallAgent:
-    name = "live"
-    OPENING = "The phone call is connected. Introduce yourself now, as your instructions say."
-
-    def __init__(self, cfg: Settings, responder: Responder) -> None:
-        self.cfg, self.responder = cfg.phone_audio, responder
-
-    async def run(self, call: CallAudioHello, inbound: AsyncIterator[bytes], out: CallOutput) -> None:
-        session = await self.responder.connect((), prompt=self.cfg.prompt)
-        meter = LevelMeter(call.in_rate)
-
-        async def caller() -> None:
-            async for pcm in inbound:
-                meter.add(pcm)
-                await session.send_audio(pcm)
-
-        async def miva() -> None:
-            async for ev in session.events():
-                if ev.kind == "audio":
-                    await out.send_pcm(ev.pcm)
-                elif ev.kind == "interrupted":
-                    await out.flush()
-                elif ev.kind in ("transcript", "input_transcript"):
-                    log.debug("call transcript", extra={"subject": call.subject, "who": ev.kind,
-                                                        "chars": len(ev.text)})  # fmt: skip
-
-        tasks = [asyncio.create_task(caller()), asyncio.create_task(miva())]
-        try:
-            await session.send_text(self.OPENING, respond=True)
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for t in tasks:
-                t.cancel()
-            # the Gemini session is closed first and shielded: the server cancels this run when the call ends
-            with contextlib.suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(session.close())
-            await asyncio.gather(*tasks, return_exceptions=True)
-            log.info("live call agent done", extra={"subject": call.subject, **meter.summary()})

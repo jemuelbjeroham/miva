@@ -1,11 +1,16 @@
-"""miva-wss: the phone edge's call audio arrives here (`WS /phone/call-audio`), one socket per call.
+"""miva-wss: the phone edge's call audio (`WS /phone/call-audio`, one socket per call) and the caller agent's desk.
 
-Handshake, in code: bearer PHONE_AUDIO_TOKEN (checked before accept; no token configured = every socket refused),
-then the edge's `hello` (call id, subject, formats). Formats must match phone_audio (in_rate, out_rate, frame_ms).
-Then `ready`, and the call agent runs: binary frames in = the caller; binary frames out = MIVA's voice;
-`flush` = drop MIVA's queued voice; `end` either way. A call is cut after phone_audio.max_call_s.
+Socket handshake, in code: bearer PHONE_AUDIO_TOKEN (checked before accept; no token configured = every socket
+refused), then the edge's `hello` (call, party, formats). Formats must match phone_audio. Then `ready`, and the call
+agent runs: binary in = the caller; binary out = MIVA's voice; `flush` = drop MIVA's queued voice; `end` either way.
+A call is cut after phone_audio.max_call_s.
 
-GET /healthz: up, and how many calls are connected (no call data).
+HTTP (same bearer; the MCP server's tools and the backend):
+- POST /phone/briefs                          CallBrief: why MIVA is calling (dial_number, before it rings)
+- POST /phone/calls/{session_id}/owner-request OwnerRequest: the caller wants the owner (tool ask_owner)
+- POST /phone/calls/{session_id}/messages      TakenMessage: a message for the owner (tool take_message)
+- POST /phone/calls/{session_id}/owner-reply   OwnerReply: the owner's Take / Busy from the SRE console
+- GET  /healthz                                up, the agent, how many calls are connected (no call data)
 """
 
 from __future__ import annotations
@@ -15,9 +20,11 @@ import contextlib
 import logging
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from miva_config import Settings
 from miva_contracts.call_audio import (
     CALL_AUDIO_PATH,
@@ -25,39 +32,109 @@ from miva_contracts.call_audio import (
     CallAudioFlush,
     CallAudioHello,
     CallAudioReady,
+    CallBrief,
+    CallDeskResult,
+    OwnerReply,
+    OwnerRequest,
+    TakenMessage,
     parse_control,
 )
+from miva_contracts.phone import mask
 from pydantic import ValidationError
 
 from .agents import CallAgent
+from .recorder import CallRecorder
+from .reporter import CallReporter, MemoryReporter
+from .session import CallSession
+from .store import CallStore, MemoryCallStore
 
 log = logging.getLogger(__name__)
 POLICY_VIOLATION = 1008
 
 
+@dataclass
+class PhoneDeps:
+    agent: Callable[[], CallAgent]
+    store: CallStore = field(default_factory=MemoryCallStore)
+    reporter: CallReporter = field(default_factory=MemoryReporter)
+    background: list[Callable[[], Awaitable[None]]] = field(default_factory=list)  # e.g. the incoming desk
+    closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+
+
 class _Output:
-    def __init__(self, ws: WebSocket) -> None:
-        self.ws = ws
+    def __init__(self, ws: WebSocket, recorder: CallRecorder | None = None) -> None:
+        self.ws, self.recorder = ws, recorder
         self.bytes = self.flushes = 0
 
     async def send_pcm(self, pcm: bytes) -> None:
         await self.ws.send_bytes(pcm)
         self.bytes += len(pcm)
+        if self.recorder is not None:
+            self.recorder.miva(pcm)
 
     async def flush(self) -> None:
         await self.ws.send_text(CallAudioFlush().model_dump_json())
         self.flushes += 1
 
 
-def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI:
+def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
     pa = cfg.phone_audio
     token = cfg.phone_audio_token.get_secret_value() if cfg.phone_audio_token else ""
-    app = FastAPI(title="miva-wss (phone call audio)")
-    app.state.calls = {}
+    sessions: dict[str, CallSession] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        tasks = [asyncio.create_task(job()) for job in deps.background]
+        try:
+            yield
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for close in deps.closers:
+                with contextlib.suppress(Exception):
+                    await close()
+
+    app = FastAPI(title="miva-wss (phone call audio + the caller agent)", lifespan=lifespan)
+    app.state.calls = sessions
+
+    def bearer(authorization: str = Header(default="")) -> None:
+        if not token or not secrets.compare_digest(authorization, f"Bearer {token}"):
+            raise HTTPException(status_code=401, detail="unauthorised")
+
+    def session_of(session_id: str) -> CallSession:
+        s = sessions.get(session_id)
+        if s is None:
+            raise HTTPException(status_code=404, detail="no such call (it may have ended)")
+        return s
 
     @app.get("/healthz")
     def healthz() -> dict:
-        return {"ok": True, "agent": pa.agent, "calls": len(app.state.calls)}
+        return {"ok": True, "agent": pa.agent, "calls": len(sessions)}
+
+    @app.post("/phone/briefs", dependencies=[Depends(bearer)])
+    async def put_brief(brief: CallBrief) -> CallDeskResult:
+        await deps.store.put_brief(brief)
+        log.info("call brief stored", extra={"to": mask(brief.number), "chars": len(brief.message)})
+        return CallDeskResult(ok=True, detail="MIVA will deliver the message when the call connects")
+
+    @app.post("/phone/calls/{session_id}/owner-request", dependencies=[Depends(bearer)])
+    async def owner_request(session_id: str, req: OwnerRequest) -> CallDeskResult:
+        session_of(session_id).owner_asked(req.reason)
+        log.info("owner asked for on a call", extra={"session_id": session_id})
+        return CallDeskResult(ok=True, detail=f"{pa.owner_name} is notified on the console. Ask the caller to hold "
+                                              "on; you will get a note with the answer.")  # fmt: skip
+
+    @app.post("/phone/calls/{session_id}/messages", dependencies=[Depends(bearer)])
+    async def take_message(session_id: str, msg: TakenMessage) -> CallDeskResult:
+        session_of(session_id).message_taken(msg.message, msg.caller_name, msg.callback)
+        return CallDeskResult(ok=True, detail=f"the message is on {pa.owner_name}'s console")
+
+    @app.post("/phone/calls/{session_id}/owner-reply", dependencies=[Depends(bearer)])
+    async def owner_reply(session_id: str, reply: OwnerReply) -> CallDeskResult:
+        session_of(session_id).owner_replied(reply)
+        log.info("owner replied on a call", extra={"session_id": session_id, "decision": reply.decision})
+        return CallDeskResult(ok=True, detail=reply.decision)
 
     @app.websocket(CALL_AUDIO_PATH)
     async def call_audio(ws: WebSocket) -> None:
@@ -84,10 +161,13 @@ def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI
         await serve_call(ws, hello)
 
     async def serve_call(ws: WebSocket, hello: CallAudioHello) -> None:
-        session_id = f"PCA-{uuid.uuid4().hex[:12]}"
-        agent = agent_factory()
-        app.state.calls[session_id] = hello.subject
-        out = _Output(ws)
+        session = CallSession(f"PCA-{uuid.uuid4().hex[:12]}", hello, deps.reporter)
+        sessions[session.session_id] = session
+        agent = deps.agent()
+        rec = (
+            CallRecorder(pa.record_dir, session.session_id, hello.in_rate, hello.out_rate) if pa.record_calls else None
+        )
+        out = _Output(ws, rec)
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)  # ~10 s of 20 ms frames
         state = {"frames": 0, "dropped": 0, "ended_by": "edge"}
 
@@ -103,6 +183,8 @@ def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI
                         return
                     if (data := msg.get("bytes")) is not None:
                         state["frames"] += 1
+                        if rec is not None:
+                            rec.caller(data)
                         if queue.full():  # the agent is behind: drop the oldest audio, never block the socket
                             queue.get_nowait()
                             state["dropped"] += 1
@@ -115,11 +197,13 @@ def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI
                 with contextlib.suppress(asyncio.QueueFull):
                     queue.put_nowait(None)
 
-        log.info("call audio connected", extra={"session_id": session_id, "subject": hello.subject,
-                 "call_id": hello.call_id, "direction": hello.direction, "agent": agent.name})  # fmt: skip
-        await ws.send_text(CallAudioReady(session_id=session_id, agent=agent.name).model_dump_json())  # type: ignore[arg-type]
+        log.info("call audio connected", extra={"session_id": session.session_id, "subject": hello.subject,
+                 "call_id": hello.call_id, "direction": hello.direction, "agent": agent.name,
+                 "party": mask(hello.number) if hello.number else None})  # fmt: skip
+        session.publish()
+        await ws.send_text(CallAudioReady(session_id=session.session_id, agent=agent.name).model_dump_json())  # type: ignore[arg-type]
         read = asyncio.create_task(reader())
-        run = asyncio.create_task(agent.run(hello, inbound(), out))
+        run = asyncio.create_task(agent.run(session, inbound(), out))
         try:
             done, _ = await asyncio.wait({read, run}, timeout=pa.max_call_s, return_when=asyncio.FIRST_COMPLETED)
             if not done:
@@ -129,7 +213,7 @@ def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI
                 if (err := run.exception()) is not None:
                     log.warning(
                         "call agent failed",
-                        extra={"session_id": session_id, "error": f"{type(err).__name__}: {str(err)[:200]}"},
+                        extra={"session_id": session.session_id, "error": f"{type(err).__name__}: {str(err)[:200]}"},
                     )
             if state["ended_by"] != "edge":
                 with contextlib.suppress(Exception):
@@ -143,10 +227,18 @@ def create_app(cfg: Settings, agent_factory: Callable[[], CallAgent]) -> FastAPI
             for t in (read, run):
                 t.cancel()
             await asyncio.gather(read, run, return_exceptions=True)
-            app.state.calls.pop(session_id, None)
+            sessions.pop(session.session_id, None)
+            if rec is not None:
+                with contextlib.suppress(Exception):
+                    saved = await rec.save()
+                    log.info(
+                        "call recorded", extra={"session_id": session.session_id, "files": [p.name for p in saved]}
+                    )
+            if session.view.status != "ended" and agent.name != "live":  # the caller agent wraps up on its own
+                session.update(status="ended", end_reason=state["ended_by"])
             with contextlib.suppress(Exception):
                 await ws.close()
-            log.info("call audio closed", extra={"session_id": session_id, "subject": hello.subject,
+            log.info("call audio closed", extra={"session_id": session.session_id, "subject": hello.subject,
                      "frames_in": state["frames"], "dropped_in": state["dropped"], "bytes_out": out.bytes,
                      "flushes": out.flushes, "ended_by": state["ended_by"]})  # fmt: skip
 

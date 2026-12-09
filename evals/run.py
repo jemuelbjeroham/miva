@@ -39,6 +39,8 @@ COMPONENTS = [
     "operator_chat",
     "operator_console",
     "bridge_voice",
+    "phone_caller",
+    "call_summary",
     "screen_reader",
     "ingestion",
     "retrieval",
@@ -73,6 +75,8 @@ PROMPTS = {
     "operator_console": ["operator_console"],
     "voice": ["bridge_voice"],
     "screen_text": ["screen_reader"],
+    "phone_call": ["phone_caller"],
+    "phone_call_summary": ["call_summary"],
     # apps/ingestion/miva_ingestion/prompts
     "image_description": ["ingestion"],
 }
@@ -80,8 +84,6 @@ PROMPTS = {
 NOT_EVALUATED = {
     "scribe": "the scribe agent is not built yet (agents/scribe_agent.py is a stub)",
     "diarize": "post-call transcription needs recorded multi-speaker audio fixtures (voice evals: live suite TODO)",
-    "phone_call": "miva-wss's live call agent is off (phone_audio.agent = sample); golden cases (AI disclosure, no "
-    "tools, untrusted caller speech, silence on recorded menus) come before it is switched on",
 }
 
 
