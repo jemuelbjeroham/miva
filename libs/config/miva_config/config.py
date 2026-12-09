@@ -482,6 +482,10 @@ class PhoneAudioSettings(BaseModel):
     end_tail_s: float = 1.0
     end_quiet_s: float = 1.2
     end_max_wait_s: float = 15.0
+    # The owner answers Take: MIVA tells the caller and holds the line with them (never ending it) until the owner
+    # takes the call on the phone (the edge then closes the call's audio). Not picked up within owner_pickup_s:
+    # MIVA apologises and offers to take a message.
+    owner_pickup_s: float = 45.0
     # Test calls: record each call's audio (caller 16 kHz + MIVA 24 kHz WAVs, owner-only) for tuning turn-taking.
     record_calls: bool = False
     record_dir: Path = REPO_ROOT / ".miva" / "phone-audio" / "recordings"

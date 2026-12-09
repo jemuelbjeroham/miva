@@ -20,10 +20,11 @@ import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from miva_config import Settings
-from miva_contracts.call_audio import CALL_AUDIO_PATH, CallAudioHello, CallBrief
+from miva_contracts.call_audio import CALL_AUDIO_PATH, CallAudioEnd, CallAudioHello, CallBrief
 
 log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("index.html")
+HANDSET = "handset"  # the page: the owner picks up on the phone (MIVA leaves, the call goes on)
 
 
 def phone_line(pcm: bytes) -> bytes:
@@ -66,17 +67,20 @@ def create_app(cfg: Settings) -> FastAPI:
 
         url = pa.sim_target.replace("http", "ws", 1) + CALL_AUDIO_PATH
         narrow = line == "phone"
+        handset = False
         try:
             async with connect(url, additional_headers=headers, max_size=1 << 20) as miva:
                 await miva.send(hello.model_dump_json())
 
-                async def up() -> None:
+                async def up() -> str:
                     while True:
                         msg = await ws.receive()
                         if msg["type"] == "websocket.disconnect":
-                            return
+                            return "hung up"
                         if (data := msg.get("bytes")) is not None:
                             await miva.send(phone_line(data) if narrow else data)
+                        elif msg.get("text") == HANDSET:  # the owner picks up on the phone: MIVA's audio leaves
+                            return "handset"
 
                 async def down() -> None:
                     async for m in miva:
@@ -86,8 +90,14 @@ def create_app(cfg: Settings) -> FastAPI:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for t in tasks:
                     t.cancel()
+                handset = tasks[0].done() and not tasks[0].cancelled() and tasks[0].result() == "handset"
                 with contextlib.suppress(Exception):
-                    await miva.send('{"type": "end", "reason": "tester hung up"}')
+                    reason = "taken on the handset" if handset else "tester hung up"
+                    await miva.send(CallAudioEnd(reason=reason).model_dump_json())
+            if handset:  # like the phone: the call goes on without MIVA until the tester hangs up
+                await ws.send_text('{"type": "handset"}')
+                while (await ws.receive())["type"] != "websocket.disconnect":
+                    pass
         except (OSError, WebSocketDisconnect) as e:
             log.warning("sim call failed", extra={"error": type(e).__name__})
         finally:

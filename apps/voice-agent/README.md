@@ -177,7 +177,10 @@ one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instruc
   the hang-up waits, in code, until the goodbye has played out);
 - incoming (`incoming.py` answers every ringing call in code): waits a second, "<owner>'s desk, how can I help
   you?"; a caller who wants the owner is asked to hold (ask_owner) and the SRE console shows Take / Busy; Busy ->
-  MIVA offers to take a message (take_message); Take -> MIVA hands over and leaves the call (no hang-up);
+  MIVA offers to take a message (take_message); Take -> MIVA tells the caller and holds the line with them (it never
+  ends the call then) until the owner picks up on the phone and the edge closes the audio; not picked up within
+  `owner_pickup_s` -> MIVA apologises and offers to take a message. In the simulator, "Pick up as owner" does what
+  the phone does;
 - silence check in code: "Am I audible?" after phone_audio.silence_prompt_s, again after silence_recheck_s, then
   ends the call after silence_final_s; paused while the caller holds for the owner;
 - live transcript to the backend (`reporter.py`); after the call a summary (`summary.py`, prompt

@@ -6,7 +6,9 @@ What code does, never the model, for every voice:
 - the silence check: no caller voice for silence_prompt_s while MIVA is quiet -> "Am I audible?"; nothing for
   silence_recheck_s -> again; nothing for silence_final_s -> end the call (end_call, by code). Paused while the
   caller holds for the owner;
-- the owner's answer from the console (Take -> MIVA tells the caller and leaves the call to them, no hang-up;
+- the owner's answer from the console (Take -> MIVA tells the caller and holds the line with them, never ending it,
+  until the owner takes the call on the phone (the edge closes the audio); not picked up in owner_pickup_s -> MIVA
+  apologises and offers to take a message;
   Busy -> MIVA says the owner is unavailable and offers to take a message);
 - which call the tools act on (end_call's call id comes from the transport; a simulated call never reaches the phone);
 - the hang-up: when the model calls end_call, the call ends only once MIVA's goodbye has played out (end_tail_s,
@@ -39,7 +41,7 @@ from miva_contracts.phone import mask
 from ..conversation.tools import ToolCall, ToolSpec
 from .agents import CallOutput, LevelMeter, dbfs
 from .brains import BrainFactory, CallBrain
-from .prompting import AUDIBLE, GOODBYE, OWNER_BUSY, OWNER_TAKES, TALK_OVER, call_instructions, opening
+from .prompting import AUDIBLE, GOODBYE, OWNER_BUSY, OWNER_LATE, OWNER_TAKES, TALK_OVER, call_instructions, opening
 from .session import CallSession, now
 from .store import CallMemory, CallStore
 from .summary import Summarizer
@@ -101,6 +103,7 @@ class _State:
         self.bursts: list[float] = []  # short, complete bursts since MIVA last spoke
         self.impatient_at: float | None = None
         self.ending_at: float | None = None  # MIVA called end_call: hang up once its goodbye has played out
+        self.take_at: float | None = None  # the owner answered Take: MIVA holds the line until they pick up
         self.opened = False
         self.done = asyncio.Event()
         self.reason = "ended"
@@ -167,6 +170,8 @@ class CallerAgent:
             await asyncio.gather(*tasks, return_exceptions=True)
             await tools.aclose()
             session.turn_over()
+            if st.reason == "edge" and session.view.status == "owner_taking":  # the edge left: the owner picked up
+                st.reason = f"taken by {owner} on the phone"
             log.info("caller agent done", extra={"session_id": session.session_id, "reason": st.reason,
                                                   "voice": brain.name, **meter.summary()})  # fmt: skip
             task = asyncio.create_task(self._wrap_up(session, st.reason))  # not cancelled with the call
@@ -237,6 +242,10 @@ class CallerAgent:
                 results = []
                 for call in ev.calls:
                     if call.name == END_CALL:
+                        if session.view.status == "owner_taking":  # the owner is picking up: never hung up on
+                            log.info("end_call ignored: the owner is taking the call",
+                                     extra={"session_id": session.session_id})  # fmt: skip
+                            continue
                         await self._ending(brain, session, st, t)
                         continue  # no result: a tool result makes the model speak again (a goodbye loop)
                     res = await tools.call(call)
@@ -277,6 +286,12 @@ class CallerAgent:
                     st.end("miva ended the call")
                     return
                 continue  # no silence check or cut-in while MIVA says goodbye
+            if st.take_at is not None and session.view.status == "owner_taking" and t - st.take_at >= pa.owner_pickup_s:
+                log.info("the owner has not picked up", extra={"session_id": session.session_id})
+                st.take_at = None
+                session.update(status="talking")
+                await self._say(brain, st, OWNER_LATE.format(owner=self.pa.owner_name))
+                continue
             if session.view.status in ("waiting_owner", "owner_taking"):  # the caller is holding: silence expected
                 st.last_voice, st.stage, st.talking_since, st.bursts, st.impatient_at = t, 0, None, [], None
                 continue
@@ -312,12 +327,8 @@ class CallerAgent:
             if reply.decision == "busy":
                 await self._say(brain, st, OWNER_BUSY.format(owner=owner))
                 continue
+            st.take_at = self.clock()  # MIVA holds the line; the edge ends its part when the owner picks up
             await self._say(brain, st, OWNER_TAKES.format(owner=owner))
-            await self.sleep(0.5)
-            while self.clock() < st.miva_until + 0.8:  # let MIVA finish its sentence, then leave the call to them
-                await self.sleep(0.2)
-            st.end("owner takes the call")
-            return
 
     async def _wrap_up(self, session: CallSession, reason: str) -> None:
         hello = session.hello

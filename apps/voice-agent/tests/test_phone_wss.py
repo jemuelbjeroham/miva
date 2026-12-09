@@ -23,7 +23,7 @@ from miva_voice.phone.agents import LevelMeter, SampleCallAgent, dbfs, load_wav
 from miva_voice.phone.brains import BrainEvent
 from miva_voice.phone.caller import CallerAgent, CallerTools
 from miva_voice.phone.incoming import IncomingDesk
-from miva_voice.phone.prompting import AUDIBLE, NOTE, OWNER_BUSY, OWNER_TAKES, TALK_OVER
+from miva_voice.phone.prompting import AUDIBLE, NOTE, OWNER_BUSY, OWNER_LATE, OWNER_TAKES, TALK_OVER
 from miva_voice.phone.reporter import MemoryReporter
 from miva_voice.phone.server import PhoneDeps, create_app
 from miva_voice.phone.session import CallSession
@@ -300,11 +300,54 @@ async def test_an_incoming_call_waits_a_second_then_answers_for_the_owners_desk_
     for _ in range(20):
         await asyncio.sleep(0)
     assert resp.live.texts[-1] == OWNER_BUSY.format(owner="Jemuel")
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+
+
+async def test_take_keeps_miva_holding_the_line_until_the_owner_picks_up_on_the_phone():
+    agent, _, resp, _, box, clock = make_agent(owner_name="Jemuel", owner_pickup_s=45, silence_prompt_s=1000)
+    session = CallSession("PCA-T", hello("incoming", name="Asha Rao"), MemoryReporter())
+    inbound: asyncio.Queue = asyncio.Queue()
+
+    async def caller_audio():
+        while (pcm := await inbound.get()) is not None:
+            yield pcm
+
+    run = asyncio.create_task(agent.run(session, caller_audio(), Out()))
+    await asyncio.sleep(0.01)
+    session.owner_asked("Asha wants Jemuel")
     session.owner_replied(OwnerReply(decision="take"))
+    for _ in range(30):
+        await asyncio.sleep(0)
+    took = resp.live.texts[-1]
+    assert took == OWNER_TAKES.format(owner="Jemuel") and "do not end the call" in took and "{" not in took
+    resp.live.events_q.put_nowait(BrainEvent("tool_call", calls=(ToolCall("t1", "end_call", {}),)))
+    for _ in range(30):
+        await asyncio.sleep(0)
+    assert not run.done(), "MIVA stays on the line while the owner picks up"
+    assert not [c for c in box.calls if c.name == "end_call"], "never hung up on the owner"
+    inbound.put_nowait(None)  # the owner picked up on the phone: the edge closes the call's audio
     await asyncio.wait_for(run, 2)
-    assert resp.live.texts[-1] == OWNER_TAKES.format(owner="Jemuel")
     await asyncio.gather(*agent._after)
-    assert session.view.end_reason == "owner takes the call"
+    assert session.view.end_reason == "taken by Jemuel on the phone"
+    assert not [c for c in box.calls if c.name == "end_call"]
+
+
+async def test_take_not_picked_up_in_time_makes_miva_offer_a_message():
+    agent, _, resp, _, box, clock = make_agent(owner_name="Jemuel", owner_pickup_s=45, silence_prompt_s=1000)
+    session = CallSession("PCA-L", hello("incoming", name="Asha Rao"), MemoryReporter())
+    run = asyncio.create_task(agent.run(session, silent(), Out()))
+    await asyncio.sleep(0.01)
+    session.owner_asked("Asha wants Jemuel")
+    session.owner_replied(OwnerReply(decision="take"))
+    for _ in range(400):
+        await asyncio.sleep(0)
+        if resp.live.texts[-1] == OWNER_LATE.format(owner="Jemuel"):
+            break
+    assert resp.live.texts[-1] == OWNER_LATE.format(owner="Jemuel")
+    assert session.view.status == "talking" and not box.calls
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
 
 
 async def test_silence_am_i_audible_twice_then_miva_ends_the_call():

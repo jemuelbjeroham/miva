@@ -18,6 +18,7 @@
   button { font: inherit; font-weight: 600; border-radius: 10px; border: 0; padding: 10px 18px; cursor: pointer; }
   .call { background: var(--ok); color: #06210f; }
   .hang { background: var(--bad); color: #2b0508; }
+  #pickup { background: var(--accent); color: #04192e; }
   button:disabled { opacity: .45; cursor: default; }
   .status { font-weight: 600; }
   .meter { height: 8px; border-radius: 4px; background: #0f1626; overflow: hidden; flex: 1 1 160px; }
@@ -53,10 +54,11 @@
     <div class="row">
       <button class="call" id="start">Start call</button>
       <button class="hang" id="stop" disabled>Hang up</button>
+      <button id="pickup" disabled title="What your mobile does when you take the call: MIVA's audio leaves, the call goes on">Pick up as owner</button>
       <span class="status" id="status">Idle</span>
     </div>
     <div class="row"><span class="tip">Your voice</span><div class="meter"><div id="mic"></div></div><span class="tip">MIVA</span><div class="meter"><div id="spk"></div></div></div>
-    <p class="tip">Try: say "hello? hello?" without waiting; ask "am I audible?"; talk over MIVA; stay silent; ask for Jemuel (the SRE console shows Take / Busy).</p>
+    <p class="tip">Try: say "hello? hello?" without waiting; ask "am I audible?"; talk over MIVA; stay silent; ask for Jemuel (the SRE console shows Take / Busy; after Take, "Pick up as owner" is you answering on your mobile).</p>
   </section>
 
   <section class="card"><pre id="log"></pre></section>
@@ -114,7 +116,7 @@ async function start() {
       if (ws.readyState === 1) ws.send(i16.buffer);
     };
     micCtx.createMediaStreamSource(micStream).connect(node);
-    $("status").textContent = "On the call"; $("stop").disabled = false; log("call started");
+    $("status").textContent = "On the call"; $("stop").disabled = false; $("pickup").disabled = false; log("call started");
   };
   ws.onmessage = (e) => {
     if (typeof e.data !== "string") return play(e.data);
@@ -122,6 +124,7 @@ async function start() {
     if (m.type === "flush") { flush(); log("MIVA stopped (flush)"); }
     else if (m.type === "ready") log(`MIVA ready (${m.agent})`);
     else if (m.type === "end") { log("MIVA ended the call: " + (m.reason || "")); }
+    else if (m.type === "handset") { flush(); $("pickup").disabled = true; $("status").textContent = "With the owner (MIVA left)"; log("you picked up as the owner: MIVA left, the call is still on. Hang up to end it."); }
     else log(e.data);
   };
   ws.onclose = () => stop("call closed");
@@ -132,12 +135,13 @@ function stop(why) {
   ws = null; flush();
   if (node) node.disconnect(); if (micStream) micStream.getTracks().forEach((t) => t.stop());
   if (micCtx) micCtx.close(); if (spkCtx) spkCtx.close(); micCtx = spkCtx = node = micStream = null;
-  $("start").disabled = false; $("stop").disabled = true; $("status").textContent = "Idle";
+  $("start").disabled = false; $("stop").disabled = true; $("pickup").disabled = true; $("status").textContent = "Idle";
   $("mic").style.width = "0"; if (why) log(why);
 }
 
 $("start").onclick = start;
 $("stop").onclick = () => stop("you hung up");
+$("pickup").onclick = () => { if (ws && ws.readyState === 1) ws.send("handset"); };
 </script>
 </body>
 </html>

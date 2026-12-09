@@ -51,7 +51,10 @@ TALK_OVER = (
     'clearly: "Hello, am I audible?" Then, as soon as they answer, carry on the conversation from where it was (if '
     "you had not given your message yet, give it now)."
 )
-OWNER_TAKES = (f"{NOTE} {{owner}} is picking up the phone now. Tell the caller in one short sentence that {{owner}} "
-               "is coming on the line, then say nothing more.")  # fmt: skip
+OWNER_TAKES = (f"{NOTE} {{owner}} will take this call on their own phone in a moment. Tell the caller "
+               "{owner} will be with them shortly and ask them to stay on the line. Then wait quietly: do not end "
+               "the call. If they speak while waiting, reassure them briefly that {owner} is coming.")  # fmt: skip
+OWNER_LATE = (f"{NOTE} {{owner}} has not picked up yet. Apologise for the wait, tell the caller {{owner}} seems to be "
+              "held up, and offer to take a message.")  # fmt: skip
 OWNER_BUSY = (f"{NOTE} {{owner}} is busy and cannot take the call now. Tell the caller politely that {{owner}} is "
               "currently unavailable, and offer to take a message.")  # fmt: skip
