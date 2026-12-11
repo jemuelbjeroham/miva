@@ -66,7 +66,9 @@ services:
       PHONE_AUDIO__SAMPLE_FILE: /data/sample.wav # sample agent's recording (make phone-audio-sample)
       PHONE_AUDIO__RECORD_CALLS: "true"          # test calls recorded for tuning turn-taking (owner-only WAVs)
       PHONE_AUDIO__RECORD_DIR: /recordings
-    volumes: ["./.miva/phone-audio:/data:ro", "./.miva/phone-audio/recordings:/recordings"]
+      PHONE_AUDIO__CUES_DIR: /data/cues          # call cue recordings (local, .miva/phone-audio/cues)
+    # policies/: the local call cue rules (call_cues.local.yaml, gitignored); the cue's prompt is in the image
+    volumes: ["./.miva/phone-audio:/data:ro", "./.miva/phone-audio/recordings:/recordings", "./policies:/app/policies:ro"]
     depends_on:
       redis: { condition: service_healthy }
       miva-turn: { condition: service_healthy }
@@ -97,7 +99,8 @@ services:
     build: { context: ., dockerfile: apps/voice-agent/Dockerfile }
     command: ["/app/.venv/bin/python", "-m", "miva_voice.phone.sim"]
     env_file: .env                               # PHONE_AUDIO_TOKEN
-    environment: { PORT: "8080" }
+    environment: { PORT: "8080", PHONE_AUDIO__CUES_DIR: /cues }
+    volumes: ["./.miva/phone-audio/cues:/cues:ro"]  # "Play cue": the local cue recordings
     ports: ["8075:8080"]
     depends_on: [miva-wss]
 

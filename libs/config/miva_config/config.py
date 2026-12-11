@@ -456,8 +456,10 @@ class PhoneAudioSettings(BaseModel):
     openai_noise_reduction: Literal["near_field", "far_field"] = "near_field"  # a phone held to the ear
     turn_url: str = "ws://miva-turn:8080/turn"  # miva-turn (compose); unreachable -> Gemini's own VAD for that call
     wss_url: str = "http://localhost:8070"  # how the MCP server and the backend reach miva-wss (HTTP side)
-    owner_name: str = "Jemuel"  # whose desk MIVA answers: "<owner>'s desk, how can I help you?"
-    auto_answer: bool = True  # MIVA answers every incoming call (tool answer_incoming_call, agent phone_caller)
+    owner_name: str = "Jemuel"  # whose phone MIVA answers / calls for: "Hi, this is MIVA, <owner>'s assistant"
+    # MIVA answers incoming calls (tool answer_incoming_call, agent phone_caller). Only the DEFAULT: the owner flips it
+    # at run time (SRE console phone controls / set_auto_answer), kept in Redis; off = calls are left ringing.
+    auto_answer: bool = True
     answer_after_s: float = 1.5  # let it ring this long first
     greet_delay_s: float = 1.0  # incoming: after the call connects, wait this long, then the greeting
     # Silence check, in code: no caller voice for silence_prompt_s while MIVA is quiet -> "Am I audible?"; nothing
@@ -486,6 +488,11 @@ class PhoneAudioSettings(BaseModel):
     # takes the call on the phone (the edge then closes the call's audio). Not picked up within owner_pickup_s:
     # MIVA apologises and offers to take a message.
     owner_pickup_s: float = 45.0
+    # Call cues (miva_voice.phone.cues): a known recording in the caller's audio (an IVR prompt) -> press a key and,
+    # optionally, switch the voice to another (local) prompt. Rules and recordings are local, never committed:
+    # template policies/call_cues.example.yaml. No rules file = no cues.
+    cues_file: Path = REPO_ROOT / "policies" / "call_cues.local.yaml"
+    cues_dir: Path = REPO_ROOT / ".miva" / "phone-audio" / "cues"
     # Test calls: record each call's audio (caller 16 kHz + MIVA 24 kHz WAVs, owner-only) for tuning turn-taking.
     record_calls: bool = False
     record_dir: Path = REPO_ROOT / ".miva" / "phone-audio" / "recordings"

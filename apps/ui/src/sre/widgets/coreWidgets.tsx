@@ -2,7 +2,7 @@
 import { useState } from "react";
 import type { ConversationsProps } from "../../chat/ConversationsPanel";
 import type { SreSnapshot } from "../../contracts";
-import type { MivaActivity, PhoneCalls, PhoneEvents } from "../../state/hooks";
+import type { MivaActivity, PhoneCalls, PhoneControlsState, PhoneEvents } from "../../state/hooks";
 import { age, clockDuration, compactSeconds, countdown, hhmm, initials, plural, signed } from "../../lib/format";
 import { Video } from "../../ui/icons";
 import { CHANNEL_STATE, RISK_LABEL, ROLE_LABEL, SEV_CLASS, SEV_RANK, STATUS_LABEL } from "./labels";
@@ -19,6 +19,8 @@ export interface WidgetCtx {
   phone?: PhoneEvents;
   /** The calls MIVA's caller agent is on (WS /phone/calls/stream); absent: not available on this console. */
   calls?: PhoneCalls;
+  /** The phone's Bluetooth link and MIVA's auto-answer switch (backend /phone/controls); absent: not available. */
+  controls?: PhoneControlsState;
 }
 
 export type ChatsWidgetProps = Omit<ConversationsProps, "heading">;

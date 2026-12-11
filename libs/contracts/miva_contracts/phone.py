@@ -172,3 +172,11 @@ class PhoneStatus(BaseModel):
     calls: list[PhoneCall] = Field(default_factory=list)
     contacts_cached: int = 0
     contacts_refreshed_at: datetime | None = None
+
+
+class PhoneControlRequest(BaseModel):
+    """Backend -> MCP server internal route (POST /internal/phone/controls, bearer MCP_INTERNAL_TOKEN): a person's own
+    phone control on the SRE console. `by` is the signed-in user, from the backend's session, never a model."""
+
+    tool: Literal["phone_status", "connect_bluetooth", "disconnect_bluetooth"]
+    by: str = Field(min_length=1, max_length=120)

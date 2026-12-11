@@ -94,9 +94,21 @@ tools:
   disconnect_bluetooth:    { tier: medium, approver_roles: [playout_sre, shift_lead] }
   # ---- MIVA's caller agent (2026-12-09, agent phone_caller = miva-wss on Gemini Live): its own call only. No
   # approval, by design (it answers and ends calls on its own): answer_incoming_call is chosen in code (every ringing
-  # call, phone_audio.auto_answer), and the call id of end_call is filled by miva-wss from the transport, never the
+  # call while the owner's auto-answer switch is on), and the call id of end_call is filled by miva-wss from the transport, never the
   # model. ask_owner and take_message only notify the console. The kill switch stops them like any tool.
   answer_incoming_call:    { tier: low }
   end_call:                { tier: low }
   ask_owner:               { tier: low }
   take_message:            { tier: low }
+  # A call cue's key (2026-12-10): miva-wss presses ONE key when a known recording (local rule) is heard; the key
+  # comes from that rule, never the model or the audio. One key per call: the cue fires once.
+  press_menu_key:          { tier: low }
+  # A call cue's form (2026-12-10): the voice proposes values; miva-wss checks each one and refuses a submit while
+  # anything required is missing. They only record what the caller said (shown on the console).
+  fill_report:             { tier: low }
+  submit_report:           { tier: low }
+  # The owner's auto-answer switch (2026-12-11, miva-wss): on = MIVA answers incoming calls, off = left ringing.
+  # The SRE console agents' set_auto_answer still waits for the console approval (agent sre: every action). The
+  # console's own switch and Connect / Disconnect buttons are a person's controls (backend + internal route).
+  get_auto_answer:         { tier: read_only }
+  set_auto_answer:         { tier: low }

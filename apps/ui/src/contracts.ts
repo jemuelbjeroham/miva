@@ -728,6 +728,22 @@ export interface PhoneTakenMessage {
 }
 
 /** One phone call MIVA is on. `party`: the contact name or the number masked (never a full number). */
+/** A form filled on a call (a call cue's voice, e.g. an issue report); its fields come from a local rule. */
+export interface PhoneReportField {
+  id: string;
+  label: string;
+  value: string | null;
+  required: boolean;
+  unclear: string | null;
+}
+
+export interface PhoneReport {
+  form: string;
+  title: string;
+  fields: PhoneReportField[];
+  submitted: boolean;
+}
+
 export interface PhoneCallView {
   session_id: string;
   subject: string;
@@ -742,6 +758,7 @@ export interface PhoneCallView {
   messages: PhoneTakenMessage[];
   summary: string | null;
   end_reason: string | null;
+  report: PhoneReport | null;
 }
 
 /** One turn of a call's live transcript; sent again as it grows (same `turn`). */
@@ -765,4 +782,41 @@ export interface PhoneCallFrame {
 export interface CallDeskResult {
   ok: boolean;
   detail: string;
+}
+
+/** libs/contracts console.PhoneBluetooth: the paired phone's link as the phone edge reports it. */
+export interface PhoneBluetooth {
+  paired: boolean;
+  connected: boolean;
+  /** UNTRUSTED: the phone's own Bluetooth name. */
+  phone_name: string | null;
+  /** The phone's hands-free gateway is up: calls can be placed and answered. */
+  telephony: boolean;
+}
+
+/** libs/contracts console.PhoneAutoAnswer: whether MIVA answers incoming calls. */
+export interface PhoneAutoAnswer {
+  enabled: boolean;
+  /** Who last changed it; null = the configured default. */
+  by: string | null;
+  at: string | null;
+}
+
+/** GET /phone/controls (and each control's answer). A part the backend could not reach is null, with its error. */
+export interface PhoneControls {
+  bluetooth: PhoneBluetooth | null;
+  bluetooth_error: string | null;
+  auto_answer: PhoneAutoAnswer | null;
+  auto_answer_error: string | null;
+  detail: string | null;
+}
+
+/** POST /phone/controls/bluetooth (who pressed it comes from the session). */
+export interface PhoneBluetoothAction {
+  action: "connect" | "disconnect";
+}
+
+/** POST /phone/controls/auto-answer (who switched it comes from the session). */
+export interface PhoneAutoAnswerChange {
+  enabled: boolean;
 }

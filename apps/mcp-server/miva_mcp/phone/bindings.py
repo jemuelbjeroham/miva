@@ -3,7 +3,14 @@ tool's validated args and returns a JSON-safe dict (the `ActionResult.output`)."
 
 from __future__ import annotations
 
-from miva_contracts.call_audio import CallBrief, OwnerRequest, TakenMessage
+from miva_contracts.call_audio import (
+    AutoAnswerChange,
+    CallBrief,
+    OwnerRequest,
+    ReportEntry,
+    ReportUpdate,
+    TakenMessage,
+)
 from miva_contracts.events import CloudEvent, event_name
 from miva_contracts.phone import indian_dialable
 
@@ -35,12 +42,17 @@ ANSWER_INCOMING_CALL = "answer_incoming_call"
 END_CALL = "end_call"
 ASK_OWNER = "ask_owner"
 TAKE_MESSAGE = "take_message"
+PRESS_MENU_KEY = "press_menu_key"  # a call cue's key (miva-wss code, never the model)
+FILL_REPORT, SUBMIT_REPORT = "fill_report", "submit_report"  # a call cue's form (miva-wss checks every value)
+# The owner's auto-answer switch (miva-wss): whether MIVA answers incoming calls.
+GET_AUTO_ANSWER, SET_AUTO_ANSWER = "get_auto_answer", "set_auto_answer"
 
 PHONE_TOOLS: frozenset[str] = frozenset({
     PHONE_STATUS, LIST_CALLS, DIAL_NUMBER, DIAL_CONTACT, ANSWER_CALL, HANG_UP, HANG_UP_ALL, PUT_ON_HOLD,
     RELEASE_ON_HOLD, SEND_TONES, GET_MISSEDCALLS, LAST_CALLED, GET_CONTACTS, GET_NUMBER, REFRESH_CONTACTS,
     CONNECT_BLUETOOTH, DISCONNECT_BLUETOOTH, RECENT_EVENTS, RELAY_STATUS,
-    ANSWER_INCOMING_CALL, END_CALL, ASK_OWNER, TAKE_MESSAGE,
+    ANSWER_INCOMING_CALL, END_CALL, ASK_OWNER, TAKE_MESSAGE, PRESS_MENU_KEY, FILL_REPORT, SUBMIT_REPORT,
+    GET_AUTO_ANSWER, SET_AUTO_ANSWER,
 })  # fmt: skip
 
 
@@ -143,6 +155,16 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None, desk: Call
                 raise
             return (await h.hang_up_all()).model_dump(mode="json")
 
+    async def fill_report(session_id: str, entries: list[dict]) -> dict:
+        upd = ReportUpdate(session_id=session_id, entries=[ReportEntry.model_validate(e) for e in entries])
+        return (await _desk(desk).report(upd)).model_dump(mode="json")
+
+    async def submit_report(session_id: str) -> dict:
+        return (await _desk(desk).report(ReportUpdate(session_id=session_id, submit=True))).model_dump(mode="json")
+
+    async def press_menu_key(key: str) -> dict:
+        return (await _handset(handset).send_tones(key)).model_dump(mode="json")
+
     async def ask_owner(session_id: str, reason: str) -> dict:
         req = OwnerRequest(session_id=session_id, reason=reason)
         return (await _desk(desk).owner_request(req)).model_dump(mode="json")
@@ -152,6 +174,13 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None, desk: Call
         msg = TakenMessage(session_id=session_id, message=message, caller_name=caller_name, callback=callback)
         return (await _desk(desk).take_message(msg)).model_dump(mode="json")
 
+    async def get_auto_answer() -> dict:
+        return (await _desk(desk).auto_answer()).model_dump(mode="json")
+
+    async def set_auto_answer(enabled: bool, requested_by: str = "console") -> dict:
+        change = AutoAnswerChange(enabled=enabled, by=requested_by)
+        return (await _desk(desk).set_auto_answer(change)).model_dump(mode="json")
+
     fns = {
         PHONE_STATUS: phone_status, LIST_CALLS: list_calls, DIAL_NUMBER: dial_number, DIAL_CONTACT: dial_contact,
         ANSWER_CALL: answer_call, HANG_UP: hang_up, HANG_UP_ALL: hang_up_all, PUT_ON_HOLD: put_on_hold,
@@ -160,7 +189,8 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None, desk: Call
         REFRESH_CONTACTS: refresh_contacts, CONNECT_BLUETOOTH: connect_bluetooth,
         DISCONNECT_BLUETOOTH: disconnect_bluetooth, RECENT_EVENTS: recent_events, RELAY_STATUS: relay_status,
         ANSWER_INCOMING_CALL: answer_incoming_call, END_CALL: end_call, ASK_OWNER: ask_owner,
-        TAKE_MESSAGE: take_message,
+        TAKE_MESSAGE: take_message, PRESS_MENU_KEY: press_menu_key, FILL_REPORT: fill_report,
+        SUBMIT_REPORT: submit_report, GET_AUTO_ANSWER: get_auto_answer, SET_AUTO_ANSWER: set_auto_answer,
     }  # fmt: skip
     assert set(fns) == PHONE_TOOLS
     for name, fn in fns.items():

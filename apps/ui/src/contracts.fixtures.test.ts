@@ -19,6 +19,7 @@ import { Logger, MemorySink } from "./lib/log";
 import { MockConversations } from "./adapters/mock/mockChat";
 import { MockActivity } from "./adapters/mock/mockActivity";
 import { MockPhoneCalls } from "./adapters/mock/mockPhoneCalls";
+import { MockPhoneControls } from "./adapters/mock/mockPhoneControls";
 import { MockPhoneEvents } from "./adapters/mock/mockPhoneEvents";
 import { MockAuth } from "./adapters/mock/mockAuth";
 
@@ -152,6 +153,12 @@ async function payloads(): Promise<Record<string, unknown>> {
     "activity_stream.json": await activityStream(),
     "phone_events_stream.json": phoneEventsStream(),
     "phone_calls_stream.json": phoneCallsStream(),
+    "phone_controls.json": [
+      await new MockPhoneControls(() => NOW, 0).state(),
+      await new MockPhoneControls(() => NOW, 0).autoAnswer(false),
+      await new MockPhoneControls(() => NOW, 0).bluetooth("disconnect"),
+    ],
+    "phone_control_requests.json": [{ action: "connect" }, { enabled: false }],
   };
 }
 

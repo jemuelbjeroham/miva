@@ -40,7 +40,7 @@ def call_instructions(hello: CallAudioHello, owner: str, brief: CallBrief | None
 
 def opening(hello: CallAudioHello, owner: str) -> str:
     if hello.direction == "incoming":
-        return f'{NOTE} The call is connected. Say exactly: "{owner}\'s desk, how can I help you?" Then listen.'
+        return f'{NOTE} The call is connected. Say only: "Hello?" Then stop and let the caller talk.'
     return f'{NOTE} The call is connected. Say only: "Hello?" Then stop and wait for them to answer.'
 
 
@@ -58,3 +58,15 @@ OWNER_LATE = (f"{NOTE} {{owner}} has not picked up yet. Apologise for the wait, 
               "held up, and offer to take a message.")  # fmt: skip
 OWNER_BUSY = (f"{NOTE} {{owner}} is busy and cannot take the call now. Tell the caller politely that {{owner}} is "
               "currently unavailable, and offer to take a message.")  # fmt: skip
+
+
+def cue_instructions(hello: CallAudioHello, brief: CallBrief | None, party: str) -> str:
+    """THIS CALL for a call cue's voice (its own prompt, local): only what code knows about the call."""
+    lines = ["THIS CALL", f"- The other side: {party}.", f"- Direction: {hello.direction}."]
+    if brief is not None:
+        lines.append(f'- Notes for this call, from the owner: "{brief.message}"')
+    return "\n".join(lines)
+
+
+def cue_opening(text: str | None) -> str:
+    return f"{NOTE} " + (text or 'The call is connected. Say only: "Hello?" Then stop and wait for them to answer.')

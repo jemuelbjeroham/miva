@@ -24,12 +24,19 @@ export class MockPhoneCalls implements PhoneCallsPort {
       status: "ended", started_at: this.iso(-3600), ended_at: this.iso(-3540),
       purpose: "Tell Sam I won't be available for the shift today.", owner_request: null, owner_reply: null,
       messages: [], summary: "MIVA told Sam that the engineer is not available for today's shift; Sam will cover.",
-      end_reason: "miva ended the call",
+      end_reason: "miva ended the call", report: null,
     };
     const live: PhoneCallView = {
       session_id: "PCA-9f8e7d6c5b4a", subject: "call/c-9f8e7d6c5b4a", direction: "incoming", party: "Asha Rao",
       status: "talking", started_at: this.iso(-20), ended_at: null, purpose: null, owner_request: null,
       owner_reply: null, messages: [], summary: null, end_reason: null,
+      report: {
+        form: "example_report", title: "Example report", submitted: false, fields: [
+          { id: "caller_name", label: "Caller name", value: "Asha Rao", required: true, unclear: null },
+          { id: "site", label: "Site", value: null, required: true, unclear: null },
+          { id: "since", label: "Since when", value: "about 10 minutes ago", required: false, unclear: null },
+        ],
+      },
     };
     const line = (turn: number, speaker: "caller" | "miva", text: string): PhoneCallFrame => ({
       type: "line", call: null,
@@ -38,7 +45,7 @@ export class MockPhoneCalls implements PhoneCallsPort {
     return [
       { type: "call", call: earlier, line: null },
       { type: "call", call: live, line: null },
-      line(0, "miva", "Jemuel's desk, how can I help you?"),
+      line(0, "miva", "Hello?"),
       line(1, "caller", "Hi, this is Asha from the NOC. Is Jemuel around? It's about tonight's roster."),
       line(2, "miva", "Please hold on for a moment, I'll check."),
       { type: "call", call: { ...live, status: "waiting_owner", owner_request: "Asha from the NOC, about tonight's roster" }, line: null },

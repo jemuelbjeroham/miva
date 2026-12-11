@@ -213,10 +213,83 @@ class OpenAIBrain:
             await self.manager.__aexit__(None, None, None)
 
 
+# --------------------------------------------------------------------------------------------------- switching
+
+
+class SwitchableBrain:
+    """The call's voice, which code can swap mid-call (a call cue: another prompt takes over). Everything else in the
+    caller agent talks to this one; events() carries on with the new voice when the old one is swapped out."""
+
+    def __init__(self, brain: CallBrain) -> None:
+        self.cur = brain
+        self._swapped = asyncio.Event()
+
+    @property
+    def name(self) -> str:
+        return self.cur.name
+
+    @property
+    def manual(self) -> bool:
+        return self.cur.manual
+
+    async def audio(self, pcm: bytes) -> None:
+        await self.cur.audio(pcm)
+
+    async def say(self, note: str) -> None:
+        await self.cur.say(note)
+
+    async def tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
+        await self.cur.tool_results(results)
+
+    async def switch(self, new: CallBrain) -> None:
+        old, self.cur = self.cur, new
+        self._swapped.set()  # events() moves on now, whether or not the old voice's stream ends on close
+        with contextlib.suppress(Exception):
+            await old.close()
+
+    async def events(self) -> AsyncIterator[BrainEvent]:
+        while True:
+            b, self._swapped = self.cur, asyncio.Event()
+            it = b.events().__aiter__()
+            pending: set[asyncio.Future] = set()
+            try:
+                while True:
+                    nxt = asyncio.ensure_future(it.__anext__())
+                    swap = asyncio.ensure_future(self._swapped.wait())
+                    pending = {nxt, swap}
+                    done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                    swap.cancel()
+                    if nxt not in done:  # swapped: what the old voice still says is dropped
+                        break
+                    pending = set()
+                    try:
+                        ev = nxt.result()
+                    except StopAsyncIteration:
+                        break
+                    except Exception:
+                        if b is self.cur:
+                            raise
+                        break
+                    if b is not self.cur:
+                        break
+                    yield ev
+            finally:
+                for f in pending:  # never leave a read of the old voice behind (cancelled call, swap)
+                    f.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                with contextlib.suppress(Exception):
+                    await it.aclose()  # type: ignore[attr-defined]
+            if b is self.cur:  # it ended by itself, not by a swap
+                return
+
+    async def close(self) -> None:
+        await self.cur.close()
+
+
 # --------------------------------------------------------------------------------------------------- choosing
 
 
-Connector = Callable[[Sequence[ToolSpec], str], Any]  # (tools, instructions) -> awaitable CallBrain
+Connector = Callable[..., Any]  # (tools, instructions, prompt=None) -> awaitable CallBrain
 
 
 class BrainFactory:
@@ -229,11 +302,12 @@ class BrainFactory:
         pa = self.cfg.phone_audio
         return [pa.voice] + ([pa.voice_fallback] if pa.voice_fallback not in ("none", pa.voice) else [])
 
-    async def connect(self, tools: Sequence[ToolSpec], instructions: str) -> CallBrain:
+    async def connect(self, tools: Sequence[ToolSpec], instructions: str, prompt: str | None = None) -> CallBrain:
+        """`prompt`: the voice prompt (prompts/<prompt>.md); None = phone_audio.prompt (MIVA's)."""
         errors = []
         for name in self.order():
             try:
-                brain = await self.connectors[name](tools, instructions)
+                brain = await self.connectors[name](tools, instructions, prompt=prompt)
                 if errors:
                     log.warning("call voice fell back", extra={"used": name, "failed": errors})
                 return brain
@@ -246,7 +320,7 @@ class BrainFactory:
 def gemini_connector(cfg: Settings, responder: Any, open_turn: Callable[[], Any] | None) -> Connector:
     pa = cfg.phone_audio
 
-    async def connect(tools: Sequence[ToolSpec], instructions: str) -> GeminiBrain:
+    async def connect(tools: Sequence[ToolSpec], instructions: str, prompt: str | None = None) -> GeminiBrain:
         turn = None
         if open_turn is not None:
             try:
@@ -254,7 +328,7 @@ def gemini_connector(cfg: Settings, responder: Any, open_turn: Callable[[], Any]
             except Exception as e:  # noqa: BLE001 - without miva-turn: Gemini's own (phone-tuned) VAD
                 log.warning("miva-turn unreachable: Gemini's own VAD for this call", extra={"error": type(e).__name__})
         try:
-            live = await responder.connect(tools, prompt=pa.prompt, instructions=instructions, vad=pa,
+            live = await responder.connect(tools, prompt=prompt or pa.prompt, instructions=instructions, vad=pa,
                                            model=pa.gemini_model, manual_activity=turn is not None)  # fmt: skip
         except Exception:
             if turn is not None:
@@ -268,7 +342,7 @@ def gemini_connector(cfg: Settings, responder: Any, open_turn: Callable[[], Any]
 def openai_connector(cfg: Settings, client_factory: Callable[[], Any] | None = None) -> Connector:
     pa = cfg.phone_audio
 
-    async def connect(tools: Sequence[ToolSpec], instructions: str) -> OpenAIBrain:
+    async def connect(tools: Sequence[ToolSpec], instructions: str, prompt: str | None = None) -> OpenAIBrain:
         if client_factory is None:
             from openai import AsyncOpenAI
 
@@ -279,7 +353,7 @@ def openai_connector(cfg: Settings, client_factory: Callable[[], Any] | None = N
             client = client_factory()
         manager = client.realtime.connect(model=pa.openai_model)
         conn = await manager.__aenter__()
-        system = load_prompt(pa.prompt) + (f"\n\n{instructions}" if instructions else "")
+        system = load_prompt(prompt or pa.prompt) + (f"\n\n{instructions}" if instructions else "")
         await conn.send({"type": "session.update", "session": openai_session(cfg, tools, system)})
         return OpenAIBrain(conn, manager, pa.in_rate, pa.openai_rate)
 

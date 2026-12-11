@@ -4,6 +4,7 @@
                                          taken (GETDEL) when that number's call connects.
 - memory  `<prefix>:phone:memory:<key>`  the last phone_audio.memory_keep call summaries with that number, newest
                                          first (TTL phone_audio.memory_ttl_days, renewed by each call).
+- auto_answer `<prefix>:phone:auto_answer` the owner's auto-answer switch (AutoAnswerState, no expiry).
 `<key>` is a hash of the normalised number: no phone number appears in a Redis key.
 """
 
@@ -15,7 +16,8 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from miva_config import Settings
-from miva_contracts.call_audio import CallBrief
+from miva_contracts.call_audio import AutoAnswerState, CallBrief
+from miva_contracts.console import PhoneReport
 from miva_contracts.phone import normalise_number
 from pydantic import BaseModel
 
@@ -36,6 +38,19 @@ class CallStore(Protocol):
     async def take_brief(self, number: str) -> CallBrief | None: ...
     async def recall(self, number: str) -> list[CallMemory]: ...
     async def remember(self, number: str, memory: CallMemory) -> None: ...
+    async def save_report(self, report: SavedReport) -> None: ...
+    async def get_auto_answer(self) -> AutoAnswerState | None: ...
+    async def set_auto_answer(self, state: AutoAnswerState) -> None: ...
+
+
+class SavedReport(BaseModel):
+    """A submitted call form, kept (no expiry) beyond the console's call list."""
+
+    session_id: str
+    at: datetime
+    direction: str
+    party: str  # a contact name or the masked number
+    report: PhoneReport
 
 
 class MemoryCallStore:
@@ -43,6 +58,8 @@ class MemoryCallStore:
         self.keep = keep
         self.briefs: dict[str, CallBrief] = {}
         self.memories: dict[str, list[CallMemory]] = {}
+        self.reports: list[SavedReport] = []
+        self.auto_answer: AutoAnswerState | None = None
 
     async def put_brief(self, brief: CallBrief) -> None:
         self.briefs[number_key(brief.number)] = brief
@@ -56,6 +73,15 @@ class MemoryCallStore:
     async def remember(self, number: str, memory: CallMemory) -> None:
         k = number_key(number)
         self.memories[k] = [memory, *self.memories.get(k, [])][: self.keep]
+
+    async def save_report(self, report: SavedReport) -> None:
+        self.reports.insert(0, report)
+
+    async def get_auto_answer(self) -> AutoAnswerState | None:
+        return self.auto_answer
+
+    async def set_auto_answer(self, state: AutoAnswerState) -> None:
+        self.auto_answer = state
 
 
 class RedisCallStore:
@@ -85,6 +111,17 @@ class RedisCallStore:
         pipe.ltrim(k, 0, self.keep - 1)
         pipe.expire(k, self.ttl)
         await pipe.execute()
+
+    async def save_report(self, report: SavedReport) -> None:
+        """Newest first, no expiry (Redis persists to disk); one entry per submit (re-confirmed: saved again)."""
+        await self.r.lpush(f"{self.prefix}:reports", report.model_dump_json())
+
+    async def get_auto_answer(self) -> AutoAnswerState | None:
+        raw = await self.r.get(f"{self.prefix}:auto_answer")
+        return AutoAnswerState.model_validate_json(raw) if raw else None
+
+    async def set_auto_answer(self, state: AutoAnswerState) -> None:
+        await self.r.set(f"{self.prefix}:auto_answer", state.model_dump_json())
 
     async def aclose(self) -> None:
         await self.r.aclose()

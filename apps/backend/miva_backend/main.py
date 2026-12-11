@@ -53,6 +53,9 @@ Remediation, handoff and the live view (SRE console):
 - GET  /phone/calls                     -> PhoneCallFeed: the latest calls MIVA was on, with their transcripts
 - WS   /phone/calls/stream              -> PhoneCallFrame: each call's state and transcript turns as they change
 - POST /phone/calls/{id}/owner-reply    PhoneOwnerDecision (Take / Busy) -> miva-wss, as the signed-in user
+- GET  /phone/controls                  PhoneControls: the phone's Bluetooth link + MIVA's auto-answer switch
+- POST /phone/controls/bluetooth        PhoneBluetoothAction (connect / disconnect), as the signed-in user
+- POST /phone/controls/auto-answer      PhoneAutoAnswerChange (on / off) -> miva-wss, as the signed-in user
 - POST /sre/executor/approvals/{token}  <- Approve / Reject an executor action from the console's live view
                                            (only tokens the executor is waiting on; approver = the console seat)
 
@@ -117,8 +120,11 @@ from miva_contracts.console import (
     ConsoleEvent,
     DismissAllResult,
     OperatorSnapshot,
+    PhoneAutoAnswerChange,
+    PhoneBluetoothAction,
     PhoneCallFeed,
     PhoneCallFrame,
+    PhoneControls,
     PhoneEventFeed,
     PhoneEventFrame,
     PhoneOwnerDecision,
@@ -843,6 +849,18 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         log.info("owner replied on a call", extra={"session_id": session_id, "decision": body.decision,
                                                    "ok": res.ok, "by": who.username})  # fmt: skip
         return res
+
+    @app.get("/phone/controls")
+    async def phone_controls(request: Request) -> PhoneControls:
+        return await be(request).phone_controls.state(principal(request).username)
+
+    @app.post("/phone/controls/bluetooth")
+    async def phone_bluetooth(body: PhoneBluetoothAction, request: Request) -> PhoneControls:
+        return await be(request).phone_controls.bluetooth(body.action, principal(request).username)
+
+    @app.post("/phone/controls/auto-answer")
+    async def phone_auto_answer(body: PhoneAutoAnswerChange, request: Request) -> PhoneControls:
+        return await be(request).phone_controls.set_auto_answer(body.enabled, principal(request).username)
 
     @app.websocket("/phone/calls/stream")
     async def phone_calls_stream(ws: WebSocket) -> None:

@@ -3,7 +3,16 @@
 from typing import Protocol
 
 from miva_contracts import CreatedMeeting, CreateMeetingRequest, MeetActionResult, WebSearchResponse
-from miva_contracts.call_audio import CallBrief, CallDeskResult, OwnerRequest, TakenMessage
+from miva_contracts.call_audio import (
+    AutoAnswerChange,
+    AutoAnswerState,
+    CallBrief,
+    CallDeskResult,
+    OwnerRequest,
+    ReportResult,
+    ReportUpdate,
+    TakenMessage,
+)
 from miva_contracts.caller import PhoneCallRequest, PhoneCallResult
 from miva_contracts.events import CloudEvent, KafkaRelayStatus
 from miva_contracts.handoff import HandoffRequest, HandoffResult
@@ -74,6 +83,9 @@ class CallDesk(Protocol):
     async def put_brief(self, brief: CallBrief) -> CallDeskResult: ...
     async def owner_request(self, req: OwnerRequest) -> CallDeskResult: ...
     async def take_message(self, msg: TakenMessage) -> CallDeskResult: ...
+    async def report(self, upd: ReportUpdate) -> ReportResult: ...
+    async def auto_answer(self) -> AutoAnswerState: ...
+    async def set_auto_answer(self, change: AutoAnswerChange) -> AutoAnswerState: ...
 
 
 class Handset(Protocol):

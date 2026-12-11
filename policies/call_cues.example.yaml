@@ -1,0 +1,14 @@
+# Call cues (miva_voice.phone.cues, miva-wss): a known recording heard in the caller's audio -> code presses one key
+# at once and, optionally, MIVA's voice switches to another prompt. The real file is policies/call_cues.local.yaml
+# (gitignored: it names real phone menus); the recordings live in .miva/phone-audio/cues/ (16 kHz mono WAV:
+#   ffmpeg -i cue.mp4 -ac 1 -ar 16000 -sample_fmt s16 .miva/phone-audio/cues/<id>.wav).
+# A rule whose recording or prompt is missing is skipped (logged). Each cue fires at most once per call.
+cues:
+  - id: example_menu              # a name for logs (a-z, 0-9, _)
+    audio: example_menu.wav       # in phone_audio.cues_dir
+    key: "1"                      # the one key pressed when it is heard (0-9 * #)
+    prompt: example_desk.local    # optional: prompts/example_desk.local.md takes over the call (local, gitignored)
+    opening: 'The call is connected. Say only: "Hello?" Then stop and wait for them to answer.'
+    directions: [outgoing]        # incoming / outgoing calls (default: both)
+    match_s: 1.5                  # how much of the cue must be heard first (0.6-4 s): shorter = sooner, less sure
+    threshold: 0.62               # match score (0-1); calibrated: the cue scores 0.7-0.86, other calls at most 0.49

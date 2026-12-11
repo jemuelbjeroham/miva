@@ -108,7 +108,7 @@ describe("sreContext", () => {
     const { sreContext } = await import("./SrePage");
     const { DEFAULT_LAYOUT } = await import("./layout");
     const closed = sreContext(DEFAULT_LAYOUT, "24h", false);
-    expect(closed).toEqual({ console: "sre", range: "24h", widgets: ["kpis", "calls", "bridges", "activity", "incidents", "channels", "phone", "conversations", "trend", "approvals"] });
+    expect(closed).toEqual({ console: "sre", range: "24h", widgets: ["kpis", "calls", "phoneControls", "bridges", "activity", "incidents", "channels", "phone", "conversations", "trend", "approvals"] });
     expect(sreContext(DEFAULT_LAYOUT, "7d", true).widgets?.at(-1)).toBe("notices");
   });
 });

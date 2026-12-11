@@ -56,9 +56,13 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   (voice agent's `miva_voice/phone/`, its own container :8070, bearer `PHONE_AUDIO_TOKEN`, models
   `miva_contracts.call_audio`). Its call agent `live` (default) is MIVA's caller agent on Gemini Live (prompt
   `phone_call` + per-call instructions from `phone/prompting.py`; MCP agent `phone_caller`: answer_incoming_call (code
-  only), end_call, ask_owner, take_message). In code, not prompts: the opening ("Hello?" / "<owner>'s desk"), the
-  "Am I audible?" silence check, auto-answer of incoming calls, the owner's Take / Busy from the console. The SRE
-  console agents get get_number / dial_number (with the message) / hang_up; a dial's brief goes to miva-wss first.
+  only), end_call, ask_owner, take_message). In code, not prompts: the opening ("Hello?" both ways), the
+  "Am I audible?" silence check, auto-answer of incoming calls (the owner's switch, kept in Redis by miva-wss;
+  config `auto_answer` is only its default), the owner's Take / Busy from the console. The SRE console agents get
+  get_number / dial_number (with the message) / hang_up, and the phone controls phone_status / connect_bluetooth /
+  disconnect_bluetooth / get_auto_answer / set_auto_answer; a dial's brief goes to miva-wss first. The SRE console's
+  "Phone controls" widget (backend `/phone/controls`): Connect / Disconnect go to the MCP server's internal route
+  `/internal/phone/controls` as a person's own control (audited, no approval); the auto-answer switch to miva-wss.
   Calls (view + live transcript) go miva-wss -> backend `POST /phone/calls/frames` -> Redis -> `WS /phone/calls/stream`
   (SRE console "Phone calls" widget + "asking for you" banner). After a call: a summary (`models.call_summary`) is kept
   per number in Redis and used only if the caller brings that conversation up.
@@ -66,7 +70,15 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   Silero VAD -> Smart Turn v3 -> `TurnEvent`s (speech_start / speech_end / turn_end / turn_hold) over `WS /turn`.
   miva-wss drives Gemini's turns with them (Gemini's own VAD off), barge-in and the impatience rule (repeated short
   "hello?" bursts -> "am I audible?"). The openai voice bypasses it (its own semantic VAD).
-  Phone simulator (temporary test tool): `make phone-sim` -> http://localhost:8075, a fake call from the browser.
+  Call cues (`miva_voice/phone/cues.py`): a known recording heard in a call (an IVR prompt) -> code presses the rule's
+  one key (MCP `press_menu_key`, code only) and may switch the voice to a local prompt. Rules
+  `policies/call_cues.local.yaml`, prompts `prompts/*.local.md`, recordings `.miva/phone-audio/cues/`: all local,
+  gitignored (template `policies/call_cues.example.yaml`). A rule may carry a form (`phone/forms.py`): the new voice
+  fills it with MCP fill_report / submit_report; code checks every value, says what is still to ask and refuses a
+  submit while anything required is missing; the SRE console shows it; submitted forms are kept in Redis.
+  miva-wss also serves a listen-only tap of any live call.
+  Phone simulator (temporary test tool): `make phone-sim` -> http://localhost:8075, a fake call from the browser
+  (+ play a cue into it, a DTMF tone detector on MIVA's side, "Tap agent's call" to listen in).
 - `apps/ui`: SRE console (`#/sre`) + operator console (`#/operator`, multiview wall) (Vite/React/TS, npm). The only non-uv component.
   All I/O behind ports in `src/adapters/ports.ts`; mock vs live chosen in `src/adapters/index.ts`. Tests: `make ui-test`.
   Console wire models: `libs/contracts/miva_contracts/console.py` <-> `src/contracts.ts`; change both, then `npm run fixtures`.

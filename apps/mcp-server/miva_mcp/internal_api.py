@@ -1,6 +1,8 @@
 """Internal HTTP routes, called only by the backend with `MCP_INTERNAL_TOKEN`.
 
 These are deliberately NOT MCP tools: a model must never be able to approve, cancel or flip the kill switch.
+`/internal/phone/controls` runs a person's own phone control from the SRE console (status, connect, disconnect):
+the tool's function in the registry, audited with who pressed it (from the backend's session).
 The backend resolves the approving `Speaker` from the transport (console seat / Meet participant roster),
 never from model output.
 """
@@ -11,6 +13,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from miva_contracts import ActionResult, Approval
+from miva_contracts.phone import PhoneControlRequest
 from miva_observability import get_logger
 
 from .dispatcher import Dispatcher
@@ -40,6 +43,10 @@ def build_router(dispatcher: Dispatcher, internal_token: str) -> APIRouter:
     @router.post("/incidents/{incident_id}/cancel")
     def cancel(incident_id: str) -> dict:
         return {"cancelled": dispatcher.cancel_all(incident_id)}
+
+    @router.post("/phone/controls")
+    async def phone_control(req: PhoneControlRequest) -> ActionResult:
+        return await dispatcher.run_for_person(req.tool, req.by)
 
     @router.get("/kill-switch")
     def kill_switch_state() -> dict:

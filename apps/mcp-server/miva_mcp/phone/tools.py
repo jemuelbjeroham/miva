@@ -16,6 +16,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from miva_contracts import ActionRequest
+from miva_contracts.call_audio import ReportEntry
 from miva_contracts.phone import indian_dialable, mask
 from miva_observability import get_logger
 from pydantic import AfterValidator, Field
@@ -169,6 +170,19 @@ def register_phone_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, 
     async def disconnect_bluetooth(incident_id: IncidentId) -> dict:
         return await call(p.DISCONNECT_BLUETOOTH, incident_id, {}, "Disconnect the phone from Bluetooth?")
 
+    # ------------------------------------------------------------------------------------------- auto-answer
+    @tool(description="Whether MIVA answers the owner's incoming calls (auto-answer), who last changed it and when. "
+                      "Read-only.")  # fmt: skip
+    async def get_auto_answer(incident_id: IncidentId) -> dict:
+        return await call(p.GET_AUTO_ANSWER, incident_id, {})
+
+    @tool(description="Turn auto-answer on (MIVA answers incoming calls) or off (incoming calls are left ringing for "
+                      "the owner). Needs approval on the console.")  # fmt: skip
+    async def set_auto_answer(incident_id: IncidentId, enabled: bool, requested_by: SeatArg) -> dict:
+        readback = "Turn auto-answer " + ("on: MIVA answers incoming calls?" if enabled else
+                                          "off: incoming calls are left ringing for you?")  # fmt: skip
+        return await call(p.SET_AUTO_ANSWER, incident_id, {"enabled": enabled, "requested_by": requested_by}, readback)
+
     # ------------------------------------------------------------------------------------------- events
     @tool(description="The phone's latest events (calls, link, syncs, failed commands), oldest first. type filters "
                       "by prefix, e.g. 'call.' or 'phone.'. Keypad digits are never shown. Read-only.")  # fmt: skip
@@ -194,6 +208,28 @@ def register_phone_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, 
                       "else (or said bye). The line is hung up after your goodbye has finished playing.")  # fmt: skip
     async def end_call(incident_id: IncidentId, call_id: ClientCallId) -> dict:
         return await call(p.END_CALL, incident_id, {"call_id": call_id})
+
+    @tool(description="Press one menu key on this call (a call cue: miva-wss's code chooses it from its local rule, "
+                      "never the model).")  # fmt: skip
+    async def press_menu_key(
+        incident_id: IncidentId, key: Annotated[str, Field(min_length=1, max_length=1, pattern=r"^[0-9*#]$")]
+    ) -> dict:
+        return await call(p.PRESS_MENU_KEY, incident_id, {"key": key})
+
+    @tool(description="Fill fields of this call's form (listed in your instructions) as soon as you hear them: "
+                      "entries = [{field: <field id>, value: <what the caller said, numbers as digits>}]. The "
+                      "answer says what is still to ask (ask_next), what was unclear, when to read back.")  # fmt: skip
+    async def fill_report(
+        incident_id: IncidentId,
+        entries: Annotated[list[ReportEntry], Field(min_length=1, max_length=20)],
+    ) -> dict:
+        args = {"session_id": incident_id, "entries": [e.model_dump() for e in entries]}
+        return await call(p.FILL_REPORT, incident_id, args)
+
+    @tool(description="Submit this call's form, once it is complete and the caller confirmed your read-back. "
+                      "Refused while anything required is missing.")  # fmt: skip
+    async def submit_report(incident_id: IncidentId) -> dict:
+        return await call(p.SUBMIT_REPORT, incident_id, {"session_id": incident_id})
 
     @tool(description="The caller wants to speak to the owner: tell them to hold on, then call this. The owner is "
                       "notified on the SRE console and answers Take (they pick up the phone) or Busy (take a "

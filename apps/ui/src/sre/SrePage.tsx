@@ -10,6 +10,7 @@ import {
   useConversationList,
   useMivaActivity,
   usePhoneCalls,
+  usePhoneControls,
   usePhoneEvents,
   useLayout,
   useNow,
@@ -96,6 +97,7 @@ export function SrePage() {
   const activity = useMivaActivity();
   const phone = usePhoneEvents();
   const calls = usePhoneCalls();
+  const controls = usePhoneControls();
 
   const decide = useApprovalDecider(adapters.sre);
   const alerts = useAlerts();
@@ -159,7 +161,7 @@ export function SrePage() {
       chat.forget(id);
     },
   };
-  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps, activity, phone, calls } : null;
+  const ctx: WidgetCtx | null = data ? { snap: data, now, decide, chats: chatsProps, activity, phone, calls, controls } : null;
   const head = data ? headline(data) : null;
   const sev1 = data?.incidents.find((i) => i.severity === "SEV1" && i.status !== "closed");
   const suggestions = [

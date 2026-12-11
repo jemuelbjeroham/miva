@@ -2,10 +2,11 @@
  * The phone calls MIVA's caller agent is on: the call now (who, why, its live transcript, messages taken) and the
  * calls before it with their summaries. When a caller asks for the owner, `OwnerNeededBanner` shows across the
  * console with Take (you pick up the phone) and Busy (MIVA says you are unavailable and takes a message).
+ * A form filled on the call (a call cue's voice: e.g. an issue report) shows as it fills, then as submitted.
  * Transcript text is what people said: rendered as text, never as markup. Numbers arrive masked.
  */
 import { useEffect, useRef, useState } from "react";
-import type { PhoneCallStatus, PhoneCallView, PhoneTranscriptLine } from "../../contracts";
+import type { PhoneCallStatus, PhoneCallView, PhoneReport, PhoneTranscriptLine } from "../../contracts";
 import type { PhoneCalls } from "../../state/hooks";
 
 const STATUS: Record<PhoneCallStatus, { label: string; tone: string }> = {
@@ -96,6 +97,32 @@ function Transcript({ lines }: { lines: PhoneTranscriptLine[] }) {
   );
 }
 
+/** A call's form: each field as the caller gave it; required ones still missing are marked. */
+function ReportCard({ report }: { report: PhoneReport }) {
+  return (
+    <section className="pc-report" aria-label={report.title}>
+      <div className="pc-report-head">
+        <b>{report.title}</b>
+        <span className={`pill ${report.submitted ? "tone-ok" : "tone-info"}`}>{report.submitted ? "Submitted" : "Filling"}</span>
+      </div>
+      <dl>
+        {report.fields.map((f) => (
+          <div key={f.id} className={`pc-field${!f.value && f.required ? " pc-missing" : ""}`}>
+            <dt>
+              {f.label}
+              {f.required && <span className="faint">*</span>}
+            </dt>
+            <dd>
+              {f.value ?? <span className="faint">{f.required ? "needed" : "—"}</span>}
+              {f.unclear && <span className="small muted"> · unclear: {f.unclear}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function CallNow({ call, lines, reply }: { call: PhoneCallView; lines: PhoneTranscriptLine[]; reply: PhoneCalls["reply"] }) {
   const s = STATUS[call.status];
   return (
@@ -119,6 +146,7 @@ function CallNow({ call, lines, reply }: { call: PhoneCallView; lines: PhoneTran
         </p>
       )}
       <Transcript lines={lines} />
+      {call.report && <ReportCard report={call.report} />}
       {call.messages.length > 0 && (
         <ul className="pc-messages small">
           {call.messages.map((m, i) => (
@@ -149,8 +177,15 @@ export function PhoneCallsWidget({ calls, lines, link, reply }: PhoneCalls) {
                 <b>{c.party}</b>
                 <span className="muted small"> · {c.direction}</span>
                 {c.messages.length > 0 && <span className="pill tone-warn">{c.messages.length} message{c.messages.length > 1 ? "s" : ""}</span>}
+                {c.report && <span className={`pill ${c.report.submitted ? "tone-ok" : "tone-warn"}`}>{c.report.submitted ? c.report.title : `${c.report.title}: not confirmed`}</span>}
               </span>
               <span className="small muted pc-summary">{c.summary ?? c.end_reason ?? ""}</span>
+              {c.report && (
+                <details className="pc-report-past">
+                  <summary className="small">Show the form</summary>
+                  <ReportCard report={c.report} />
+                </details>
+              )}
             </li>
           ))}
         </ul>

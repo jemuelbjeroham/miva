@@ -1,9 +1,11 @@
-"""Incoming calls: MIVA answers the owner's phone (phone_audio.auto_answer).
+"""Incoming calls: MIVA answers the owner's phone while auto-answer is on (the owner's switch, auto_answer.py;
+phone_audio.auto_answer is its default).
 
 Follows the phone edge's live call events (`GET /events?types=call.`, bearer PHONE_EDGE_TOKEN, SSE): on
 `call.incoming` it lets the phone ring phone_audio.answer_after_s, then calls the caller agent's MCP tool
-answer_incoming_call (agent phone_caller, through the dispatcher) for that call. Deciding to answer is code, not a
-model. The call then goes active and the edge opens its audio socket: the caller agent takes it from there.
+answer_incoming_call (agent phone_caller, through the dispatcher) for that call, if auto-answer is still on then
+(off: the call is left ringing for the owner). Deciding to answer is code, not a model. The call then goes active
+and the edge opens its audio socket: the caller agent takes it from there.
 A second call while one is up (`call.waiting`) is never answered by MIVA.
 """
 
@@ -59,8 +61,11 @@ class IncomingDesk:
         *,
         answer_after_s: float = 1.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        enabled: Callable[[], Awaitable[bool]] | None = None,  # the auto-answer switch; None = always on
     ) -> None:
         self.events, self.toolbox, self.answer_after_s, self.sleep = events, toolbox, answer_after_s, sleep
+        self.enabled = enabled
+        self.left_ringing: list[str] = []
         self.ringing: dict[str, asyncio.Task] = {}
         self.answered: list[str] = []
 
@@ -75,6 +80,10 @@ class IncomingDesk:
     async def _answer(self, ev: CloudEvent) -> None:
         line = str((ev.data or {}).get("line") or "")
         await self.sleep(self.answer_after_s)
+        if self.enabled is not None and not await self.enabled():  # checked as it would answer: a flip counts
+            self.left_ringing.append(ev.subject)
+            log.info("incoming call: auto-answer is off, left ringing", extra={"subject": ev.subject})
+            return
         box = self.toolbox(f"incoming:{ev.subject.rsplit('/', 1)[-1]}")
         try:
             res = await box.call_raw(ToolCall("answer", ANSWER, {"call_id": line}))

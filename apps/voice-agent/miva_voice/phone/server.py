@@ -10,6 +10,9 @@ HTTP (same bearer; the MCP server's tools and the backend):
 - POST /phone/calls/{session_id}/owner-request OwnerRequest: the caller wants the owner (tool ask_owner)
 - POST /phone/calls/{session_id}/messages      TakenMessage: a message for the owner (tool take_message)
 - POST /phone/calls/{session_id}/owner-reply   OwnerReply: the owner's Take / Busy from the SRE console
+- POST /phone/calls/{session_id}/report        ReportUpdate: fill / submit the call's form (fill_report, submit_report)
+- GET  /phone/calls/live                       LiveCalls: the calls on now (party masked)
+- WS   /phone/calls/{session_id}/listen        listen in on one call (both sides; never takes audio in)
 - GET  /healthz                                up, the agent, how many calls are connected (no call data)
 """
 
@@ -27,26 +30,38 @@ from dataclasses import dataclass, field
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from miva_config import Settings
 from miva_contracts.call_audio import (
+    AUTO_ANSWER_PATH,
     CALL_AUDIO_PATH,
+    LIVE_CALLS_PATH,
+    TAP_CALLER,
+    TAP_MIVA,
+    AutoAnswerChange,
+    AutoAnswerState,
     CallAudioEnd,
     CallAudioFlush,
     CallAudioHello,
     CallAudioReady,
     CallBrief,
     CallDeskResult,
+    LiveCall,
+    LiveCalls,
     OwnerReply,
     OwnerRequest,
+    ReportResult,
+    ReportUpdate,
     TakenMessage,
+    TapHello,
     parse_control,
 )
 from miva_contracts.phone import mask
 from pydantic import ValidationError
 
 from .agents import CallAgent
+from .auto_answer import AutoAnswerSwitch
 from .recorder import CallRecorder
 from .reporter import CallReporter, MemoryReporter
-from .session import CallSession
-from .store import CallStore, MemoryCallStore
+from .session import CallSession, now
+from .store import CallStore, MemoryCallStore, SavedReport
 
 log = logging.getLogger(__name__)
 POLICY_VIOLATION = 1008
@@ -59,11 +74,37 @@ class PhoneDeps:
     reporter: CallReporter = field(default_factory=MemoryReporter)
     background: list[Callable[[], Awaitable[None]]] = field(default_factory=list)  # e.g. the incoming desk
     closers: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    auto_answer: AutoAnswerSwitch | None = None  # None: a switch on `store`, defaulting to phone_audio.auto_answer
+
+
+class Taps:
+    """Listeners on a call (listen only). Each gets its own small queue; a slow listener loses audio, never the call."""
+
+    def __init__(self) -> None:
+        self.by_call: dict[str, set[asyncio.Queue]] = {}
+
+    def add(self, session_id: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=400)
+        self.by_call.setdefault(session_id, set()).add(q)
+        return q
+
+    def remove(self, session_id: str, q: asyncio.Queue) -> None:
+        self.by_call.get(session_id, set()).discard(q)
+
+    def push(self, session_id: str, item: bytes | str | None) -> None:
+        for q in self.by_call.get(session_id, ()):
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(item)
+
+    def close(self, session_id: str) -> None:
+        self.push(session_id, None)
+        self.by_call.pop(session_id, None)
 
 
 class _Output:
-    def __init__(self, ws: WebSocket, recorder: CallRecorder | None = None) -> None:
-        self.ws, self.recorder = ws, recorder
+    def __init__(self, ws: WebSocket, recorder: CallRecorder | None = None,
+                 tap: Callable[[bytes | str], None] | None = None) -> None:  # fmt: skip
+        self.ws, self.recorder, self.tap = ws, recorder, tap
         self.bytes = self.flushes = 0
 
     async def send_pcm(self, pcm: bytes) -> None:
@@ -71,16 +112,22 @@ class _Output:
         self.bytes += len(pcm)
         if self.recorder is not None:
             self.recorder.miva(pcm)
+        if self.tap is not None:
+            self.tap(bytes([TAP_MIVA]) + pcm)
 
     async def flush(self) -> None:
         await self.ws.send_text(CallAudioFlush().model_dump_json())
         self.flushes += 1
+        if self.tap is not None:
+            self.tap(CallAudioFlush().model_dump_json())
 
 
 def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
     pa = cfg.phone_audio
     token = cfg.phone_audio_token.get_secret_value() if cfg.phone_audio_token else ""
     sessions: dict[str, CallSession] = {}
+    taps = Taps()
+    switch = deps.auto_answer or AutoAnswerSwitch(deps.store, pa.auto_answer)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -136,6 +183,74 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
         log.info("owner replied on a call", extra={"session_id": session_id, "decision": reply.decision})
         return CallDeskResult(ok=True, detail=reply.decision)
 
+    @app.post("/phone/calls/{session_id}/report", dependencies=[Depends(bearer)])
+    async def report(session_id: str, upd: ReportUpdate) -> ReportResult:
+        session = session_of(session_id)
+        res = session.report(upd)
+        log.info("call form", extra={"session_id": session_id, "fields": [e.field for e in upd.entries],
+                 "submit": upd.submit, "complete": res.complete, "submitted": res.submitted})  # fmt: skip
+        if upd.submit and res.ok and res.submitted and session.view.report is not None:
+            await deps.store.save_report(SavedReport(session_id=session_id, at=now(), direction=session.view.direction,
+                                                     party=session.view.party, report=session.view.report))  # fmt: skip
+        return res
+
+    @app.get(AUTO_ANSWER_PATH, dependencies=[Depends(bearer)])
+    async def auto_answer() -> AutoAnswerState:
+        return await switch.state()
+
+    @app.post(AUTO_ANSWER_PATH, dependencies=[Depends(bearer)])
+    async def set_auto_answer(change: AutoAnswerChange) -> AutoAnswerState:
+        return await switch.set(change)
+
+    @app.get(LIVE_CALLS_PATH, dependencies=[Depends(bearer)])
+    def live_calls() -> LiveCalls:
+        return LiveCalls(calls=[LiveCall(session_id=s.session_id, direction=s.view.direction, party=s.view.party,
+                                         started_at=s.view.started_at, status=s.view.status,
+                                         simulated=s.hello.simulated) for s in sessions.values()])  # fmt: skip
+
+    @app.websocket("/phone/calls/{session_id}/listen")
+    async def listen(ws: WebSocket, session_id: str) -> None:
+        given = ws.headers.get("authorization", "")
+        if not token or not secrets.compare_digest(given, f"Bearer {token}"):
+            await ws.close(code=POLICY_VIOLATION)
+            return
+        session = sessions.get(session_id)
+        if session is None:
+            await ws.close(code=POLICY_VIOLATION, reason="no such call")
+            return
+        await ws.accept()
+        q = taps.add(session_id)
+        log.info("call tap opened", extra={"session_id": session_id})
+        hello = TapHello(session_id=session_id, in_rate=session.hello.in_rate, out_rate=session.hello.out_rate)
+        await ws.send_text(hello.model_dump_json())
+
+        async def drain() -> None:  # listen only: whatever the listener sends is ignored; it closing ends the tap
+            while (await ws.receive())["type"] != "websocket.disconnect":
+                pass
+
+        reader = asyncio.create_task(drain())
+        try:
+            while not reader.done():
+                get = asyncio.create_task(q.get())
+                done, _ = await asyncio.wait({get, reader}, return_when=asyncio.FIRST_COMPLETED)
+                if get not in done:
+                    get.cancel()
+                    break
+                item = get.result()
+                if item is None:
+                    await ws.send_text(CallAudioEnd(reason="call ended").model_dump_json())
+                    break
+                await (ws.send_bytes(item) if isinstance(item, bytes) else ws.send_text(item))
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+            taps.remove(session_id, q)
+            with contextlib.suppress(Exception):
+                await ws.close()
+            log.info("call tap closed", extra={"session_id": session_id})
+
     @app.websocket(CALL_AUDIO_PATH)
     async def call_audio(ws: WebSocket) -> None:
         given = ws.headers.get("authorization", "")
@@ -167,7 +282,7 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
         rec = (
             CallRecorder(pa.record_dir, session.session_id, hello.in_rate, hello.out_rate) if pa.record_calls else None
         )
-        out = _Output(ws, rec)
+        out = _Output(ws, rec, tap=lambda item: taps.push(session.session_id, item))
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)  # ~10 s of 20 ms frames
         state = {"frames": 0, "dropped": 0, "ended_by": "edge"}
 
@@ -185,6 +300,7 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
                         state["frames"] += 1
                         if rec is not None:
                             rec.caller(data)
+                        taps.push(session.session_id, bytes([TAP_CALLER]) + data)
                         if queue.full():  # the agent is behind: drop the oldest audio, never block the socket
                             queue.get_nowait()
                             state["dropped"] += 1
@@ -228,6 +344,7 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
                 t.cancel()
             await asyncio.gather(read, run, return_exceptions=True)
             sessions.pop(session.session_id, None)
+            taps.close(session.session_id)
             if rec is not None:
                 with contextlib.suppress(Exception):
                     saved = await rec.save()

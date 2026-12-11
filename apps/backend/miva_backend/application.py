@@ -79,6 +79,7 @@ from .operator.oncall import OnCallPager, OnCallRoster
 from .orchestrator.controller import Budgets, IncidentController, SignalOutcome
 from .orchestrator.handoff import HandoffDesk
 from .orchestrator.policy import Policy
+from .phone_calls.controls import PhoneControlsDesk
 from .phone_calls.owner import OwnerReplies
 from .phone_calls.store import MemoryPhoneCallStore, PhoneCallStore, RedisPhoneCallStore
 from .phone_events.store import MemoryPhoneEventStore, PhoneEventStore, RedisPhoneEventStore
@@ -138,6 +139,7 @@ class BackendApp:
         history: Any = _UNSET,  # IncidentHistory | None (None: no durable history)
         graph: Any = _UNSET,  # GraphClient | None (None: no Neo4j)
         topology_source: TopologySource | None = None,  # default: the simulator's inventory
+        phone_controls: PhoneControlsDesk | None = None,  # default: the MCP internal route + miva-wss over HTTP
         clock: Callable[[], datetime] = utcnow,
         background: bool = True,
     ) -> None:
@@ -147,6 +149,7 @@ class BackendApp:
         self.incidents_override = incidents
         self.matcher_override = matcher
         self.approvals_override = approvals
+        self.phone_controls_override = phone_controls
         self.conversations_override = conversations
         self.executor_tools_override, self.activity_override = executor_tools, activity
         self.multiviewer_override = multiviewer
@@ -354,6 +357,8 @@ class BackendApp:
         self.phone_calls = self._phone_calls()  # the caller agent's calls: live transcript, owner requests
         self.owner_replies = OwnerReplies(self.cfg)  # the owner's Take / Busy -> miva-wss
         self._closers.append(self.owner_replies.aclose)
+        self.phone_controls = self.phone_controls_override or PhoneControlsDesk(self.cfg)  # Bluetooth + auto-answer
+        self._closers.append(self.phone_controls.aclose)
 
         self.alerts = AlertNotifier(self.store, self.bus)
         self.meeting = MeetingManager(

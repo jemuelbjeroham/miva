@@ -25,3 +25,7 @@ sim/broadcast-simulator/media/.live/
 policies/people.local.yaml
 # Real phone numbers for the caller agent (template: policies/phone_directory.example.yaml)
 policies/phone_directory.yaml
+# Call cues (IVR recordings -> a key + a voice prompt) and their prompts: local only (template
+# policies/call_cues.example.yaml). The recordings live in .miva/phone-audio/cues/.
+policies/call_cues.local.yaml
+apps/voice-agent/miva_voice/prompts/*.local.md

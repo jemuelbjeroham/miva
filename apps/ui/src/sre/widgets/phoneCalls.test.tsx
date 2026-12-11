@@ -34,6 +34,21 @@ describe("phone calls", () => {
     expect(screen.getAllByText("MIVA").length).toBeGreaterThan(0);
   });
 
+  it("shows the call's form as it fills: values, what is still needed, then submitted", () => {
+    const feed = played();
+    const { rerender } = render(<PhoneCallsWidget {...feed} link="live" reply={vi.fn()} />);
+    expect(screen.getByText("Example report")).toBeTruthy();
+    expect(screen.getByText("Filling")).toBeTruthy();
+    expect(screen.getByText("about 10 minutes ago")).toBeTruthy();
+    expect(screen.getByText("needed")).toBeTruthy();
+    const report = feed.calls[0].report!;
+    const done = { ...report, submitted: true, fields: report.fields.map((f) => ({ ...f, value: f.value ?? "North" })) };
+    const calls = feed.calls.map((c, i) => (i === 0 ? { ...c, report: done } : c));
+    rerender(<PhoneCallsWidget calls={calls} lines={feed.lines} link="live" reply={vi.fn()} />);
+    expect(screen.getByText("Submitted")).toBeTruthy();
+    expect(screen.queryByText("needed")).toBeNull();
+  });
+
   it("asks the owner across the console; Take and Busy go to MIVA and errors show", async () => {
     const feed = played();
     const reply = vi.fn().mockResolvedValueOnce("").mockResolvedValueOnce("that call has ended");

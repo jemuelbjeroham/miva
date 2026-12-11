@@ -5,6 +5,7 @@ and the incoming-call desk. Concrete classes are chosen only here.
 phone_audio.voice names ("gemini": with miva-turn's turn-taking; "openai": OpenAI Realtime's own), falling back to
 phone_audio.voice_fallback at the start of a call.
 `sample`: a fixed recording, no model.
+Call cues (local rules, phone_audio.cues_file) are loaded once here.
 """
 
 from __future__ import annotations
@@ -13,9 +14,12 @@ from fastapi import FastAPI
 from miva_config import Settings
 
 from ..conversation.tools import McpToolbox
+from ..prompts import PROMPTS_DIR
 from .agents import SampleCallAgent
+from .auto_answer import AutoAnswerSwitch
 from .brains import BrainFactory, gemini_connector, openai_connector
 from .caller import CallerAgent
+from .cues import CueBook
 from .incoming import IncomingDesk, follow_call_events
 from .reporter import HttpCallReporter
 from .server import PhoneDeps, create_app
@@ -42,18 +46,22 @@ def build_app(cfg: Settings) -> FastAPI:
         })  # fmt: skip
         summarizer = ModelSummarizer(cfg)
 
+        cues = CueBook.load(pa.cues_file, pa.cues_dir, PROMPTS_DIR)  # at start-up, before any call (file reads)
+
         def agent():
-            return CallerAgent(cfg, brains, store, summarizer, toolbox)
+            return CallerAgent(cfg, brains, store, summarizer, toolbox, cues=cues)
     else:
 
         def agent():
             return SampleCallAgent(cfg)
 
-    deps = PhoneDeps(agent=agent, store=store, reporter=reporter, closers=[reporter.aclose, store.aclose])
+    switch = AutoAnswerSwitch(store, pa.auto_answer)  # the owner's switch; the config is its default
+    deps = PhoneDeps(agent=agent, store=store, reporter=reporter, closers=[reporter.aclose, store.aclose],
+                     auto_answer=switch)  # fmt: skip
     deps.background.append(reporter.run)
-    if pa.auto_answer and cfg.phone_edge_token is not None:
+    if cfg.phone_edge_token is not None:  # follows ringing calls; answers only while the switch is on
         edge_token = cfg.phone_edge_token.get_secret_value()
         desk = IncomingDesk(lambda: follow_call_events(cfg.phone_edge_url, edge_token), toolbox,
-                            answer_after_s=pa.answer_after_s)  # fmt: skip
+                            answer_after_s=pa.answer_after_s, enabled=switch.enabled)  # fmt: skip
         deps.background.append(desk.run)
     return create_app(cfg, deps)

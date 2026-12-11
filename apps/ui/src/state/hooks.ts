@@ -9,6 +9,7 @@ import type {
   PendingAction,
   PhoneCallFrame,
   PhoneCallView,
+  PhoneControls,
   PhoneEventFrame,
   PhoneEventItem,
   PhoneTranscriptLine,
@@ -771,4 +772,82 @@ export function usePhoneCalls(keep = 10): PhoneCalls {
     [phoneCalls, log],
   );
   return { ...feed, link, reply };
+}
+
+// ------------------------------------------------------------------ phone controls (Bluetooth + auto-answer)
+export type PhoneControlPending = "connect" | "disconnect" | "auto_answer" | null;
+
+export interface PhoneControlsState {
+  /** The latest state; null until the first answer. */
+  controls: PhoneControls | null;
+  /** The backend itself could not be reached ("" when fine). */
+  error: string;
+  /** The control in flight (its buttons are disabled meanwhile). */
+  pending: PhoneControlPending;
+  bluetooth: (action: "connect" | "disconnect") => Promise<void>;
+  setAutoAnswer: (enabled: boolean) => Promise<void>;
+}
+
+/** Polls GET /phone/controls every `pollMs`; a control's answer replaces the state at once. */
+export function usePhoneControls(pollMs = 5000): PhoneControlsState {
+  const { phoneControls } = useAdapters();
+  const log = useLog();
+  const [controls, setControls] = useState<PhoneControls | null>(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<PhoneControlPending>(null);
+  const busy = useRef(false); // a poll that lands mid-control would show the state from before it
+
+  useEffect(() => {
+    let alive = true;
+    let ctrl: AbortController | null = null;
+    const poll = async () => {
+      if (busy.current) return;
+      ctrl = new AbortController();
+      try {
+        const c = await phoneControls.state(ctrl.signal);
+        if (alive && !busy.current) {
+          setControls(c);
+          setError("");
+        }
+      } catch (e) {
+        if (alive && !ctrl.signal.aborted) setError(errorMessage(e));
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), pollMs);
+    return () => {
+      alive = false;
+      ctrl?.abort();
+      clearInterval(id);
+    };
+  }, [phoneControls, pollMs]);
+
+  const run = useCallback(
+    async (what: Exclude<PhoneControlPending, null>, act: () => Promise<PhoneControls>, fields: Record<string, unknown>) => {
+      busy.current = true;
+      setPending(what);
+      try {
+        const c = await act();
+        setControls(c);
+        setError("");
+        log.info("phone.control", { control: what, ...fields, detail: c.detail });
+      } catch (e) {
+        setError(errorMessage(e));
+        log.warn("phone.control_failed", { control: what, ...fields, error: errorMessage(e) });
+      } finally {
+        busy.current = false;
+        setPending(null);
+      }
+    },
+    [log],
+  );
+  const bluetooth = useCallback(
+    (action: "connect" | "disconnect") => run(action, () => phoneControls.bluetooth(action), { action }),
+    [run, phoneControls],
+  );
+  const setAutoAnswer = useCallback(
+    (enabled: boolean) => run("auto_answer", () => phoneControls.autoAnswer(enabled), { enabled }),
+    [run, phoneControls],
+  );
+  return { controls, error, pending, bluetooth, setAutoAnswer };
 }

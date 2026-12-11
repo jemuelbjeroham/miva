@@ -14,7 +14,8 @@
       "owner_reply": null,
       "messages": [],
       "summary": "MIVA told Sam that the engineer is not available for today's shift; Sam will cover.",
-      "end_reason": "miva ended the call"
+      "end_reason": "miva ended the call",
+      "report": null
     },
     "line": null
   },
@@ -33,7 +34,35 @@
       "owner_reply": null,
       "messages": [],
       "summary": null,
-      "end_reason": null
+      "end_reason": null,
+      "report": {
+        "form": "example_report",
+        "title": "Example report",
+        "submitted": false,
+        "fields": [
+          {
+            "id": "caller_name",
+            "label": "Caller name",
+            "value": "Asha Rao",
+            "required": true,
+            "unclear": null
+          },
+          {
+            "id": "site",
+            "label": "Site",
+            "value": null,
+            "required": true,
+            "unclear": null
+          },
+          {
+            "id": "since",
+            "label": "Since when",
+            "value": "about 10 minutes ago",
+            "required": false,
+            "unclear": null
+          }
+        ]
+      }
     },
     "line": null
   },
@@ -44,7 +73,7 @@
       "session_id": "PCA-9f8e7d6c5b4a",
       "turn": 0,
       "speaker": "miva",
-      "text": "Jemuel's desk, how can I help you?",
+      "text": "Hello?",
       "at": "2026-11-29T22:03:40.000Z",
       "final": true
     }
@@ -88,7 +117,35 @@
       "owner_reply": null,
       "messages": [],
       "summary": null,
-      "end_reason": null
+      "end_reason": null,
+      "report": {
+        "form": "example_report",
+        "title": "Example report",
+        "submitted": false,
+        "fields": [
+          {
+            "id": "caller_name",
+            "label": "Caller name",
+            "value": "Asha Rao",
+            "required": true,
+            "unclear": null
+          },
+          {
+            "id": "site",
+            "label": "Site",
+            "value": null,
+            "required": true,
+            "unclear": null
+          },
+          {
+            "id": "since",
+            "label": "Since when",
+            "value": "about 10 minutes ago",
+            "required": false,
+            "unclear": null
+          }
+        ]
+      }
     },
     "line": null
   }

@@ -1,0 +1,50 @@
+[
+  {
+    "bluetooth": {
+      "paired": true,
+      "connected": true,
+      "phone_name": "Sample Phone",
+      "telephony": true
+    },
+    "bluetooth_error": null,
+    "auto_answer": {
+      "enabled": true,
+      "by": null,
+      "at": null
+    },
+    "auto_answer_error": null,
+    "detail": null
+  },
+  {
+    "bluetooth": {
+      "paired": true,
+      "connected": true,
+      "phone_name": "Sample Phone",
+      "telephony": true
+    },
+    "bluetooth_error": null,
+    "auto_answer": {
+      "enabled": false,
+      "by": "you",
+      "at": "2026-11-29T22:04:00.000Z"
+    },
+    "auto_answer_error": null,
+    "detail": "auto-answer off"
+  },
+  {
+    "bluetooth": {
+      "paired": true,
+      "connected": false,
+      "phone_name": null,
+      "telephony": false
+    },
+    "bluetooth_error": null,
+    "auto_answer": {
+      "enabled": true,
+      "by": null,
+      "at": null
+    },
+    "auto_answer_error": null,
+    "detail": "disconnected"
+  }
+]

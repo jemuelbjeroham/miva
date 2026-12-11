@@ -6,6 +6,7 @@ import type {
   ActivityItem,
   CallDeskResult,
   PhoneCallFrame,
+  PhoneControls,
   PhoneEventFrame,
   ChatContext,
   ChatEvent,
@@ -166,6 +167,16 @@ export interface PhoneCallsPort {
   reply(sessionId: string, decision: "take" | "busy"): Promise<CallDeskResult>;
 }
 
+/**
+ * The SRE console's phone controls (backend /phone/controls): the paired phone's Bluetooth link (connect /
+ * disconnect, as the signed-in user) and MIVA's auto-answer switch. Each control answers with the fresh state.
+ */
+export interface PhoneControlsPort {
+  state(signal?: AbortSignal): Promise<PhoneControls>;
+  bluetooth(action: "connect" | "disconnect"): Promise<PhoneControls>;
+  autoAnswer(enabled: boolean): Promise<PhoneControls>;
+}
+
 // ------------------------------------------------------------------ sign-in and user management
 export interface AuthPort {
   config(signal?: AbortSignal): Promise<AuthConfig>;
@@ -257,6 +268,7 @@ export interface Adapters {
   /** The paired phone's events (follows the voice source in sample mode, like activity). */
   phoneEvents: PhoneEventsStream;
   phoneCalls: PhoneCallsPort;
+  phoneControls: PhoneControlsPort;
   /** Structured logs (UiLogRecord). Pages and hooks log through it; the live adapters log HTTP/WS. */
   log: Logger;
   /** Sign-in, the session, and the admin's user management. */

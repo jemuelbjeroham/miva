@@ -81,6 +81,15 @@ class Dispatcher:
         with bind_context(incident_id=req.incident_id):
             return await self._run(req)
 
+    async def run_for_person(self, tool: str, by: str, args: dict | None = None) -> ActionResult:
+        """A person's own control on the SRE console (the phone controls' Connect / Disconnect): the person pressing
+        it is the approval, so nothing waits for one. Reachable only through the internal route (never a model);
+        audited with who pressed it. The kill switch stops MIVA's actions, not a person's own button."""
+        req = ActionRequest(incident_id="console:phone-controls", tool=tool, args=args or {}, requested_by="person")
+        self.audit.record("person", req.model_dump(mode="json") | {"by": by})
+        log.info("person's control", extra={"tool": tool, "by": by})
+        return await self._run(req)
+
     def reject(self, token: str, by: str) -> bool:
         """A person rejected the action: the token is dropped and nothing runs. False if it was unknown."""
         p = self.approvals.discard(token)

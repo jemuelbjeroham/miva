@@ -9,7 +9,7 @@ import pytest
 from mcp import Client
 from miva_config import Settings
 from miva_contracts import Approval, Speaker, SpeakerTrust
-from miva_contracts.call_audio import CallDeskResult
+from miva_contracts.call_audio import AutoAnswerState, CallDeskResult, ReportResult
 from miva_contracts.events import CloudEvent, KafkaRelayStatus
 from miva_contracts.phone import (
     BluetoothState,
@@ -34,7 +34,7 @@ from miva_mcp.phone import bindings as p
 
 POLICY_DIR = Settings(_env_file=None).policy_dir
 READS = {p.PHONE_STATUS, p.LIST_CALLS, p.GET_MISSEDCALLS, p.LAST_CALLED, p.GET_CONTACTS, p.GET_NUMBER,
-         p.RECENT_EVENTS, p.RELAY_STATUS}  # fmt: skip
+         p.RECENT_EVENTS, p.RELAY_STATUS, p.GET_AUTO_ANSWER}  # fmt: skip
 CALL_ACTIONS = {p.DIAL_NUMBER, p.DIAL_CONTACT, p.ANSWER_CALL, p.HANG_UP, p.HANG_UP_ALL, p.PUT_ON_HOLD,
                 p.RELEASE_ON_HOLD, p.SEND_TONES, p.DISCONNECT_BLUETOOTH}  # fmt: skip
 SRE = Speaker(speaker_id="console:sre", display_name="SRE console", role="playout_sre", trust=SpeakerTrust.HIGH)
@@ -100,6 +100,7 @@ class FakeHandset:
         return ContactsRefreshResult(contacts=1, numbers=1, refreshed_at=NOW)
 
     async def connect(self):
+        self.calls_made.append(("connect",))
         return BluetoothState(paired=True, connected=True, telephony=True)
 
     async def disconnect(self):
@@ -131,6 +132,17 @@ class FakeDesk:
         self.messages.append(msg)
         return CallDeskResult(ok=True)
 
+    async def report(self, upd):
+        self.reports = [*getattr(self, "reports", []), upd]
+        return ReportResult(ok=True, complete=upd.submit, submitted=upd.submit, ask_next=[] if upd.submit else ["Name"])
+
+    async def auto_answer(self):
+        return getattr(self, "switch", AutoAnswerState(enabled=True))
+
+    async def set_auto_answer(self, change):
+        self.switch = AutoAnswerState(enabled=change.enabled, by=change.by, at=NOW)
+        return self.switch
+
 
 @pytest.fixture
 def handset():
@@ -155,8 +167,10 @@ async def _call(app, tool, args=None, agent="sre", incident="console:s1"):
 
 
 DIAL = {"message": "tell him I won't be available for the shift today", "requested_by": "console:seat-1"}
-SRE_PHONE = {p.GET_NUMBER, p.DIAL_NUMBER, p.HANG_UP}
-CALLER = {p.ANSWER_INCOMING_CALL, p.END_CALL, p.ASK_OWNER, p.TAKE_MESSAGE}
+SRE_PHONE = {p.GET_NUMBER, p.DIAL_NUMBER, p.HANG_UP, p.PHONE_STATUS, p.CONNECT_BLUETOOTH, p.DISCONNECT_BLUETOOTH,
+             p.GET_AUTO_ANSWER, p.SET_AUTO_ANSWER}  # fmt: skip
+CALLER = {p.ANSWER_INCOMING_CALL, p.END_CALL, p.ASK_OWNER, p.TAKE_MESSAGE, p.PRESS_MENU_KEY, p.FILL_REPORT,
+          p.SUBMIT_REPORT}  # fmt: skip
 
 
 # ----------------------------------------------------------------------------------------------- policy
@@ -175,7 +189,7 @@ def test_every_phone_tool_has_a_tier_and_every_console_call_action_needs_a_perso
         assert policy.evaluate(tool).tier == "low", f"{tool}: the caller agent acts on its own call without approval"
 
 
-def test_the_sre_console_gets_three_phone_tools_and_the_caller_agent_its_own_four():
+def test_the_sre_console_gets_its_phone_tools_and_the_caller_agent_its_own():
     access = ToolAccess.from_dir(POLICY_DIR)
     assert access.tools_for("sre") & PHONE_TOOLS == SRE_PHONE
     assert access.tools_for("phone_caller") == CALLER
@@ -242,6 +256,68 @@ async def test_the_caller_agent_answers_ends_asks_and_takes_messages_without_app
     assert out["ok"] and desk.messages[0].message.startswith("call back") and desk.messages[0].session_id == sid
     _, out = await _call(app, p.END_CALL, {"call_id": "call1"}, "phone_caller", sid)
     assert out["ok"] and handset.calls_made[-1] == ("hang_up", "call1")
+
+
+async def test_a_call_cue_presses_exactly_one_menu_key_without_approval(app, handset):
+    _, out = await _call(app, p.PRESS_MENU_KEY, {"key": "1"}, "phone_caller", "PCA-0123456789ab")
+    assert out["ok"] and handset.calls_made == [("tones", "1")]
+    for bad in ("12", "", "A", "1#"):  # one key, digits * # only: never a PIN or a sequence
+        res, _ = await _call(app, p.PRESS_MENU_KEY, {"key": bad}, "phone_caller", "PCA-0123456789ab")
+        assert res.is_error, bad
+    assert handset.calls_made == [("tones", "1")]
+    res, _ = await _call(app, p.PRESS_MENU_KEY, {"key": "1"})  # the SRE agent has no such tool
+    assert res.is_error
+
+
+async def test_the_caller_agent_fills_and_submits_its_calls_form_through_miva_wss(app, desk):
+    sid = "PCA-0123456789ab"
+    entries = [{"field": "core", "value": "3 and 5"}, {"field": "on_air", "value": "yes"}]
+    _, out = await _call(app, p.FILL_REPORT, {"entries": entries}, "phone_caller", sid)
+    assert out["ok"] and out["output"]["ask_next"] == ["Name"], "the voice hears what is still to ask"
+    assert desk.reports[0].session_id == sid and [e.field for e in desk.reports[0].entries] == ["core", "on_air"]
+    _, out = await _call(app, p.SUBMIT_REPORT, {}, "phone_caller", sid)
+    assert out["output"]["submitted"] and desk.reports[1].submit
+    res, _ = await _call(app, p.FILL_REPORT, {"entries": []}, "phone_caller", sid)
+    assert res.is_error, "nothing to fill is refused"
+    res, _ = await _call(app, p.FILL_REPORT, {"entries": entries})  # the SRE agent has no such tool
+    assert res.is_error
+
+
+async def test_the_sre_agents_phone_controls_wait_for_the_console_approval(app, handset, desk):
+    _, out = await _call(app, p.GET_AUTO_ANSWER)
+    assert out["ok"] and out["output"]["enabled"] is True, "reading the switch needs no approval"
+    _, out = await _call(app, p.SET_AUTO_ANSWER, {"enabled": False, "requested_by": "console:seat-1"})
+    assert out["status"] == "pending_approval" and not hasattr(desk, "switch")
+    assert "off" in out["pending"]["readback"] and "ringing" in out["pending"]["readback"]
+    done = await app.state.dispatcher.approve(Approval(token=out["pending"]["token"], speaker=SRE, approved=True))
+    assert done.ok and desk.switch.enabled is False and desk.switch.by == "console:seat-1", "who: the seat, from code"
+    for tool in (p.CONNECT_BLUETOOTH, p.DISCONNECT_BLUETOOTH):
+        _, out = await _call(app, tool)
+        assert out["status"] == "pending_approval", tool
+    assert handset.calls_made == [], "the link is never touched before a person approves"
+    _, out = await _call(app, p.PHONE_STATUS)
+    assert out["ok"] and out["output"]["bluetooth"]["connected"]
+
+
+async def test_a_persons_own_phone_controls_run_through_the_internal_route_only(handset):
+    from fastapi.testclient import TestClient
+
+    adapters = MivaAdapters(handset=handset, call_desk=FakeDesk())
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    auth = {"Authorization": "Bearer itok"}
+    with TestClient(app) as c:
+        r = c.post("/internal/phone/controls", json={"tool": "disconnect_bluetooth", "by": "asha"}, headers=auth)
+        assert r.json()["ok"] and handset.calls_made == [("disconnect",)], "the person's press is the approval"
+        r = c.post("/internal/phone/controls", json={"tool": "phone_status", "by": "asha"}, headers=auth)
+        assert r.json()["output"]["bluetooth"]["paired"]
+        for tool in ("dial_number", "hang_up", "set_auto_answer"):  # only the link and its status
+            assert (
+                c.post("/internal/phone/controls", json={"tool": tool, "by": "asha"}, headers=auth).status_code == 422
+            )
+        assert c.post("/internal/phone/controls", json={"tool": "connect_bluetooth", "by": "asha"}).status_code == 401
+    assert handset.calls_made == [("disconnect",)]
+    person = [e for e in app.state.dispatcher.audit.entries if e["event"] == "person"]
+    assert [(e["tool"], e["by"]) for e in person] == [("disconnect_bluetooth", "asha"), ("phone_status", "asha")]
 
 
 async def test_kill_switch_stops_phone_actions_but_not_reads(app, handset):
@@ -350,6 +426,26 @@ async def test_call_desk_adapter_posts_the_contract_models_to_miva_wss():
         await d.owner_request(OwnerRequest(session_id="PCA-1", reason="wants Jemuel"))
     assert seen[0][0] == "/phone/briefs" and seen[0][1]["message"] == "test" and seen[0][2] == "Bearer t"
     assert seen[1][0] == "/phone/calls/PCA-1/owner-request"
+
+
+async def test_call_desk_adapter_reads_and_flips_the_auto_answer_switch():
+    from miva_contracts.call_audio import AutoAnswerChange
+    from miva_mcp.adapters.call_desk import MivaWssCallDesk
+
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
+        body = seen[-1][2] or {"enabled": True}
+        return httpx.Response(200, json={"enabled": body["enabled"], "by": body.get("by")})
+
+    d = MivaWssCallDesk(Settings(_env_file=None), client=httpx.AsyncClient(base_url="http://wss",
+                        transport=httpx.MockTransport(handler)))  # fmt: skip
+    assert (await d.auto_answer()).enabled
+    st = await d.set_auto_answer(AutoAnswerChange(enabled=False, by="asha"))
+    assert not st.enabled and st.by == "asha"
+    assert seen == [("GET", "/phone/controls/auto-answer", None),
+                    ("POST", "/phone/controls/auto-answer", {"enabled": False, "by": "asha"})]  # fmt: skip
 
 
 def test_the_rebinding_guard_lets_miva_containers_in_and_nothing_else():

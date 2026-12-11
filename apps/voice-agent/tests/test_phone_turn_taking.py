@@ -213,7 +213,7 @@ def factory(voice, fallback, fail=()):
     made = []
 
     def connector(name):
-        async def connect(tools, instructions):
+        async def connect(tools, instructions, prompt=None):
             made.append(name)
             if name in fail:
                 raise RuntimeError(f"{name} 429 quota")

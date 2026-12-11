@@ -2,7 +2,7 @@
 
 What the model does: the conversation (prompts/phone_call.md + the call's instructions from prompting.py).
 What code does, never the model, for every voice:
-- the opening: outgoing -> "Hello?" and wait; incoming -> wait greet_delay_s, then "<owner>'s desk, how can I help?";
+- the opening: outgoing -> "Hello?" and wait; incoming -> wait greet_delay_s, then "Hello?" and let the caller talk;
 - the silence check: no caller voice for silence_prompt_s while MIVA is quiet -> "Am I audible?"; nothing for
   silence_recheck_s -> again; nothing for silence_final_s -> end the call (end_call, by code). Paused while the
   caller holds for the owner;
@@ -13,6 +13,9 @@ What code does, never the model, for every voice:
 - which call the tools act on (end_call's call id comes from the transport; a simulated call never reaches the phone);
 - the hang-up: when the model calls end_call, the call ends only once MIVA's goodbye has played out (end_tail_s,
   end_quiet_s, at most end_max_wait_s); meanwhile the caller's voice does not cut the goodbye off;
+- call cues (cues.py, local rules): a known recording heard in the caller's audio (an IVR prompt) -> MIVA's voice
+  stops, the rule's key is pressed at once (press_menu_key; a simulated call hears the DTMF tone instead) and, if the
+  rule names a prompt, the voice switches to it (a new session) and opens with "Hello?"; once per cue per call;
 - after the call: the transcript is summarised and remembered for the number (in the background).
 Gemini voice only (MIVA's turn-taking, miva-turn):
 - barge-in: the caller starts speaking while MIVA talks -> MIVA's voice stops at once (and the rest of that reply is
@@ -39,15 +42,31 @@ from miva_contracts.call_audio import OwnerReply
 from miva_contracts.phone import mask
 
 from ..conversation.tools import ToolCall, ToolSpec
+from . import dtmf
 from .agents import CallOutput, LevelMeter, dbfs
-from .brains import BrainFactory, CallBrain
-from .prompting import AUDIBLE, GOODBYE, OWNER_BUSY, OWNER_LATE, OWNER_TAKES, TALK_OVER, call_instructions, opening
+from .brains import BrainFactory, CallBrain, SwitchableBrain
+from .cues import CueBook, CueDetector, CueRule
+from .forms import FormState, form_instructions
+from .prompting import (
+    AUDIBLE,
+    GOODBYE,
+    OWNER_BUSY,
+    OWNER_LATE,
+    OWNER_TAKES,
+    TALK_OVER,
+    call_instructions,
+    cue_instructions,
+    cue_opening,
+    opening,
+)
 from .session import CallSession, now
 from .store import CallMemory, CallStore
 from .summary import Summarizer
 
 log = logging.getLogger(__name__)
 END_CALL, ASK_OWNER, TAKE_MESSAGE = "end_call", "ask_owner", "take_message"
+PRESS_MENU_KEY = "press_menu_key"  # code only (a call cue): never offered to the model
+FILL_REPORT, SUBMIT_REPORT = "fill_report", "submit_report"  # a call cue's form
 TRANSPORT_ARGS = ("call_id",)  # filled from the call, never shown to the model
 IMPATIENT_GRACE_S = 0.7  # after the last "hello?", give the model this long to answer by itself
 GOODBYE_RECENT_S = 3.0  # end_call within this long of MIVA's last audio: its goodbye was just said
@@ -84,6 +103,12 @@ class CallerTools:
             args["call_id"] = self.call_id
         return await self.toolbox.call(ToolCall(call.id, call.name, args))
 
+    async def press(self, key: str) -> dict:
+        """A call cue's key, chosen by the cue's rule (code), never by the model or the audio."""
+        if self.simulated:
+            return {"ok": True, "status": "done", "output": {"simulated": True}}
+        return await self.toolbox.call(ToolCall("cue", PRESS_MENU_KEY, {"key": key}))
+
     async def aclose(self) -> None:
         with contextlib.suppress(Exception):
             await self.toolbox.aclose()
@@ -104,6 +129,7 @@ class _State:
         self.impatient_at: float | None = None
         self.ending_at: float | None = None  # MIVA called end_call: hang up once its goodbye has played out
         self.take_at: float | None = None  # the owner answered Take: MIVA holds the line until they pick up
+        self.switching = False  # a call cue fired: MIVA's voice is silent until the cue's voice takes over
         self.opened = False
         self.done = asyncio.Event()
         self.reason = "ended"
@@ -119,8 +145,10 @@ class CallerAgent:
 
     def __init__(self, cfg: Settings, brains: BrainFactory, store: CallStore, summarizer: Summarizer,
                  toolbox: Callable[[str], Any], *, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, tick_s: float = 0.25) -> None:  # fmt: skip
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, tick_s: float = 0.25,
+                 cues: CueBook | None = None) -> None:  # fmt: skip
         self.cfg, self.pa = cfg, cfg.phone_audio
+        self.cues = cues
         self.brains, self.store, self.summarizer, self.toolbox = brains, store, summarizer, toolbox
         self.clock, self.sleep, self.tick_s = clock, sleep, tick_s
         self._after: set[asyncio.Task] = set()
@@ -134,18 +162,26 @@ class CallerAgent:
         tools = CallerTools(self.toolbox(session.session_id), hello.call_id, hello.direction, simulated=hello.simulated)
         try:
             instructions = call_instructions(hello, owner, brief, memories, party)
-            brain = await self.brains.connect(await tools.specs(), instructions)
+            brain = SwitchableBrain(await self.brains.connect(await tools.specs(), instructions))
         except Exception:
             session.update(status="ended", ended_at=now(), end_reason="MIVA could not start (no voice model)")
             await tools.aclose()
             raise
         st = _State(self.clock())
         meter = LevelMeter(hello.in_rate)
+        detector = self.cues.detector(hello.direction) if self.cues is not None else None
+        cue_tasks: set[asyncio.Task] = set()
+
+        def on_cue(rule: CueRule) -> None:
+            task = asyncio.create_task(self._on_cue(rule, brain, session, tools, out, st, brief, party))
+            cue_tasks.add(task)
+            task.add_done_callback(cue_tasks.discard)
+
         log.info("caller agent on the call", extra={"session_id": session.session_id, "direction": hello.direction,
                  "voice": brain.name, "turn_taking": "miva" if brain.manual else "model",
                  "party": mask(hello.number) if hello.number else None, "brief": brief is not None,
                  "memories": len(memories), "simulated": hello.simulated})  # fmt: skip
-        tasks = [asyncio.create_task(c) for c in (self._caller(inbound, brain, st, meter),
+        tasks = [asyncio.create_task(c) for c in (self._caller(inbound, brain, st, meter, detector, on_cue),
                  self._miva(brain, session, tools, out, st), self._watchdog(brain, session, tools, st),
                  self._inbox(brain, session, st))]  # fmt: skip
         try:
@@ -163,8 +199,9 @@ class CallerAgent:
                     st.end("agent error")
             st.end("edge")  # nothing else ended it: the edge closed the call's audio
         finally:
-            for t in tasks:
+            for t in (*tasks, *cue_tasks):
                 t.cancel()
+            await asyncio.gather(*cue_tasks, return_exceptions=True)
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(brain.close())
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -178,6 +215,43 @@ class CallerAgent:
             self._after.add(task)
             task.add_done_callback(self._after.discard)
 
+    async def _on_cue(self, rule: CueRule, brain: SwitchableBrain, session: CallSession, tools: CallerTools,
+                      out: CallOutput, st: _State, brief: Any, party: str | None) -> None:  # fmt: skip
+        """A call cue was heard: MIVA goes quiet, the rule's key is pressed, and the rule's voice takes over."""
+        sid = session.session_id
+        st.switching = True
+        await out.flush()
+        st.miva_until = self.clock()
+        res = await tools.press(rule.key)
+        if (res.get("output") or {}).get("simulated"):  # the phone simulator hears the key as its DTMF tone
+            await out.send_pcm(dtmf.tone(rule.key, session.hello.out_rate))
+        log.info("call cue heard: menu key pressed", extra={"session_id": sid, "cue": rule.id,
+                 "ok": bool(res.get("ok")), "switch_to": rule.prompt})  # fmt: skip
+        session.turn_over()
+        session.heard("miva", "(pressed a menu key)")
+        session.turn_over()
+        try:
+            if rule.prompt:
+                if rule.form is not None:  # the new voice fills the rule's form (code checks every value)
+                    session.start_form(FormState(rule.form))
+                    tools.allowed = {END_CALL, FILL_REPORT, SUBMIT_REPORT, TAKE_MESSAGE}  # a report, or a message
+                else:
+                    tools.allowed |= {TAKE_MESSAGE}  # the new voice keeps what it is told (shown on the console)
+                instructions = cue_instructions(session.hello, brief, party)
+                if rule.form is not None:
+                    instructions += "\n\n" + form_instructions(rule.form)
+                new = await self.brains.connect(await tools.specs(), instructions, prompt=rule.prompt)
+                await brain.switch(new)
+                log.info("call voice switched", extra={"session_id": sid, "cue": rule.id, "voice": new.name})
+        except Exception as e:  # noqa: BLE001 - the key was pressed; MIVA's own voice carries on
+            log.warning("call voice could not switch", extra={"session_id": sid, "error": f"{type(e).__name__}"})
+        finally:
+            t = self.clock()
+            st.switching, st.drop_audio = False, False
+            st.stage, st.bursts, st.impatient_at, st.talking_since, st.last_voice = 0, [], None, None, t
+        if rule.prompt:
+            await self._say(brain, st, cue_opening(rule.opening))
+
     async def _say(self, brain: CallBrain, st: _State, note: str) -> None:
         st.miva_until = max(st.miva_until, self.clock()) + 2.0  # until its audio arrives: MIVA is about to talk
         st.drop_audio = False
@@ -190,9 +264,14 @@ class CallerAgent:
         st.mute_until = t + self.pa.barge_mute_s
         await self._say(brain, st, TALK_OVER)
 
-    async def _caller(self, inbound: AsyncIterator[bytes], brain: CallBrain, st: _State, meter: LevelMeter) -> None:
+    async def _caller(self, inbound: AsyncIterator[bytes], brain: CallBrain, st: _State, meter: LevelMeter,
+                      detector: CueDetector | None = None,
+                      on_cue: Callable[[CueRule], None] | None = None) -> None:  # fmt: skip
         async for pcm in inbound:
             meter.add(pcm)
+            if detector is not None and on_cue is not None:  # ~2 us a frame (numpy): fine on the loop
+                for rule in detector.feed(pcm):
+                    on_cue(rule)
             t = self.clock()
             if dbfs(pcm) > self.pa.speech_dbfs:
                 if st.talking_since is None:
@@ -208,7 +287,7 @@ class CallerAgent:
         async for ev in brain.events():
             t = self.clock()
             if ev.kind == "audio":
-                if st.drop_audio:
+                if st.drop_audio or st.switching:
                     continue
                 await out.send_pcm(ev.pcm)
                 st.miva_until = max(st.miva_until, t) + len(ev.pcm) / 2 / rate

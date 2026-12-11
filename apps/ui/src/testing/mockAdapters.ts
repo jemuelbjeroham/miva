@@ -6,6 +6,7 @@ import { MockOperatorChat, MockOperatorData, MockSourceFeed } from "../adapters/
 import { MockChatLink } from "../adapters/mock/mockChat";
 import { MockActivity } from "../adapters/mock/mockActivity";
 import { MockPhoneCalls } from "../adapters/mock/mockPhoneCalls";
+import { MockPhoneControls } from "../adapters/mock/mockPhoneControls";
 import { MockPhoneEvents } from "../adapters/mock/mockPhoneEvents";
 import { MockAuth } from "../adapters/mock/mockAuth";
 
@@ -35,6 +36,7 @@ export function testAdapters(overrides: Partial<Adapters> = {}): Adapters & { fe
     activity: new MockActivity(Date.now, 0),
     phoneEvents: new MockPhoneEvents(Date.now, 0),
     phoneCalls: new MockPhoneCalls(Date.now, 0),
+    phoneControls: new MockPhoneControls(Date.now, 0),
     log: new Logger([logs], "test-session", "debug"),
     auth: new MockAuth("admin"),
     feed,

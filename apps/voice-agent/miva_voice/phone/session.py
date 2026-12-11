@@ -11,10 +11,11 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from miva_contracts.call_audio import CallAudioHello, OwnerReply
+from miva_contracts.call_audio import CallAudioHello, OwnerReply, ReportResult, ReportUpdate
 from miva_contracts.console import PhoneCallView, PhoneTakenMessage, PhoneTranscriptLine
 from miva_contracts.phone import mask
 
+from .forms import FormState
 from .reporter import CallReporter
 
 
@@ -66,6 +67,21 @@ class CallSession:
                                   party=party_label(hello), started_at=now())  # fmt: skip
         self.transcript = Transcript(session_id)
         self.inbox: asyncio.Queue[OwnerReply] = asyncio.Queue()
+        self.form: FormState | None = None  # a call cue's form, when its voice is filling one
+
+    def start_form(self, form: FormState) -> None:
+        """The form is ready; the console shows it only once the voice starts filling it (a caller who only leaves a
+        message never gets a form)."""
+        self.form = form
+
+    def report(self, upd: ReportUpdate) -> ReportResult:
+        """fill_report / submit_report (through MCP): code checks each value; the console sees the form fill."""
+        if self.form is None:
+            return ReportResult(ok=False, error="there is no form on this call")
+        unknown = self.form.fill([(e.field, e.value) for e in upd.entries])
+        res = self.form.submit() if upd.submit else self.form.status(unknown)
+        self.update(report=self.form.view())
+        return res
 
     def publish(self) -> None:
         self.reporter.call(self.view.model_copy(deep=True))

@@ -4,6 +4,7 @@
   "widgets": [
     "kpis",
     "calls",
+    "phoneControls",
     "bridges",
     "activity",
     "incidents",

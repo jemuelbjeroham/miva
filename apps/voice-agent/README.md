@@ -175,8 +175,9 @@ one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instruc
 - outgoing (the SRE console's dial_number with a `message`): says "Hello?", waits, introduces itself as MIVA calling
   on the owner's behalf, delivers the message, asks "anything else?", says goodbye, then ends the call (end_call:
   the hang-up waits, in code, until the goodbye has played out);
-- incoming (`incoming.py` answers every ringing call in code): waits a second, "<owner>'s desk, how can I help
-  you?"; a caller who wants the owner is asked to hold (ask_owner) and the SRE console shows Take / Busy; Busy ->
+- incoming (`incoming.py` answers every ringing call in code while auto-answer is on: the owner's switch in
+  `auto_answer.py`, kept in Redis, flipped from the SRE console's Phone controls or set_auto_answer; off = left ringing): waits a second, says "Hello?" and lets the caller
+  talk, then introduces itself as the owner's assistant (MIVA); a caller who wants the owner is asked to hold (ask_owner) and the SRE console shows Take / Busy; Busy ->
   MIVA offers to take a message (take_message); Take -> MIVA tells the caller and holds the line with them (it never
   ends the call then) until the owner picks up on the phone and the edge closes the audio; not picked up within
   `owner_pickup_s` -> MIVA apologises and offers to take a message. In the simulator, "Pick up as owner" does what
@@ -201,5 +202,19 @@ Recording (`phone_audio.record_calls`, on in compose for now): caller + MIVA WAV
 
 Phone simulator (temporary): `make phone-sim`, then http://localhost:8075. Your browser's mic is the caller (use
 headphones); "Phone line" squeezes it through 8 kHz. The call is marked simulated: end_call never reaches the phone.
+Test aids on the page: **Play cue** sends a cue recording (`.miva/phone-audio/cues/`) into the call instead of the mic;
+a DTMF tone detector on MIVA's side shows each key MIVA pressed and how long after the cue started; **Tap agent's
+call** lists the live calls (real or simulated) and plays both sides, listen only.
+
+**Call cues** (`phone/cues.py`): a local rule (`policies/call_cues.local.yaml`, gitignored; template
+`policies/call_cues.example.yaml`) names a recording; when it is heard in the caller's audio (log-mel template match,
+~1.5 s into the cue, no model) MIVA's voice stops, the rule's one key is pressed (`press_menu_key` through the
+dispatcher; a simulated call hears the DTMF tone) and, if the rule names a prompt (`prompts/<name>.local.md`,
+gitignored), a new voice session on that prompt takes over and opens with "Hello?". Once per cue per call.
+A rule may also carry a **form** (`phone/forms.py`, fields only in the local rule): the new voice proposes values
+with `fill_report` as the caller talks; code parses each one (numbers in a range, a choice with aliases, yes / no,
+text), answers with exactly what is still to ask or unclear, and refuses `submit_report` until every required field
+is filled. The form shows on the SRE console's Phone calls widget as it fills; submitted forms are kept in Redis
+(`<prefix>:phone:reports`, no expiry).
 
 Run: `make miva-wss` (with `make miva-turn`). Evals: `evals/components/phone_caller.py`, `call_summary.py`.

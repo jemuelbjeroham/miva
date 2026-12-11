@@ -12,7 +12,8 @@ past calls and to find the brief of a call it placed. Both sides log the number 
 
 Also here: what the MCP server and the console hand to miva-wss over HTTP (bearer PHONE_AUDIO_TOKEN):
 `CallBrief` (why MIVA is calling, before it dials), `OwnerRequest` / `TakenMessage` (the caller agent's tools),
-`OwnerReply` (the owner's answer from the SRE console).
+`OwnerReply` (the owner's answer from the SRE console), `AutoAnswerChange` / `AutoAnswerState` (whether MIVA answers
+incoming calls).
 """
 
 from __future__ import annotations
@@ -122,6 +123,25 @@ class CallDeskResult(BaseModel):
     detail: str = ""
 
 
+# ---------------------------------------------------------------------------------------------- auto-answer
+AUTO_ANSWER_PATH = "/phone/controls/auto-answer"  # miva-wss: GET the switch, POST an AutoAnswerChange
+
+
+class AutoAnswerChange(BaseModel):
+    """Turn auto-answer on or off (the SRE console's switch, or a console agent's set_auto_answer)."""
+
+    enabled: bool
+    by: str = Field(default="console", max_length=120)  # the signed-in user / console seat, from the transport
+
+
+class AutoAnswerState(BaseModel):
+    """Whether MIVA answers incoming calls. Off: incoming calls are left ringing for the owner."""
+
+    enabled: bool
+    by: str | None = None  # who last changed it (None: the configured default, phone_audio.auto_answer)
+    at: datetime | None = None
+
+
 # ---------------------------------------------------------------------------------------------- turn detection
 TURN_PATH = "/turn"
 
@@ -141,3 +161,65 @@ class TurnEvent(BaseModel):
     segment_ms: int | None = Field(default=None, ge=0)
     probability: float | None = Field(default=None, ge=0, le=1)
     reason: str | None = Field(default=None, max_length=40)  # turn_end: "complete" | "hold_timeout"
+
+
+# ------------------------------------------------------------------------------------------------- listening in
+# miva-wss -> a listener (the phone simulator's "Tap agent's call"), bearer PHONE_AUDIO_TOKEN. Listen only: the tap
+# socket never takes audio in. `GET /phone/calls/live` lists the calls; `WS /phone/calls/{session_id}/listen` streams
+# one: binary frames are a 1-byte side + raw PCM (mono s16le): TAP_CALLER at in_rate, TAP_MIVA at out_rate; text
+# frames are `TapHello` (first), then `flush` (MIVA's queued voice was dropped) and `end`.
+TAP_CALLER, TAP_MIVA = 1, 2
+LIVE_CALLS_PATH = "/phone/calls/live"
+
+
+def listen_path(session_id: str) -> str:
+    return f"/phone/calls/{session_id}/listen"
+
+
+class LiveCall(BaseModel):
+    session_id: str
+    direction: Literal["incoming", "outgoing"]
+    party: str  # a contact name or a masked number, never the full number
+    started_at: datetime
+    status: str
+    simulated: bool = False
+
+
+class LiveCalls(BaseModel):
+    calls: list[LiveCall] = []
+
+
+class TapHello(BaseModel):
+    type: Literal["tap"] = "tap"
+    session_id: str
+    in_rate: int
+    out_rate: int
+
+
+# ------------------------------------------------------------------------------------------------- call forms
+# A call cue's voice fills a form (its fields: the cue's local rule). MCP fill_report / submit_report -> miva-wss
+# (bearer PHONE_AUDIO_TOKEN): POST /phone/calls/{session_id}/report. Code checks every value and answers with
+# exactly what is still to ask.
+
+
+class ReportEntry(BaseModel):
+    field: str = Field(min_length=1, max_length=40)
+    value: str = Field(max_length=2000)
+
+
+class ReportUpdate(BaseModel):
+    session_id: str
+    entries: list[ReportEntry] = Field(default_factory=list, max_length=20)
+    submit: bool = False
+
+
+class ReportResult(BaseModel):
+    ok: bool
+    complete: bool = False
+    submitted: bool = False
+    ask_next: list[str] = Field(default_factory=list)  # still to ask, in the form's order
+    unclear: dict[str, str] = Field(default_factory=dict)  # field label -> why its value was not taken
+    not_in_form: list[str] = Field(default_factory=list)
+    next: str | None = None
+    detail: str | None = None
+    error: str | None = None

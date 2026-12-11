@@ -171,11 +171,12 @@ class FakeLive:
         self.results.append(results)
 
     async def events(self):
-        while True:
-            yield await self.events_q.get()
+        while (ev := await self.events_q.get()) is not None:
+            yield ev
 
     async def close(self):
         self.closed = True
+        self.events_q.put_nowait(None)
 
 
 class FakeResponder:
@@ -185,8 +186,10 @@ class FakeResponder:
         self.live = FakeLive(name, manual)
         self.connects: list[dict] = []
 
-    async def connect(self, tools, instructions):
-        self.connects.append({"tools": [t.name for t in tools], "instructions": instructions,
+    async def connect(self, tools, instructions, prompt=None):
+        if self.connects:  # a later voice on the same call (a call cue switched the prompt): a new session
+            self.live = FakeLive(self.live.name, self.live.manual)
+        self.connects.append({"tools": [t.name for t in tools], "instructions": instructions, "prompt": prompt,
                               "params": {t.name: t.parameters for t in tools}})  # fmt: skip
         return self.live
 
@@ -206,6 +209,9 @@ SPECS = [
     ToolSpec("ask_owner", "ask", {"type": "object"}),
     ToolSpec("take_message", "msg", {"type": "object"}),
     ToolSpec("answer_incoming_call", "a", CALL_PARAMS),
+    ToolSpec("press_menu_key", "key", {"type": "object"}),
+    ToolSpec("fill_report", "fill", {"type": "object"}),
+    ToolSpec("submit_report", "submit", {"type": "object"}),
 ]
 
 
@@ -290,7 +296,7 @@ async def test_an_incoming_call_waits_a_second_then_answers_for_the_owners_desk_
     for _ in range(20):
         await asyncio.sleep(0)
     assert clock.t >= 1.0, "it waits greet_delay_s before speaking"
-    assert "Jemuel's desk, how can I help you?" in resp.live.texts[0]
+    assert 'Say only: "Hello?"' in resp.live.texts[0] and "desk" not in resp.live.texts[0]
     c = resp.connects[0]
     assert set(c["tools"]) == {"end_call", "ask_owner", "take_message"}, "never answer_incoming_call: that is code"
     assert "PAST CALLS" in c["instructions"] and "do NOT mention them" in c["instructions"]

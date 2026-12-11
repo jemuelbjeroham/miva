@@ -149,6 +149,23 @@ class PhoneTakenMessage(_Wire):
     at: datetime
 
 
+class PhoneReportField(_Wire):
+    id: str
+    label: str
+    value: str | None = None
+    required: bool = False
+    unclear: str | None = None  # the caller's answer that was not taken, and why
+
+
+class PhoneReport(_Wire):
+    """A form filled on the call (a call cue's voice, e.g. an issue report). Its fields come from a local rule."""
+
+    form: str
+    title: str
+    fields: list[PhoneReportField] = Field(default_factory=list)
+    submitted: bool = False
+
+
 class PhoneCallView(_Wire):
     """One phone call MIVA is on (miva-wss writes it; the backend stores and streams it). `party` is the contact
     name or the number masked: the console never gets a full number."""
@@ -166,6 +183,7 @@ class PhoneCallView(_Wire):
     messages: list[PhoneTakenMessage] = Field(default_factory=list)
     summary: str | None = None
     end_reason: str | None = None
+    report: PhoneReport | None = None
 
 
 class PhoneTranscriptLine(_Wire):
@@ -199,6 +217,44 @@ class PhoneOwnerDecision(_Wire):
     """POST /phone/calls/{session_id}/owner-reply from the console (who decided comes from the session)."""
 
     decision: Literal["take", "busy"]
+
+
+class PhoneBluetooth(_Wire):
+    """The paired phone's Bluetooth link as the phone edge reports it."""
+
+    paired: bool
+    connected: bool
+    phone_name: str | None = None  # the phone's Bluetooth name (UNTRUSTED: set on the phone)
+    telephony: bool = False  # the phone's hands-free gateway is up: calls can be placed and answered
+
+
+class PhoneAutoAnswer(_Wire):
+    enabled: bool
+    by: str | None = None  # who last changed it; None = the configured default
+    at: datetime | None = None
+
+
+class PhoneControls(_Wire):
+    """GET /phone/controls (and the answer of each control): the phone's link and MIVA's auto-answer switch.
+    A part the backend could not reach is None, with why in its `*_error`."""
+
+    bluetooth: PhoneBluetooth | None = None
+    bluetooth_error: str | None = None
+    auto_answer: PhoneAutoAnswer | None = None
+    auto_answer_error: str | None = None
+    detail: str | None = None  # what the last control did ("connected", "already disconnected", ...)
+
+
+class PhoneBluetoothAction(_Wire):
+    """POST /phone/controls/bluetooth from the console (who pressed it comes from the session)."""
+
+    action: Literal["connect", "disconnect"]
+
+
+class PhoneAutoAnswerChange(_Wire):
+    """POST /phone/controls/auto-answer from the console (who switched it comes from the session)."""
+
+    enabled: bool
 
 
 class ChannelHealth(_Wire):

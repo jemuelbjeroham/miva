@@ -49,6 +49,8 @@ CASES = {
     "activity_stream.json": TypeAdapter(list[console.ActivityItem]),
     "phone_events_stream.json": TypeAdapter(list[console.PhoneEventFrame]),
     "phone_calls_stream.json": TypeAdapter(list[console.PhoneCallFrame]),
+    "phone_controls.json": TypeAdapter(list[console.PhoneControls]),
+    "phone_control_requests.json": TypeAdapter(tuple[console.PhoneBluetoothAction, console.PhoneAutoAnswerChange]),
 }
 
 

@@ -16,6 +16,7 @@ import {
 } from "./coreWidgets";
 import { LiveActivity } from "./liveActivity";
 import { PhoneCallsWidget } from "./phoneCalls";
+import { PhoneControlsWidget } from "./phoneControls";
 import { PhoneEventsWidget } from "./phoneEvents";
 
 export interface WidgetDef {
@@ -62,6 +63,17 @@ export const WIDGETS: Record<string, WidgetDef> = {
     description: "The call MIVA is on, live: who, why, the transcript, messages taken; earlier calls with summaries",
     defaultSpan: 7,
     render: (c) => (c.calls ? <PhoneCallsWidget {...c.calls} /> : <p className="empty small">Phone calls are not available here.</p>),
+  },
+  phoneControls: {
+    name: "Phone controls",
+    title: () => "Phone controls",
+    subtitle: (c) => {
+      const bt = c.controls?.controls?.bluetooth;
+      return bt ? (bt.connected ? "phone connected" : "phone not connected") : null;
+    },
+    description: "The paired phone's Bluetooth link (connect / disconnect) and MIVA's auto-answer for incoming calls",
+    defaultSpan: 4,
+    render: (c) => (c.controls ? <PhoneControlsWidget {...c.controls} /> : <p className="empty small">Phone controls are not available here.</p>),
   },
   phone: {
     name: "Phone events",
