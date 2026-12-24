@@ -135,15 +135,15 @@ async def test_graph_fans_out_to_the_chosen_branches_then_finalizes_once():
     out = await build_graph(nodes).ainvoke(
         IncidentGraphState(incident_id="INC-1", signal=Signal(detector="d", summary="s"))
     )
-    assert out["trail"][0] == "classify" and out["trail"][-1] == "finalize"
-    assert sorted(out["trail"][1:-1]) == ["alert", "troubleshooting_agent"] and calls.count("finalize") == 1
+    assert out["trail"][:2] == ["classify", "route"] and out["trail"][-1] == "finalize"
+    assert sorted(out["trail"][2:-1]) == ["alert", "troubleshooting_agent"] and calls.count("finalize") == 1
 
 
 async def test_graph_with_nothing_to_start_goes_straight_to_finalize():
     from miva_contracts import Signal
 
     out = await build_graph().ainvoke(IncidentGraphState(incident_id="INC-1", signal=Signal(detector="d", summary="s")))
-    assert out["trail"] == ["classify", "finalize"]
+    assert out["trail"] == ["classify", "route", "finalize"]
 
 
 async def test_one_fault_many_rules_is_one_incident(make_backend):

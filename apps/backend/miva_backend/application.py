@@ -33,6 +33,8 @@ from .agents.evidence import EvidenceGatherer
 from .agents.executor_agent import ExecutorAgent, ExecutorLimits
 from .agents.llm import StructuredLLM, agent_llm, gemini_available
 from .agents.meeting_manager import MeetingManager
+from .agents.router_agent import RouterAgent
+from .agents.scribe_agent import ScribeAgent
 from .agents.summarizer import Summarizer
 from .agents.troubleshooting_agent import TroubleshootingAgent
 from .approvals import ApprovalRelay, ApprovalWaiters, console_seat
@@ -337,6 +339,8 @@ class BackendApp:
             if jev is not None:
                 self._closers.append(jev.aclose)
         classifier = SeverityClassifier(jev, self._llm("severity"), yes=cfg.jev_yes, no=cfg.jev_no)
+        router = RouterAgent(self.policy, jev, self._llm("router"), yes=cfg.jev_yes, no=cfg.jev_no,
+                             min_probability=cfg.routing_min_probability)  # fmt: skip
 
         tools = self._overrides["tools"]
         if tools is None:
@@ -464,6 +468,7 @@ class BackendApp:
             max_replans=a.max_replans,
             correlator=self.correlator,
             caller=self.caller,
+            router=router,
         )
         self.handoff = HandoffDesk(
             HandoffRouter(jev, yes=cfg.handoff.yes, no=cfg.handoff.no),
@@ -473,6 +478,9 @@ class BackendApp:
             self.activity,
         )
         self.rule_editor = RuleEditor(self.engine, self._llm("rule_editor"))
+        # scribe: drafts from an approved summary (the rule editor checks + dry-runs its alert rule change)
+        self.controller.scribe = ScribeAgent(self.store, self._llm("scribe"), self.policy,
+                                             tools=frozenset(known_tools(cfg)), rules=self.rule_editor)  # fmt: skip
 
         # operator desk (console voice): tickets with a duplicate check, on-call pages, bridges, context
         op = cfg.operator

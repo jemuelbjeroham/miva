@@ -636,6 +636,8 @@ class AgentModels(BaseModel):
 
     # severity fallback when Jev is unsettled or down
     severity: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # router fallback when Jev can't settle the fault domain (owning team)
+    router: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
     # meeting manager: bridge title + brief
     meeting: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
     # troubleshooting agent: evidence + RAG -> plan (the one agent that falls back to a larger model)
@@ -681,6 +683,8 @@ class LlmSettings(BaseModel):
     thinking_budget: dict[str, int] = Field(
         default_factory=lambda: {
             "severity": 512,
+            "router": 512,
+            "scribe": 1024,
             "meeting": 0,
             "troubleshooting": 1024,
             "rule_editor": 512,
@@ -723,6 +727,9 @@ class Settings(BaseSettings):
     jev_timeout_s: float = 8.0
     jev_yes: float = 0.7  # Noul above this reads as yes
     jev_no: float = 0.3  # below this as no; in between is "unsettled" (Gemini fallback, then human review)
+    # router: Jev's top fault domain must reach this probability (and its companion noul jev_yes) to settle the
+    # owning team; below it the Gemini fallback, then routing.yaml's fallback_team (needs review)
+    routing_min_probability: float = 0.6
     jev_min_confidence: float = 0.75  # router (Choice): below this -> Gemini fallback, then human
 
     # ---------------------------------------------------------------- Safety (enforced in the MCP server)

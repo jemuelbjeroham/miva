@@ -25,10 +25,12 @@ from .components.common import LiveUnavailable, Report, offline_cfg
 COMPONENTS = [
     "detector",
     "severity",
+    "router",
     "meeting_manager",
     "troubleshooting_agent",
     "rule_editor",
     "summarizer",
+    "scribe",
     "ticket_matcher",
     "compaction_agent",
     "handoff_router",
@@ -64,9 +66,11 @@ PROMPTS = {
     "executor": ["executor_agent"],
     "executor_check": ["executor_agent"],
     "meeting_manager": ["meeting_manager"],
+    "router": ["router"],
     "rule_editor": ["rule_editor"],
     "severity_fallback": ["severity_fallback", "severity"],
     "summarizer": ["summarizer"],
+    "scribe": ["scribe"],
     "troubleshooting_agent": ["troubleshooting_agent"],
     # apps/voice-agent/miva_voice/prompts
     "sre_chat": ["sre_chat"],
@@ -82,7 +86,6 @@ PROMPTS = {
 }
 # Prompt files with no component eval yet, and why (kept visible so the gap is not forgotten).
 NOT_EVALUATED = {
-    "scribe": "the scribe agent is not built yet (agents/scribe_agent.py is a stub)",
     "diarize": "post-call transcription needs recorded multi-speaker audio fixtures (voice evals: live suite TODO)",
 }
 

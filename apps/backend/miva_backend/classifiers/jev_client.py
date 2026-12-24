@@ -33,9 +33,24 @@ class JevAnswers:
             raise JevError(f"missing noul answer '{qid}'")
         return float(a["noul"])
 
+    def choice(self, qid: str) -> tuple[str, dict[str, float]]:
+        """The chosen option and the probability of every option."""
+        a = self.answers.get(qid)
+        if not a or a.get("type") != "choice" or not isinstance(a.get("choice"), str):
+            raise JevError(f"missing choice answer '{qid}'")
+        probs = a.get("probabilities")
+        if not isinstance(probs, dict) or not all(isinstance(v, int | float) for v in probs.values()):
+            raise JevError(f"choice answer '{qid}' has no probabilities")
+        return a["choice"], {str(k): float(v) for k, v in probs.items()}
+
 
 def noul(instructions: str, true: str, false: str) -> dict:
     return {"type": "noul", "instructions": instructions, "criteria": {"true": true, "false": false}}
+
+
+def choice(instructions: str, options: dict[str, str]) -> dict:
+    """A Choice question: option name -> what it means (both are sent to the model)."""
+    return {"type": "choice", "instructions": instructions, "criteria": options}
 
 
 def _retryable(e: BaseException) -> bool:

@@ -99,20 +99,31 @@ class FakeVoice:
 
 
 class FakeJev:
-    """Answers each noul with a fixed probability, or fails like the real client."""
+    """Answers each noul with a fixed probability and each choice with fixed option probabilities (unset: an even
+    split over its options), or fails like the real client."""
 
-    def __init__(self, nouls: dict[str, float] | None = None, error: str | None = None) -> None:
-        self.nouls, self.error = nouls or {}, error
+    def __init__(
+        self,
+        nouls: dict[str, float] | None = None,
+        error: str | None = None,
+        choices: dict[str, dict[str, float]] | None = None,
+    ) -> None:
+        self.nouls, self.error, self.choices = nouls or {}, error, choices or {}
         self.requests: list[tuple[dict, dict]] = []
+
+    def _answer(self, qid: str, question: dict) -> dict:
+        if question.get("type") != "choice":
+            return {"type": "noul", "noul": self.nouls.get(qid, 0.05)}
+        options = list(question.get("criteria") or {})
+        probs = self.choices.get(qid) or {o: round(1 / len(options), 4) for o in options}
+        top = max(probs, key=lambda k: probs[k])
+        return {"type": "choice", "choice": top, "confidence": probs[top], "probabilities": probs}
 
     async def ask(self, state: dict, questions: dict) -> JevAnswers:
         self.requests.append((state, questions))
         if self.error:
             raise JevError(self.error)
-        return JevAnswers(
-            model="jev-1.14.0",
-            answers={q: {"type": "noul", "noul": self.nouls.get(q, 0.05)} for q in questions},
-        )
+        return JevAnswers(model="jev-1.14.0", answers={q: self._answer(q, spec) for q, spec in questions.items()})
 
 
 class Clock:

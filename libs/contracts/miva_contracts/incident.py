@@ -146,6 +146,23 @@ class SeverityVerdict(_Strict):
     reason: Annotated[str | None, Field(max_length=600)] = None  # Gemini fallback's one-line reason (UNTRUSTED)
 
 
+class RoutingVerdict(_Strict):
+    """Which fault domain (and so which team, policies/routing.yaml) an incident belongs to, and who settled it.
+    rule = the detector rule names it; t1 = the correlator localised it confidently (no model); jev = Jev's
+    Choice, settled by the truth table in code; gemini = the fallback when Jev is unsettled or down; fallback =
+    nobody could say: routing.yaml's fallback_team, for a person to confirm."""
+
+    domain: FaultDomain | None = None  # None only with source "fallback"
+    team: Team
+    source: Literal["rule", "t1", "jev", "gemini", "fallback"]
+    row: str  # which row of the router's truth table decided (auditable)
+    probabilities: dict[str, float] = Field(default_factory=dict)  # Jev's per-domain probabilities, when asked
+    domain_shown: float | None = None  # Jev's companion noul: does the incident show where the fault is?
+    needs_review: bool = False  # gemini / fallback / unsettled: a person should confirm the team
+    model: str | None = None
+    reason: Annotated[str | None, Field(max_length=400)] = None  # Gemini fallback's one-line reason (UNTRUSTED)
+
+
 # ================================================================== T1: correlation and localisation (no model)
 
 
@@ -222,6 +239,7 @@ class DetectionSection(_Strict):
     evidence_count: int = 0  # grows as repeat / related signals merge into the open incident
     related_rules: list[str] = Field(default_factory=list)  # other rules that fired on this channel meanwhile
     last_seen: datetime = Field(default_factory=_now)
+    routing: RoutingVerdict | None = None  # how fault_domain / owning_team were chosen (router agent)
 
 
 class AlertSection(_Strict):
@@ -428,6 +446,51 @@ class SummarySection(_Strict):
     error: str | None = None
 
 
+class RunbookStep(_Strict):
+    n: int
+    action: Annotated[str, Field(min_length=1, max_length=300)]
+    tool: Annotated[str | None, Field(max_length=64)] = None  # a known MIVA tool (policies/actions.yaml), else None
+    check: Annotated[str | None, Field(max_length=300)] = None  # how to tell the step worked
+
+
+class RunbookDraft(_Strict):
+    """A runbook the scribe drafted from a reviewed incident. A DRAFT (model-written, UNTRUSTED) until a person
+    publishes it; nothing reads it as knowledge before then."""
+
+    title: Annotated[str, Field(min_length=1, max_length=120)]
+    rule_id: str | None = None  # the detector rule it applies to (code, from the incident)
+    fault_domain: FaultDomain | None = None
+    symptoms: list[Line] = Field(default_factory=list, max_length=6)
+    steps: list[RunbookStep] = Field(min_length=1, max_length=12)
+    source_incident: str
+
+
+class RoutingChangeDraft(_Strict):
+    """The scribe thinks this kind of incident belongs to another domain. routing.yaml is changed by a person."""
+
+    rule_id: str | None = None
+    current_domain: FaultDomain | None = None
+    proposed_domain: FaultDomain
+    proposed_team: Team  # routing.yaml's team for the proposed domain (code)
+    reason: Annotated[str, Field(max_length=400)]  # UNTRUSTED
+
+
+class ScribeSection(_Strict):
+    """Written only by the scribe agent, after the summary is approved: drafts for a person to review. Nothing here
+    is applied or published by MIVA: the alert-rule change is a pending RuleChangeProposal (with its dry run)."""
+
+    status: Literal["drafting", "ready", "failed"]
+    source: Literal["model", "template"] | None = None  # template = no model: a runbook from what worked
+    runbook: RunbookDraft | None = None
+    rule_proposal_id: str | None = None  # RuleChangeProposal id (detector rule editor), pending approval
+    rule_change_request: Annotated[str | None, Field(max_length=600)] = None  # what was asked of the rule editor
+    routing_change: RoutingChangeDraft | None = None
+    problems: list[str] = Field(default_factory=list)  # what code dropped from the draft, and why
+    requested_by: str | None = None  # the summary's reviewer (transport identity)
+    drafted_at: datetime | None = None
+    error: str | None = None
+
+
 class ClosureSection(_Strict):
     closed_at: datetime = Field(default_factory=_now)
     closed_by: str  # transport identity
@@ -567,6 +630,7 @@ SectionName = Literal[
     "troubleshooting",
     "execution",
     "meeting_summary",
+    "scribe",
     "closure",
     "ticket",
     "watch",
@@ -582,6 +646,7 @@ SECTION_OWNERS: dict[str, str] = {
     "troubleshooting": "troubleshooting_agent",
     "execution": "executor_agent",
     "meeting_summary": "summarizer",
+    "scribe": "scribe_agent",
     "closure": "controller",
     "ticket": "ticket_desk",
     "watch": "watcher",
@@ -596,6 +661,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "troubleshooting": TroubleshootingSection,
     "execution": ExecutionSection,
     "meeting_summary": SummarySection,
+    "scribe": ScribeSection,
     "closure": ClosureSection,
     "ticket": TicketSection,
     "watch": WatchSection,
@@ -621,6 +687,7 @@ class IncidentState(_Strict):
     troubleshooting: TroubleshootingSection | None = None
     execution: ExecutionSection | None = None  # executor: the plan, run step by step (live)
     meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
+    scribe: ScribeSection | None = None  # scribe: runbook / alert rule / routing drafts from the approved summary
     closure: ClosureSection | None = None
     ticket: TicketSection | None = None  # ticket desk: the ticket this incident is tracked in
     agents: dict[str, AgentRun] = Field(default_factory=dict)

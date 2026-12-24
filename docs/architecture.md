@@ -1,29 +1,6 @@
 # Architecture
 
-```
-   MIVA UI (apps/ui): SRE + operator    Google Meet
-   wall / mic / approvals / widgets          |
-        |  WS audio            \             | (Meet transport: headless Chrome)
-        v                       \            v
-   MIVA Voice Agent (apps/voice-agent) — Gemini Live: barge-in, diarization, screen frames
-        |  events / utterances / approvals          |  MCP (read-only + requests)
-        v                                           v
-   MIVA Backend (apps/backend) — FastAPI hub  --MCP-->  MIVA MCP Server (apps/mcp-server)
-     ingest + detectors -> graph.py (LangGraph)          dispatcher: policy · approvals · kill switch
-     Severity (Jev) -> Router (Jev) -> Planner             · limits · audit
-       (Gemini + RAG) -> Executor (small Gemini)          adapters -> simulator / pager / Meet / chat
-     Scribe (learning loop) · RAG (Neo4j vectors + graph)    |
-     Meet REST (create bridge, transcripts)                  v
-        ^                                   Broadcast simulator (sim/broadcast-simulator)
-        +------------- HTTP log batches --------------------+
-
-   Phone edge VM (apps/phone-edge, miva_phone) --SSE live stream (direct events)--> phone events listener
-        outbox --relay--> Kafka (compose, miva.call-events) ----------every event--> (backend, own container)
-                                                                     each event once -> Redis -> SRE console widget
-   Phone call audio (VM: HFP only; WirePlumber hook wires every call):
-        bluez_input -> miva_in -> miva-phone-audio --WebSocket (16 kHz PCM up / 24 kHz down)--> miva-wss (voice agent's
-        bluez_output <- miva_out <-/                                                           code, own container)
-```
+![MIVA architecture: UI, voice agent, backend, MCP server, phone edge, data stores](images/architecture.png)
 
 ## Component boundaries
 | From → To | Channel | Carries |
@@ -69,8 +46,8 @@
 | voice agent → backend | HTTP | `Utterance`, `Approval` (speaker from transport) |
 | backend agents, voice agent → MCP server | MCP streamable HTTP `/agents/<agent>/mcp` (backend, executor, meeting, operator, sre) | tool calls → `ActionResult`. The endpoint is the caller's identity: it sees and may call only its tools in `policies/tool_access.yaml` |
 | SRE agent → MCP server (`miva-phone-mcp`) | MCP streamable HTTP `/phone/agents/<agent>/mcp` (sre) | the paired phone's 19 tools → `ActionResult`; same dispatcher (access, tiers, approvals, kill switch, audit). Reads run at once; dialling, answering, holding, hanging up, keypad tones and disconnecting wait for a person |
-| phone edge → miva-wss | WebSocket `ws://<mac>:8070/phone/call-audio` + `PHONE_AUDIO_TOKEN`, one socket per call | `miva_contracts.call_audio`: `hello` (call id + subject, formats; never a number), `ready`, `flush`, `end`; binary mono s16le, 16 kHz up (the caller) / 24 kHz down (MIVA's voice) |
-| SRE console agent → MCP (`miva-phone-mcp`) | `/phone/agents/sre/mcp` | get_number, dial_number (`message`: why MIVA calls; the brief goes to miva-wss before it rings), hang_up; the phone controls: phone_status, connect_bluetooth / disconnect_bluetooth, get_auto_answer / set_auto_answer (→ miva-wss); every action approved on the console |
+| phone edge → miva-wss | WebSocket `ws://<mac>:8070/phone/call-audio` + `PHONE_AUDIO_TOKEN`, one socket per call | `miva_contracts.call_audio`: `hello` (call id + subject, formats; never a number), `ready` (only for MIVA's own calls: a dial's brief, a call MIVA answered, a reconnect of one it joined; any other call gets `end` at once and MIVA stays off it), `flush`, `end`; binary mono s16le, 16 kHz up (the caller) / 24 kHz down (MIVA's voice) |
+| SRE console agent → MCP (`miva-phone-mcp`) | `/phone/agents/sre/mcp` | get_number, dial_number (`message`: why MIVA calls; every dial's brief goes to miva-wss before it rings and marks the call as MIVA's), hang_up; the phone controls: phone_status, connect_bluetooth / disconnect_bluetooth, get_auto_answer / set_auto_answer (→ miva-wss); every action approved on the console |
 | miva-wss → MCP (`miva-phone-mcp`) | `/phone/agents/phone_caller/mcp` | the caller agent's own call: answer_incoming_call (code decides), end_call (call id from the transport; hung up only after MIVA's goodbye has played out), ask_owner, take_message, press_menu_key (a call cue's one key: chosen by the local cue rule in code, never the model), fill_report / submit_report (a call cue's form: code checks each value; `ReportUpdate` → `ReportResult`) |
 | listener → miva-wss | `GET /phone/calls/live`, `WS /phone/calls/{id}/listen` + `PHONE_AUDIO_TOKEN` | `LiveCalls`, `TapHello` + side-tagged PCM: listen only (the phone simulator's "Tap agent's call") |
 | MCP server → miva-wss | HTTP `phone_audio.wss_url` + `PHONE_AUDIO_TOKEN` | `CallBrief`, `OwnerRequest`, `TakenMessage` → `CallDeskResult`; `GET/POST /phone/controls/auto-answer`: `AutoAnswerChange` → `AutoAnswerState` |
@@ -351,6 +328,12 @@ agent dedupes per incident. `caller.enabled` is False by default, so the MCP ser
    maintenance window suppresses it. Repeats extend one alarm episode in the graph.
 3. **Severity:** Jev answers four judgments (on air now / soon / redundancy lost / monitoring only); a truth
    table in code picks SEV1–4; unsettled → Gemini → conservative label; never below the rule's floor.
+3b. **Route (owning team):** the rule's fault domain, else a confident T1's (no model). Otherwise (operator / SRE
+   reports, inconclusive T1) the router agent asks Jev a Choice over source / playout / monitoring with a
+   companion Noul (does the incident show where the fault is?); code settles it at noul ≥ 0.7 and top domain
+   ≥ `routing_min_probability`; else Gemini (prompt `router`), else routing.yaml's `fallback_team`, marked
+   for review. The team always comes from routing.yaml; the verdict is `detection.routing`. It runs before the
+   fan-out, so the bridge invitees and the call ladder use it.
 4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
    `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
    (logs + the 5 most similar past incidents with work notes + up to 2 document searches → checked
@@ -371,7 +354,10 @@ agent dedupes per incident. `caller.enabled` is False by default, so the MCP ser
    the incident. The troubleshooting agent then finds it for the next similar incident, or when someone asks it
    to troubleshoot an issue (`POST /troubleshoot`), and cites what worked. Only reviewed material is learned.
    With Neo4j, the closed incident is also sent to the ingestion service and retrieved from the graph next time.
-   Later: the scribe drafts runbook / alert rule / routing rule changes from the same summary.
+   The scribe (on approval) drafts from the same summary, into the `scribe` section: a runbook (steps naming
+   only known tools), an alert rule change (a request handed to the rule editor: a pending proposal with its dry
+   run) and a routing change (team from routing.yaml). Drafts only: publishing a runbook (`publish_runbook`)
+   and applying a rule or routing change need a person (approval pipeline: to be wired).
    Detector rule changes from chat / voice are proposals with a dry run; applying one needs an approval.
 
 ## Safety model

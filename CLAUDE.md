@@ -6,7 +6,10 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 ## Repo layout (uv workspace)
 - `apps/backend` (`miva_backend`): FastAPI hub. Rule-based detector, Jev severity, incident controller + LangGraph
   (remediation graph: plan → executor_agent via MCP, actions approved on the SRE console → re-plan), Jev handoff
-  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer, caller_agent), alerts, activity feed,
+  router, agents (meeting_manager, troubleshooting_agent, executor_agent, summarizer, caller_agent, router_agent:
+  fault domain -> owning team when neither the rule nor a confident T1 names it (Jev Choice + companion Noul, truth
+  table in code, Gemini fallback, else routing.yaml's fallback team for review), scribe_agent: drafts a runbook /
+  alert rule change (via the rule editor, pending approval) / routing change from an approved summary), alerts, activity feed,
   retrieval (`rag/`: past incidents + documents from Neo4j, vector top 10 → cross-encoder rerank → top 5 + work
   notes / section images and tables; access levels per caller in `policies/knowledge_access.yaml`; the
   troubleshooting agent searches documents at most twice and posts findings only when none is relevant), learning
@@ -54,7 +57,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   bluez_input -> virtual speaker `miva_in`, virtual mic `miva_out` -> bluez_output (deploy/pipewire, deploy/wireplumber).
   `miva_phone.audio` (systemd `miva-phone-audio`) streams each call's audio over a WebSocket to `miva-wss`
   (voice agent's `miva_voice/phone/`, its own container :8070, bearer `PHONE_AUDIO_TOKEN`, models
-  `miva_contracts.call_audio`). Its call agent `live` (default) is MIVA's caller agent on Gemini Live (prompt
+  `miva_contracts.call_audio`). miva-wss joins only MIVA's own calls (in code: a dial's brief, a call the incoming
+  desk claimed before answering, a reconnect of one it joined, a simulator call); a call the owner places or answers
+  on the handset gets `end` at once: no agent, no recording, never hung up. Its call agent `live` (default) is MIVA's caller agent on Gemini Live (prompt
   `phone_call` + per-call instructions from `phone/prompting.py`; MCP agent `phone_caller`: answer_incoming_call (code
   only), end_call, ask_owner, take_message). In code, not prompts: the opening ("Hello?" both ways), the
   "Am I audible?" silence check, auto-answer of incoming calls (the owner's switch, kept in Redis by miva-wss;

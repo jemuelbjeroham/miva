@@ -7,7 +7,8 @@ on_signal(signal):
                                                         if its rule floor is worse, re-triage and start only the
                                                         agents that have not run yet (e.g. alert + bridge)
     otherwise                                        -> open it in the state store and run the graph:
-        classify (Jev severity) -> policy says what to start -> alert | meeting_manager | troubleshooting_agent
+        classify (Jev severity) -> route (fault domain -> owning team; router agent, only when neither the rule
+        nor a confident T1 named it) -> policy says what to start -> alert | meeting_manager | troubleshooting_agent
         in parallel, each under its own time budget -> finalize (archive)
         troubleshooting_agent = the remediation graph: plan -> executor runs it (if severity.yaml `execute`)
             -> handed back (a step failed / not as expected) -> re-plan -> executor ... (at most max_replans)
@@ -19,7 +20,8 @@ posted). One remediation at a time per incident; every action still waits for a 
 
 Learning loop (also decided here):
     on_meeting_ended(transcript)  -> summarizer drafts the summary (pending_review) under its time budget
-    approve_summary(id, text, by) -> the SRE's reviewed text is stored; on a closed incident it is learned now
+    approve_summary(id, text, by) -> the SRE's reviewed text is stored; on a closed incident it is learned now;
+                                     the scribe drafts a runbook / alert rule / routing change from it (drafts)
     close(id, by, note)           -> refused while a summary waits for review; then status closed, the issue +
                                      approved summary + metadata go to incident knowledge (only if a person
                                      reviewed something: approved summary or closing note), and the incident
@@ -42,6 +44,7 @@ from miva_contracts.incident import (
     IncidentState,
     IncidentSummary,
     MeetingTranscript,
+    RoutingVerdict,
     SummarySection,
 )
 from miva_observability import bind_context, get_logger
@@ -50,6 +53,8 @@ from ..activity.feed import Activity, NullActivity
 from ..agents.caller_agent import CallerAgent
 from ..agents.executor_agent import ExecutorAgent
 from ..agents.meeting_manager import MeetingManager
+from ..agents.router_agent import RouterAgent
+from ..agents.scribe_agent import ScribeAgent
 from ..agents.summarizer import Summarizer
 from ..agents.troubleshooting_agent import TroubleshootingAgent
 from ..classifiers.severity import SeverityClassifier, worse
@@ -92,6 +97,8 @@ DISPLAY = {
     "executor_agent": "Executor",
     "summarizer": "Summarizer",
     "caller_agent": "Caller",
+    "router_agent": "Router",
+    "scribe_agent": "Scribe",
 }
 
 
@@ -110,6 +117,8 @@ class Budgets:
     summarizer_s: float = 90.0
     executor_s: float = 1200.0  # a whole plan run, approvals included
     caller_s: float = 30.0  # hand the call to the caller agent (it rings and escalates on its own)
+    scribe_s: float = 120.0  # drafts after the summary is approved (Gemini, then the rule editor)
+    router_s: float = 20.0  # Jev, then the Gemini fallback; over budget: routing.yaml's fallback team
 
 
 class CloseRefused(RuntimeError):
@@ -137,6 +146,8 @@ class IncidentController:
         max_replans: int = 1,
         correlator: Correlator | None = None,
         caller: CallerAgent | None = None,
+        router: RouterAgent | None = None,
+        scribe: ScribeAgent | None = None,
     ) -> None:
         self.store, self.classifier, self.policy = store, classifier, policy
         self.alerts, self.meeting, self.troubleshooting = alerts, meeting, troubleshooting
@@ -146,6 +157,8 @@ class IncidentController:
         self.execute_plans, self.max_replans = execute_plans, max_replans
         self.correlator = correlator
         self.caller = caller
+        self.router = router
+        self.scribe = scribe
         self.triage: TriageDesk | None = None  # set by the composition root (it needs the ticket desk)
         self.graph = build_graph(self._nodes())
         self.remediation = build_remediation_graph(
@@ -473,7 +486,26 @@ class IncidentController:
             if st is not None and st.status == IncidentStatus.CLOSED and st.closure is not None:
                 log.info("summary approved after close: learning it now")
                 await self._learn(st)  # summary arrived after the incident was closed: learn it now
+            self._draft(incident_id)
         return section
+
+    def _draft(self, incident_id: str) -> None:
+        """The summary is approved: the scribe drafts from it in the background (drafts only, for a person)."""
+        if self.scribe is None:
+            return
+        scribe = self.scribe
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                status = await self._guard(incident_id, "scribe_agent", self.budgets.scribe_s,
+                                           lambda: scribe.run(incident_id))  # fmt: skip
+                st = await self.store.get(incident_id)
+                if status != "scribe_agent" and st is not None and st.scribe and st.scribe.status == "drafting":
+                    await scribe.mark_failed(incident_id, status.split(":", 1)[-1])
+
+        task = asyncio.create_task(work(), name=f"scribe-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def close(self, incident_id: str, closed_by: str, resolution_note: str | None = None) -> IncidentState:
         with bind_context(incident_id=incident_id):
@@ -557,6 +589,7 @@ class IncidentController:
     def _nodes(self) -> AgentNodes:
         return AgentNodes(
             classify=self._classify,
+            route=self._route,
             alert=self._alert,
             meeting_manager=self._meeting,
             troubleshooting_agent=self._troubleshooting,
@@ -596,6 +629,49 @@ class IncidentController:
             summary = "finished" if status == "done" else f"{status.replace('_', ' ')}: {error}"
             await self.activity.note(incident_id, who, summary, outcome="ok" if status == "done" else "failed")
         return f"{name}:{status}" if status != "done" else name
+
+    async def _route(self, s: IncidentGraphState) -> dict:
+        """Which team owns the incident, before the bridge and the call ladder read it. A domain the rule or a
+        confident T1 named is only recorded (no model); otherwise the router agent judges it. A settled routing is
+        never redone; one that needs review is judged again when new information re-triages the incident."""
+        st = await self.store.get(s.incident_id)
+        det = st.detection if st else None
+        if st is None or det is None or (det.routing is not None and not det.routing.needs_review):
+            return {"trail": ["route"]}
+        if det.fault_domain is not None and det.routing is None:
+            source = "rule" if det.signal.fault_domain is not None else "t1"
+            verdict = RoutingVerdict(domain=det.fault_domain, team=det.owning_team or self.policy.team_for(
+                det.fault_domain), source=source, row="rule" if source == "rule" else "t1_confident")  # fmt: skip
+        elif self.router is None:
+            return {"trail": ["route"]}
+        else:
+            router, situation = self.router, st.situation
+            box: list[RoutingVerdict] = []
+
+            async def work() -> RoutingVerdict:
+                box.append(await router.route(s.signal, situation))
+                return box[-1]
+
+            await self._guard(s.incident_id, "router_agent", self.budgets.router_s, work)
+            if not box:  # failed / over budget: the fallback team stands, for a person to confirm
+                box.append(RoutingVerdict(team=det.owning_team or self.policy.fallback_team, source="fallback",
+                                          row="router_failed", needs_review=True))  # fmt: skip
+            verdict = box[-1]
+        latest = await self.store.get(s.incident_id)  # a merge may have touched the section meanwhile
+        cur = latest.detection if latest and latest.detection else det
+        if cur.fault_domain is not None and verdict.source not in ("rule", "t1") and cur.routing is None:
+            return {"trail": ["route"]}  # T1 got there first: its domain stands
+        update: dict = {"routing": verdict, "owning_team": verdict.team}
+        if verdict.domain is not None:
+            update["fault_domain"] = verdict.domain
+        await self.store.put_section(s.incident_id, "detection", cur.model_copy(update=update), writer="controller")
+        if verdict.source not in ("rule", "t1"):
+            where = verdict.domain.value if verdict.domain else "domain unknown"
+            note = f"routed to {verdict.team.value} ({where}; {verdict.source}, {verdict.row})" + (
+                " needs review" if verdict.needs_review else ""
+            )
+            await self.store.add_timeline(s.incident_id, "controller", note[:300])
+        return {"trail": ["route"]}
 
     async def _classify(self, s: IncidentGraphState) -> dict:
         before = await self.store.get(s.incident_id)

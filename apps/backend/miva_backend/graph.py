@@ -1,7 +1,8 @@
 """Incident graph (LangGraph): the order of work for one incident. The controller builds it with real nodes;
 tests inject stubs, so every agent also runs standalone.
 
-    START -> classify -> fan-out (in parallel, per policies/severity.yaml):
+    START -> classify (severity) -> route (fault domain -> owning team: rule / T1 / Jev / Gemini / fallback)
+          -> fan-out (in parallel, per policies/severity.yaml; the bridge and the call ladder use the routed team):
                            alert                   (SEV1 critical / SEV2 warning)
                            meeting_manager         (bridge: SEV1 / SEV2)
                            troubleshooting_agent   (SEV1-3: the remediation graph below)
@@ -63,6 +64,7 @@ def _placeholder(name: str) -> Node:
 @dataclass
 class AgentNodes:
     classify: Node = _placeholder("classify")
+    route: Node = _placeholder("route")
     alert: Node = _placeholder("alert")
     meeting_manager: Node = _placeholder("meeting_manager")
     troubleshooting_agent: Node = _placeholder("troubleshooting_agent")
@@ -81,7 +83,8 @@ def build_graph(nodes: AgentNodes | None = None) -> CompiledStateGraph:
     for f in fields(AgentNodes):
         g.add_node(f.name, getattr(nodes, f.name))
     g.add_edge(START, "classify")
-    g.add_conditional_edges("classify", fan_out, [*BRANCHES, "finalize"])
+    g.add_edge("classify", "route")
+    g.add_conditional_edges("route", fan_out, [*BRANCHES, "finalize"])
     for b in BRANCHES:
         g.add_edge(b, "finalize")
     g.add_edge("finalize", END)
