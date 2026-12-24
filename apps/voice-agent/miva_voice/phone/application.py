@@ -62,6 +62,7 @@ def build_app(cfg: Settings) -> FastAPI:
     if cfg.phone_edge_token is not None:  # follows ringing calls; answers only while the switch is on
         edge_token = cfg.phone_edge_token.get_secret_value()
         desk = IncomingDesk(lambda: follow_call_events(cfg.phone_edge_url, edge_token), toolbox,
-                            answer_after_s=pa.answer_after_s, enabled=switch.enabled)  # fmt: skip
+                            answer_after_s=pa.answer_after_s, enabled=switch.enabled,
+                            claim=lambda subject: store.claim_call(subject, pa.max_call_s))  # fmt: skip
         deps.background.append(desk.run)
     return create_app(cfg, deps)

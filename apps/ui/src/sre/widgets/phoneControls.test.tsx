@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { PhoneControls } from "../../contracts";
 import { MockPhoneControls } from "../../adapters/mock/mockPhoneControls";
 import { AdaptersProvider } from "../../state/adapters";
-import { usePhoneControls } from "../../state/hooks";
+import { keepKnownAutoAnswer, usePhoneControls } from "../../state/hooks";
 import { testAdapters } from "../../testing/mockAdapters";
 import { PhoneControlsWidget } from "./phoneControls";
 
@@ -71,5 +71,25 @@ describe("phone controls", () => {
     const down = { ...controls, bluetooth: null, bluetooth_error: "the MCP server is unreachable (ConnectError)" };
     render(<PhoneControlsWidget {...STATIC} controls={down} />);
     expect(screen.getByText(/Can't reach the phone edge/)).toBeTruthy();
+  });
+
+  it("a failed check keeps the last confirmed switch, marked unconfirmed and locked, never shown as off", () => {
+    const on: PhoneControls = {
+      bluetooth: null,
+      bluetooth_error: null,
+      auto_answer: { enabled: true, by: "asha", at: null },
+      auto_answer_error: null,
+      detail: null,
+    };
+    const failed = { ...on, auto_answer: null, auto_answer_error: "miva-wss is unreachable (RemoteProtocolError)" };
+    const shown = keepKnownAutoAnswer(on, failed);
+    expect(shown.auto_answer?.enabled).toBe(true);
+    expect(keepKnownAutoAnswer(null, failed).auto_answer).toBeNull(); // nothing confirmed yet: unknown, not off
+    expect(keepKnownAutoAnswer(shown, on).auto_answer_error).toBeNull(); // the next good check clears it
+    render(<PhoneControlsWidget {...STATIC} controls={shown} />);
+    const sw = screen.getByRole("switch") as HTMLButtonElement;
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(sw.disabled).toBe(true);
+    expect(screen.getByText(/Last confirmed on; can't reach MIVA's call service right now/)).toBeTruthy();
   });
 });

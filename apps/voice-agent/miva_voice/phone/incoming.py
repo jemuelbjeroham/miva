@@ -4,8 +4,9 @@ phone_audio.auto_answer is its default).
 Follows the phone edge's live call events (`GET /events?types=call.`, bearer PHONE_EDGE_TOKEN, SSE): on
 `call.incoming` it lets the phone ring phone_audio.answer_after_s, then calls the caller agent's MCP tool
 answer_incoming_call (agent phone_caller, through the dispatcher) for that call, if auto-answer is still on then
-(off: the call is left ringing for the owner). Deciding to answer is code, not a model. The call then goes active
-and the edge opens its audio socket: the caller agent takes it from there.
+(off: the call is left ringing for the owner). Deciding to answer is code, not a model. Just before it answers, the
+desk claims the call (`claim`): miva-wss joins only calls that are MIVA's, so a call the owner answers on the handset
+stays theirs. The call then goes active and the edge opens its audio socket: the caller agent takes it from there.
 A second call while one is up (`call.waiting`) is never answered by MIVA.
 """
 
@@ -62,9 +63,10 @@ class IncomingDesk:
         answer_after_s: float = 1.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         enabled: Callable[[], Awaitable[bool]] | None = None,  # the auto-answer switch; None = always on
+        claim: Callable[[str], Awaitable[None]] | None = None,  # marks a call as MIVA's (call store), before answering
     ) -> None:
         self.events, self.toolbox, self.answer_after_s, self.sleep = events, toolbox, answer_after_s, sleep
-        self.enabled = enabled
+        self.enabled, self.claim = enabled, claim
         self.left_ringing: list[str] = []
         self.ringing: dict[str, asyncio.Task] = {}
         self.answered: list[str] = []
@@ -84,6 +86,14 @@ class IncomingDesk:
             self.left_ringing.append(ev.subject)
             log.info("incoming call: auto-answer is off, left ringing", extra={"subject": ev.subject})
             return
+        if self.claim is not None:
+            try:
+                await self.claim(ev.subject)
+            except Exception as e:  # noqa: BLE001 - unclaimed, MIVA would not join it: leave it ringing for the owner
+                self.left_ringing.append(ev.subject)
+                log.warning("incoming call: could not claim it, left ringing", extra={"subject": ev.subject,
+                            "error": type(e).__name__})  # fmt: skip
+                return
         box = self.toolbox(f"incoming:{ev.subject.rsplit('/', 1)[-1]}")
         try:
             res = await box.call_raw(ToolCall("answer", ANSWER, {"call_id": line}))

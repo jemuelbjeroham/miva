@@ -5,7 +5,10 @@
 - memory  `<prefix>:phone:memory:<key>`  the last phone_audio.memory_keep call summaries with that number, newest
                                          first (TTL phone_audio.memory_ttl_days, renewed by each call).
 - auto_answer `<prefix>:phone:auto_answer` the owner's auto-answer switch (AutoAnswerState, no expiry).
-`<key>` is a hash of the normalised number: no phone number appears in a Redis key.
+- mine    `<prefix>:phone:mine:<subject>` a call that is MIVA's: one MIVA answered (claimed just before it answers)
+                                         or one MIVA joined (kept so a reconnect mid-call is joined again). TTL.
+`<key>` is a hash of the normalised number: no phone number appears in a Redis key. `<subject>` is the call's
+events subject (call/c-<12 hex>), not a number.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ def number_key(number: str) -> str:
 class CallStore(Protocol):
     async def put_brief(self, brief: CallBrief) -> None: ...
     async def take_brief(self, number: str) -> CallBrief | None: ...
+    async def has_brief(self, number: str) -> bool: ...
+    async def claim_call(self, subject: str, ttl_s: float) -> None: ...
+    async def is_claimed(self, subject: str) -> bool: ...
     async def recall(self, number: str) -> list[CallMemory]: ...
     async def remember(self, number: str, memory: CallMemory) -> None: ...
     async def save_report(self, report: SavedReport) -> None: ...
@@ -60,12 +66,22 @@ class MemoryCallStore:
         self.memories: dict[str, list[CallMemory]] = {}
         self.reports: list[SavedReport] = []
         self.auto_answer: AutoAnswerState | None = None
+        self.claimed: set[str] = set()
 
     async def put_brief(self, brief: CallBrief) -> None:
         self.briefs[number_key(brief.number)] = brief
 
     async def take_brief(self, number: str) -> CallBrief | None:
         return self.briefs.pop(number_key(number), None)
+
+    async def has_brief(self, number: str) -> bool:
+        return number_key(number) in self.briefs
+
+    async def claim_call(self, subject: str, ttl_s: float) -> None:
+        self.claimed.add(subject)
+
+    async def is_claimed(self, subject: str) -> bool:
+        return subject in self.claimed
 
     async def recall(self, number: str) -> list[CallMemory]:
         return list(self.memories.get(number_key(number), []))
@@ -99,6 +115,15 @@ class RedisCallStore:
     async def take_brief(self, number: str) -> CallBrief | None:
         raw = await self.r.getdel(f"{self.prefix}:brief:{number_key(number)}")
         return CallBrief.model_validate_json(raw) if raw else None
+
+    async def has_brief(self, number: str) -> bool:
+        return bool(await self.r.exists(f"{self.prefix}:brief:{number_key(number)}"))
+
+    async def claim_call(self, subject: str, ttl_s: float) -> None:
+        await self.r.set(f"{self.prefix}:mine:{subject}", "1", ex=max(1, int(ttl_s)))
+
+    async def is_claimed(self, subject: str) -> bool:
+        return bool(await self.r.exists(f"{self.prefix}:mine:{subject}"))
 
     async def recall(self, number: str) -> list[CallMemory]:
         raw = await self.r.lrange(f"{self.prefix}:memory:{number_key(number)}", 0, self.keep - 1)

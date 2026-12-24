@@ -89,8 +89,11 @@ def bind_phone_tools(registry: ToolRegistry, handset: Handset | None, desk: Call
         dialable = indian_dialable(number)  # checked again here: an approved request is replayed from the store
         if dialable is None:
             raise ValueError("only Indian (+91), toll-free (1800) or non-emergency short codes can be dialled")
-        if message:  # MIVA's caller agent must know why it calls before the call connects
-            brief = CallBrief(number=dialable, message=message, contact_name=contact_name, requested_by=requested_by)
+        # Every dial MIVA places leaves a brief before it rings: it says why MIVA calls (if it was told) and marks
+        # the call as MIVA's (miva-wss joins only MIVA's own calls; one the owner dials from the phone has none).
+        if message or desk is not None:  # a message needs miva-wss; without one, no miva-wss = just dial
+            brief = CallBrief(number=dialable, message=message or None, contact_name=contact_name,
+                              requested_by=requested_by)  # fmt: skip
             await _desk(desk).put_brief(brief)
         return (await _handset(handset).dial_number(dialable)).model_dump(mode="json")
 

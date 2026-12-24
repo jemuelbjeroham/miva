@@ -59,6 +59,7 @@ export function PhoneControlsWidget({ controls, error, pending, bluetooth, setAu
   const [confirming, setConfirming] = useState(false);
   const bt = controls?.bluetooth ?? null;
   const aa = controls?.auto_answer ?? null;
+  const aaError = controls?.auto_answer_error ?? null; // with aa set: the last confirmed switch, not re-confirmed
   const connected = bt?.connected ?? false;
   const busy = pending !== null;
 
@@ -101,12 +102,14 @@ export function PhoneControlsWidget({ controls, error, pending, bluetooth, setAu
             <strong>Auto-answer</strong>
             <span className="small muted pctl-sub">
               {aa === null
-                ? controls?.auto_answer_error
-                  ? `Can't reach MIVA's call service: ${controls.auto_answer_error}`
+                ? aaError
+                  ? `Can't reach MIVA's call service: ${aaError}`
                   : "Checking…"
-                : aa.enabled
-                  ? "On: MIVA answers incoming calls."
-                  : "Off: incoming calls ring for you; MIVA stays off the line."}
+                : aaError
+                  ? `Last confirmed ${aa.enabled ? "on" : "off"}; can't reach MIVA's call service right now (${aaError}).`
+                  : aa.enabled
+                    ? "On: MIVA answers incoming calls."
+                    : "Off: incoming calls ring for you; MIVA stays off the line."}
             </span>
           </span>
           <button
@@ -115,7 +118,7 @@ export function PhoneControlsWidget({ controls, error, pending, bluetooth, setAu
             role="switch"
             aria-checked={aa?.enabled ?? false}
             aria-labelledby="pctl-auto-label"
-            disabled={busy || aa === null}
+            disabled={busy || aa === null || aaError !== null}
             onClick={() => aa && void setAutoAnswer(!aa.enabled)}
           >
             <span className="pctl-knob" aria-hidden="true" />

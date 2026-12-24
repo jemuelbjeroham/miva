@@ -1,9 +1,15 @@
 """miva-wss: the phone edge's call audio (`WS /phone/call-audio`, one socket per call) and the caller agent's desk.
 
 Socket handshake, in code: bearer PHONE_AUDIO_TOKEN (checked before accept; no token configured = every socket
-refused), then the edge's `hello` (call, party, formats). Formats must match phone_audio. Then `ready`, and the call
-agent runs: binary in = the caller; binary out = MIVA's voice; `flush` = drop MIVA's queued voice; `end` either way.
-A call is cut after phone_audio.max_call_s.
+refused), then the edge's `hello` (call, party, formats). Formats must match phone_audio. Then, only for MIVA's own
+calls, `ready`, and the call agent runs: binary in = the caller; binary out = MIVA's voice; `flush` = drop MIVA's
+queued voice; `end` either way. A call is cut after phone_audio.max_call_s.
+
+MIVA's own calls (decided in code, `is_mivas`): an outgoing call with a brief (MIVA dialled it: dial_number leaves one
+before every dial), an incoming call the incoming desk claimed just before it answered, a call MIVA already joined
+(a reconnect mid-call), or a phone simulator call. Any other call is the owner's (placed or answered on the handset):
+miva-wss answers `end` at once (the edge stops streaming that call and never hangs it up); no agent, no recording,
+nothing on the console. When the store cannot say, the call is treated as the owner's.
 
 HTTP (same bearer; the MCP server's tools and the backend):
 - POST /phone/briefs                          CallBrief: why MIVA is calling (dial_number, before it rings)
@@ -162,7 +168,7 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
     @app.post("/phone/briefs", dependencies=[Depends(bearer)])
     async def put_brief(brief: CallBrief) -> CallDeskResult:
         await deps.store.put_brief(brief)
-        log.info("call brief stored", extra={"to": mask(brief.number), "chars": len(brief.message)})
+        log.info("call brief stored", extra={"to": mask(brief.number), "chars": len(brief.message or "")})
         return CallDeskResult(ok=True, detail="MIVA will deliver the message when the call connects")
 
     @app.post("/phone/calls/{session_id}/owner-request", dependencies=[Depends(bearer)])
@@ -273,7 +279,29 @@ def create_app(cfg: Settings, deps: PhoneDeps) -> FastAPI:
             await ws.send_text(CallAudioEnd(reason="audio format mismatch").model_dump_json())
             await ws.close(code=POLICY_VIOLATION)
             return
+        if not await is_mivas(hello):
+            log.info("call audio: the owner's call, MIVA stays off it", extra={"subject": hello.subject,
+                     "direction": hello.direction})  # fmt: skip
+            with contextlib.suppress(Exception):
+                await ws.send_text(CallAudioEnd(reason="not MIVA's call").model_dump_json())
+                await ws.close()
+            return
         await serve_call(ws, hello)
+
+    async def is_mivas(hello: CallAudioHello) -> bool:
+        if hello.simulated:
+            return True
+        try:
+            mine = await deps.store.is_claimed(hello.subject) or (
+                hello.direction == "outgoing" and bool(hello.number) and await deps.store.has_brief(hello.number or "")
+            )
+            if mine:  # remembered for the call's length: a reconnect mid-call (brief already taken) is joined again
+                await deps.store.claim_call(hello.subject, pa.max_call_s)
+            return mine
+        except Exception as e:  # noqa: BLE001 - cannot tell: never take over what may be the owner's own call
+            log.warning("call audio: cannot tell whose call it is, MIVA stays off it",
+                        extra={"subject": hello.subject, "error": type(e).__name__})  # fmt: skip
+            return False
 
     async def serve_call(ws: WebSocket, hello: CallAudioHello) -> None:
         session = CallSession(f"PCA-{uuid.uuid4().hex[:12]}", hello, deps.reporter)

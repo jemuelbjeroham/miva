@@ -99,6 +99,7 @@ def test_sample_agent_plays_the_recording_measures_the_caller_and_reports_the_ca
         return agents[-1]
 
     with TestClient(create_app(c_, PhoneDeps(agent=factory, reporter=reporter))) as c:
+        c.post("/phone/briefs", json={"number": ASHA}, headers=AUTH)  # MIVA dialled it (dial_number's brief)
         with c.websocket_connect(CALL_AUDIO_PATH, headers=AUTH) as ws:
             ws.send_text(hello().model_dump_json())
             assert parse_control(ws.receive_text()).agent == "sample"

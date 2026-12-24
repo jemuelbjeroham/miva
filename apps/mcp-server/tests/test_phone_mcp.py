@@ -237,6 +237,12 @@ async def test_a_dial_needs_its_message_waits_for_approval_then_briefs_miva_befo
     assert b.message == DIAL["message"]
 
 
+async def test_every_dial_miva_places_leaves_a_brief_so_miva_wss_knows_the_call_is_its_own(app, handset, desk):
+    await app.state.dispatcher.registry.get(p.DIAL_NUMBER)(number="+91 98450 00002")  # no message
+    assert [(b.number, b.message) for b in desk.briefs] == [("+919845000002", None)]
+    assert handset.calls_made == [("dial", "+919845000002")]
+
+
 async def test_a_number_outside_india_never_becomes_a_request(app, handset):
     for bad in ("+44 7700 900123", "+1 555 0100", "99999"):
         res, _ = await _call(app, p.DIAL_NUMBER, {"number": bad, **DIAL})

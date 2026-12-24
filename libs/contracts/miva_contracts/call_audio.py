@@ -83,11 +83,12 @@ def _now() -> datetime:
 
 
 class CallBrief(BaseModel):
-    """Why MIVA is calling: stored by the MCP server's dial_number before it dials, taken by miva-wss when that call
-    connects (matched by number; one call at a time on the phone)."""
+    """A call MIVA is placing, and why: stored by the MCP server's dial_number before every dial, taken by miva-wss
+    when that call connects (matched by number; one call at a time on the phone). It is also what makes an outgoing
+    call MIVA's: a call the owner places from the phone has no brief, and MIVA stays off it."""
 
     number: str = Field(min_length=3, max_length=32)  # the dialable form
-    message: str = Field(min_length=1, max_length=1000)  # what the owner asked MIVA to say, in their words
+    message: str | None = Field(default=None, min_length=1, max_length=1000)  # what to say, in the owner's words
     contact_name: str | None = Field(default=None, max_length=80)
     requested_by: str = Field(default="console", max_length=120)  # the console seat (transport, not the model)
     created_at: datetime = Field(default_factory=_now)

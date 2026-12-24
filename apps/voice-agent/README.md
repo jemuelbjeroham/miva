@@ -169,8 +169,13 @@ tool loop, the same tool declarations as Live, at most `chat.max_tool_steps` rou
 
 ## miva-wss: MIVA on phone calls (`miva_voice/phone/`, its own container :8070)
 
-The phone edge streams each connected call's audio here (`WS /phone/call-audio`). The caller agent (`caller.py`) runs
-one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instructions for that call):
+The phone edge streams each connected call's audio here (`WS /phone/call-audio`). miva-wss joins only MIVA's own
+calls (`server.py` `is_mivas`, in code): one MIVA dialled (dial_number leaves a brief before every dial), one the
+incoming desk claimed just before it answered, a reconnect of a call it already joined, or a simulator call. A call
+the owner places or answers on the handset is answered with `end` at once: the edge stops streaming it (never hangs
+it up); no caller agent, no recording, nothing on the console. If Redis cannot say, the call is left to the owner.
+
+The caller agent (`caller.py`) runs one Gemini Live session per call (prompt `phone_call` + `prompting.py`'s instructions for that call):
 
 - outgoing (the SRE console's dial_number with a `message`): says "Hello?", waits, introduces itself as MIVA calling
   on the owner's behalf, delivers the message, asks "anything else?", says goodbye, then ends the call (end_call:

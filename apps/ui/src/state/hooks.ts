@@ -789,6 +789,14 @@ export interface PhoneControlsState {
 }
 
 /** Polls GET /phone/controls every `pollMs`; a control's answer replaces the state at once. */
+/** A check of the switch that failed (auto_answer null, with its error) keeps the last confirmed switch: shown as
+ *  unconfirmed, never as "off". The error stays, so the widget can say so and lock the switch. */
+export function keepKnownAutoAnswer(prev: PhoneControls | null, next: PhoneControls): PhoneControls {
+  if (next.auto_answer === null && next.auto_answer_error && prev?.auto_answer)
+    return { ...next, auto_answer: prev.auto_answer };
+  return next;
+}
+
 export function usePhoneControls(pollMs = 5000): PhoneControlsState {
   const { phoneControls } = useAdapters();
   const log = useLog();
@@ -806,7 +814,7 @@ export function usePhoneControls(pollMs = 5000): PhoneControlsState {
       try {
         const c = await phoneControls.state(ctrl.signal);
         if (alive && !busy.current) {
-          setControls(c);
+          setControls((prev) => keepKnownAutoAnswer(prev, c));
           setError("");
         }
       } catch (e) {
@@ -828,7 +836,7 @@ export function usePhoneControls(pollMs = 5000): PhoneControlsState {
       setPending(what);
       try {
         const c = await act();
-        setControls(c);
+        setControls((prev) => keepKnownAutoAnswer(prev, c));
         setError("");
         log.info("phone.control", { control: what, ...fields, detail: c.detail });
       } catch (e) {

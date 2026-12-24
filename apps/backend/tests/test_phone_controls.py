@@ -89,3 +89,22 @@ def test_who_may_see_and_use_the_phone_controls():
     assert permission_for("GET", "/phone/controls") == "sre.view"
     assert permission_for("POST", "/phone/controls/bluetooth") == "sre.act"
     assert permission_for("POST", "/phone/controls/auto-answer") == "sre.act"
+
+
+async def test_a_connection_miva_wss_already_closed_is_retried_once_not_shown_as_auto_answer_off():
+    phone, drops = Phone(), {"n": 1}
+
+    def wss(req: httpx.Request) -> httpx.Response:
+        if drops["n"]:  # e.g. miva-wss restarted: the pooled connection is dead
+            drops["n"] -= 1
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return phone.wss(req)
+
+    st = await desk(phone.mcp, wss).state("asha")
+    assert st.auto_answer is not None and st.auto_answer.enabled and st.auto_answer_error is None
+
+    def always(_req):
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    st = await desk(phone.mcp, always).state("asha")
+    assert st.auto_answer is None and "RemoteProtocolError" in st.auto_answer_error, "twice: reported, not guessed"

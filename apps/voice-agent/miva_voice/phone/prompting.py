@@ -20,7 +20,7 @@ def call_instructions(hello: CallAudioHello, owner: str, brief: CallBrief | None
              f"- You are calling on behalf of {owner}."]  # fmt: skip
     lines.append(f"- The other person: {party}.")
     if hello.direction == "outgoing":
-        if brief is not None:
+        if brief is not None and brief.message:
             lines.append(f'- Why you are calling, in {owner}\'s words (deliver this): "{brief.message}"')
         else:
             lines.append(f"- No message was given for this call: say you are calling for {owner}, ask them to "
@@ -63,7 +63,7 @@ OWNER_BUSY = (f"{NOTE} {{owner}} is busy and cannot take the call now. Tell the 
 def cue_instructions(hello: CallAudioHello, brief: CallBrief | None, party: str) -> str:
     """THIS CALL for a call cue's voice (its own prompt, local): only what code knows about the call."""
     lines = ["THIS CALL", f"- The other side: {party}.", f"- Direction: {hello.direction}."]
-    if brief is not None:
+    if brief is not None and brief.message:
         lines.append(f'- Notes for this call, from the owner: "{brief.message}"')
     return "\n".join(lines)
 

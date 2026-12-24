@@ -5,6 +5,8 @@
   tool call: the person pressing the button is the approval, and no model can reach the route.
 - Auto-answer: miva-wss (`/phone/controls/auto-answer`, bearer PHONE_AUDIO_TOKEN), which keeps the switch.
 Who acted comes from the console session, never a request body. A part that cannot be reached is None, with why.
+A pooled connection the other side already closed (e.g. miva-wss restarted) fails once with a protocol error: each
+request is retried once on a fresh connection (every request here is safe to repeat: a status read or "set to X").
 """
 
 from __future__ import annotations
@@ -22,6 +24,23 @@ from miva_observability import get_logger
 
 log = get_logger(__name__)
 TOOLS = {"connect": "connect_bluetooth", "disconnect": "disconnect_bluetooth"}
+STALE = (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)  # a dead keep-alive connection: retry once
+
+
+async def _send(client: httpx.AsyncClient, method: str, path: str, *, json: dict | None = None,
+                what: str) -> httpx.Response:  # fmt: skip
+    try:
+        return await client.request(method, path, json=json)
+    except STALE as e:
+        log.info("phone controls: stale connection, retrying once", extra={"to": what, "error": type(e).__name__})
+        try:
+            return await client.request(method, path, json=json)
+        except httpx.HTTPError as e2:
+            log.warning("phone controls: unreachable", extra={"to": what, "error": type(e2).__name__})
+            raise
+    except httpx.HTTPError as e:
+        log.warning("phone controls: unreachable", extra={"to": what, "error": type(e).__name__})
+        raise
 
 
 class PhoneControlsDesk:
@@ -38,7 +57,7 @@ class PhoneControlsDesk:
     async def _tool(self, tool: str, by: str) -> ActionResult:
         req = PhoneControlRequest.model_validate({"tool": tool, "by": by})
         try:
-            r = await self._mcp.post("/internal/phone/controls", json=req.model_dump())
+            r = await _send(self._mcp, "POST", "/internal/phone/controls", json=req.model_dump(), what="mcp")
         except httpx.HTTPError as e:
             return ActionResult(ok=False, tool=tool, error=f"the MCP server is unreachable ({type(e).__name__})")
         if r.status_code >= 400:
@@ -53,8 +72,8 @@ class PhoneControlsDesk:
 
     async def _auto_answer(self, change: AutoAnswerChange | None = None) -> tuple[PhoneAutoAnswer | None, str | None]:
         try:
-            r = await (self._wss.post(AUTO_ANSWER_PATH, json=change.model_dump()) if change is not None
-                       else self._wss.get(AUTO_ANSWER_PATH))  # fmt: skip
+            r = await _send(self._wss, "POST" if change is not None else "GET", AUTO_ANSWER_PATH,
+                            json=change.model_dump() if change is not None else None, what="miva-wss")  # fmt: skip
         except httpx.HTTPError as e:
             return None, f"miva-wss is unreachable ({type(e).__name__})"
         if r.status_code >= 400:
