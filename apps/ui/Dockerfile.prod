@@ -1,0 +1,17 @@
+# Production UI: a static build served by unprivileged nginx on :8080 (the compose Dockerfile is the dev server).
+# The consoles call their APIs on the page's own origin: /api -> backend, /voice + /chat -> voice agent (the
+# Gateway routes them), so one image serves every environment and host.
+#   docker build -f apps/ui/Dockerfile.prod apps/ui
+FROM node:20-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+ENV VITE_BACKEND_URL=/api VITE_VOICE_URL=/
+RUN npm run build
+
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 8080

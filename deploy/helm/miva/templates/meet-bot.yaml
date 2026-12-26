@@ -1,0 +1,129 @@
+{{- /* The Meet bot: headful Chrome (Playwright) under Xvfb with PulseAudio virtual devices, signed in as MIVA's
+     Google account. A StatefulSet so the signed-in Chrome profile (and keyframes) survive restarts on its own
+     disk. The backend (POST /join) and the MCP server (/meet/*) reach it as VOICE_AGENT_URL; the consoles' push-
+     to-talk and chat stay on voice-agent. noVNC (one-time sign-in) listens on the pod's localhost only:
+     kubectl port-forward pod/meet-bot-0 6080. */ -}}
+{{- if .Values.meetBot.enabled }}
+{{- $g := .Values.global -}}
+{{- $m := .Values.meetBot -}}
+{{- $secrets := index $g.secrets "meet-bot" | default list }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: meet-bot
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ required "global.serviceAccounts.meet-bot is required" (index $g.serviceAccounts "meet-bot") }}
+{{- if $secrets }}
+---
+{{ include "miva.secretProviderClass" (dict "root" $ "name" "meet-bot" "namespace" .Release.Namespace "secrets" $secrets) }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meet-bot
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: meet-bot
+  ports:
+    - { name: http, port: 8080, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: meet-bot
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+    app.kubernetes.io/name: meet-bot
+spec:
+  serviceName: meet-bot
+  replicas: 1 # one Google account, one Chrome profile
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meet-bot
+  template:
+    metadata:
+      labels:
+        {{- include "miva.labels" . | nindent 8 }}
+        app.kubernetes.io/name: meet-bot
+      annotations:
+        checksum/config: {{ toJson .Values.config | sha256sum | trunc 16 }}
+        checksum/secrets: {{ toJson $secrets | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: meet-bot
+      enableServiceLinks: false
+      {{- if $m.spot }}
+      {{- include "miva.nodeSelector" . | nindent 6 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      {{- include "miva.podSecurity" (dict "uid" 10001) | nindent 6 }}
+      containers:
+        - name: meet-bot
+          image: {{ include "miva.image" (dict "root" $ "image" "meet-bot") }}
+          {{- if $secrets }}
+          command:
+            {{- include "miva.secretsEntrypoint" . | nindent 12 }}
+          args: ["/entrypoint.sh"]
+          {{- end }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef:
+                name: miva-config
+          env:
+            - { name: PORT, value: "8080" }
+            - { name: NOVNC_LISTEN, value: "127.0.0.1:6080" }
+            - { name: XDG_RUNTIME_DIR, value: /tmp/runtime }
+            - { name: LOGGING__DIR, value: /tmp/logs }
+            - { name: MEET__AUTO_ADMIT, value: {{ $m.autoAdmit | quote }} }
+          resources:
+            requests: { cpu: {{ $m.resources.cpu | quote }}, memory: {{ $m.resources.memory }} }
+            limits: { cpu: {{ $m.resources.cpuLimit | default $m.resources.cpu | quote }}, memory: {{ $m.resources.memory }} }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- include "miva.containerSecurity" (dict "readOnly" true) | nindent 10 }}
+          volumeMounts:
+            - { name: data, mountPath: /data } # chrome-profile (the sign-in), keyframes
+            - { name: tmp, mountPath: /tmp } # HOME, X11 socket, PulseAudio runtime, Playwright
+            - { name: shm, mountPath: /dev/shm } # Chrome renders through shared memory (64 MB by default)
+            - { name: runtime, mountPath: /app/.miva }
+            {{- if $secrets }}
+            - { name: secrets, mountPath: {{ $g.secretsMount }}, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: runtime, emptyDir: {} }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: {{ $m.shm }} }
+        {{- if $secrets }}
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: meet-bot
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ $m.storageClass }}
+        resources:
+          requests:
+            storage: {{ $m.storage }}
+{{- end }}

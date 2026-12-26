@@ -1,0 +1,6 @@
+apiVersion: v2
+name: miva
+description: MIVA on GKE Autopilot (backend, MCP server, voice agent, ingestion, consoles, simulator, Neo4j)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

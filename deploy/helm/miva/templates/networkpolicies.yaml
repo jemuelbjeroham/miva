@@ -1,0 +1,143 @@
+{{- /* Deny by default, then only the paths MIVA uses (enforced by GKE Dataplane V2). The tool gate (MCP server)
+     and the graph (Neo4j) accept only the services that need them. The load balancer reaches the three public
+     services from Google's front-end ranges. */ -}}
+{{- $g := .Values.global -}}
+{{- $ns := .Release.Namespace -}}
+{{- range $namespace := list $ns $g.simulatorNamespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ $namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: from-load-balancer
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [ui, backend, voice-agent] }
+  ingress:
+    - from:
+        - ipBlock: { cidr: 35.191.0.0/16 }
+        - ipBlock: { cidr: 130.211.0.0/22 }
+      ports:
+        - { port: 8080 }
+---
+# MIVA's own services call each other freely inside the namespace (backend, voice agent, ingestion, consoles).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: within-miva
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [backend, voice-agent, ingestion, ui] }
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - { port: 8080 }
+---
+# The simulated estate pushes its logs to the backend.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend-from-simulator
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: backend }
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $g.simulatorNamespace }} }
+      ports:
+        - { port: 8080 }
+---
+# The tool gate: only the agents that hold an MCP endpoint.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-server
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: mcp-server }
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [backend, voice-agent, meet-bot] }
+      ports:
+        - { port: 8080 }
+{{- if .Values.meetBot.enabled }}
+---
+# The Meet bot: /join from the backend, /meet/* from the MCP server. noVNC is on the pod's localhost only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: meet-bot
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: meet-bot }
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [backend, mcp-server] }
+      ports:
+        - { port: 8080 }
+{{- end }}
+{{- if .Values.neo4j.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: neo4j
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: neo4j }
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { miva.io/neo4j-client: "true" }
+      ports:
+        - { port: 7687 }
+{{- end }}
+---
+# The simulator: called by MIVA (inventory, actions through the MCP server), not from outside.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: simulator-from-miva
+  namespace: {{ $g.simulatorNamespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: simulator }
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }
+      ports:
+        - { port: 8080 }
+---
+# ...and the load balancer, for the wall video only (the Gateway sends it GET /live/* and nothing else).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: simulator-from-load-balancer
+  namespace: {{ $g.simulatorNamespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: simulator }
+  ingress:
+    - from:
+        - ipBlock: { cidr: 35.191.0.0/16 }
+        - ipBlock: { cidr: 130.211.0.0/22 }
+      ports:
+        - { port: 8080 }

@@ -1,0 +1,118 @@
+# MIVA on GKE. The environment's own values (project, host, images, service accounts, which secrets have a value)
+# come from Terraform: `make gke-deploy ENV=staging` writes values-<env>.gen.yaml next to this chart.
+# Not here: the phone stack (phone edge, miva-wss, miva-turn, phone listener) and Kafka.
+
+global:
+  project: ""
+  region: ""
+  environment: staging
+  host: "" # the consoles' host name (domain or <ip>.sslip.io)
+  tls: true
+  imageRepository: "" # <region>-docker.pkg.dev/<project>/miva
+  imageTag: "" # git sha, set by make deploy
+  gatewayIpName: ""
+  certificateMap: ""
+  sslPolicy: ""
+  securityPolicy: ""
+  mediaBucket: ""
+  secretsMount: /var/run/miva-secrets
+  serviceAccounts: {} # workload -> Google service account email (Workload Identity)
+  secrets: {} # workload -> secrets to mount (only those with a value)
+  spot: true # Spot pods: about 60-90% cheaper, may be stopped with 25 s notice (staging)
+  simulatorNamespace: sim
+
+# Environment of every MIVA Python service (non-secret; secrets arrive as files at global.secretsMount).
+config:
+  GOOGLE_GENAI_USE_VERTEXAI: "false" # Gemini API key until the models are checked on Vertex AI
+  LOGGING__TO_FILE: "false" # JSON to stdout -> Cloud Logging
+  HOME: /tmp
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+  # policies/people.local.yaml (real people: bridge invites, who is speaking) is the secret PEOPLE_LOCAL_YAML
+  PEOPLE_LOCAL_FILE: /var/run/miva-secrets/PEOPLE_LOCAL_YAML
+
+# One entry per MIVA service. command = what runs (after the secrets are exported as env vars).
+# writable: extra folders the service writes (empty, per pod; the root filesystem is read-only).
+# resources: cpu = request (what Autopilot bills and packs by), cpuLimit = how far it may burst; memory is both.
+# Small requests on purpose: a trial project's SSD quota (node boot disks) allows about three nodes.
+workloads:
+  backend:
+    image: backend
+    replicas: 1 # the detector window and console bus are in-process: one instance until they move to Redis
+    strategy: Recreate
+    command: ["/app/.venv/bin/uvicorn", "miva_backend.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    # request = its real use with the estate's logs flowing (about 650m, 2026-12-26): under CPU contention a pod
+    # is guaranteed its request, so a busy neighbour (the simulator's ffmpegs) cannot starve detection or /healthz
+    resources: { cpu: 750m, cpuLimit: 1500m, memory: 1536Mi }
+    neo4jClient: true
+    public: true
+    timeoutSec: 3600 # console WebSockets (activity, phone calls)
+  mcp-server:
+    image: mcp-server
+    replicas: 1
+    command: ["/app/.venv/bin/uvicorn", "miva_mcp.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    resources: { cpu: 250m, cpuLimit: "1", memory: 512Mi }
+  voice-agent:
+    image: voice-agent
+    replicas: 1
+    command: ["/app/.venv/bin/uvicorn", "miva_voice.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    resources: { cpu: 250m, cpuLimit: "1", memory: 768Mi }
+    public: true
+    timeoutSec: 3600 # push-to-talk and chat WebSockets
+  ingestion:
+    image: ingestion
+    replicas: 1
+    command: ["/app/.venv/bin/uvicorn", "miva_ingestion.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    resources: { cpu: 250m, cpuLimit: "1", memory: 768Mi }
+    neo4jClient: true
+    env:
+      KNOWLEDGE__DOCS_ROOT: /app/apps/ingestion/seed/documents
+  ui:
+    image: ui
+    replicas: 1
+    python: false # nginx: no MIVA config, no secrets
+    runAsUser: 101
+    resources: { cpu: 50m, cpuLimit: 250m, memory: 128Mi }
+    public: true
+  simulator:
+    image: simulator
+    replicas: 1
+    namespace: sim # not MIVA: its own namespace
+    writable: [/app/sim/broadcast-simulator/media/.live] # its live frames (the root filesystem is read-only)
+    command: ["/app/.venv/bin/uvicorn", "miva_simulator.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    env:
+      # Wall tiles get same-origin stream URLs (/live/<tile>/index.m3u8): the Gateway routes GET /live here.
+      SIM_PUBLIC_URL: ""
+    # One ffmpeg per wall tile (14): about 0.5 core on an M-series Mac, 1.5+ cores on GKE e2 vCPUs (2026-12-26).
+    # On a 2-vCPU spot node it starved its neighbours (voice agent, MCP server), so it runs on the on-demand node
+    # with Neo4j and the Meet bot, which has the room (staging's SSD quota allows no fourth node).
+    spot: false
+    resources: { cpu: 1500m, cpuLimit: "3", memory: 1536Mi }
+
+neo4j:
+  enabled: true # staging: in the cluster, rebuilt and reseeded with it (prod: AuraDB, enabled: false)
+  image: neo4j:2026.10.2
+  storage: 10Gi
+  # standard = pd-standard (HDD): staging, whose SSD quota (300 GB on a trial account) the node boot disks use up.
+  # standard-rwo = pd-balanced (SSD) for prod.
+  storageClass: standard
+  spot: false # the data store is not stopped by a Spot reclaim (the services are, and restart in seconds)
+  resources: { cpu: 500m, cpuLimit: 1500m, memory: 2Gi }
+  heap: 768m
+  pageCache: 512m
+
+# The Meet bot (templates/meet-bot.yaml): joins, listens to and speaks in Google Meet calls as MIVA's Google account.
+# Sign in once: kubectl port-forward -n miva pod/meet-bot-0 6080, then http://localhost:6080/vnc.html.
+meetBot:
+  enabled: true
+  storage: 5Gi # the signed-in Chrome profile + keyframes
+  storageClass: standard # HDD, like neo4j (staging's SSD quota)
+  spot: false # a Spot reclaim would drop MIVA out of a live call
+  autoAdmit: false # admit the lobby only for meetings MIVA creates
+  resources: { cpu: "1", cpuLimit: "2", memory: 4Gi } # Chrome + a live Meet call
+  shm: 1Gi
+
+# After install / upgrade: the graph schema + topology (idempotent), then the seed knowledge (skips what's in).
+jobs:
+  graphInit: true
+  seedKnowledge: true

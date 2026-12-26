@@ -1,0 +1,2 @@
+bucket = "your-prod-project-miva-tfstate"
+prefix = "miva/prod"

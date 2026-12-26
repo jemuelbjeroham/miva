@@ -1,0 +1,16 @@
+# Copy to prod.tfvars (git-ignored) and fill in.
+project_id  = "your-prod-project"
+region      = "asia-south1"
+environment = "prod"
+
+deletion_protection = true
+redis_tier          = "STANDARD_HA"
+
+domain            = "miva.example.com"
+github_repository = "owner/repo"
+alert_email       = ""
+billing_account   = ""
+monthly_budget    = 600
+
+waf_preview         = true # set false once the Cloud Armor logs show no false positives
+enable_caller_agent = false

@@ -1,0 +1,151 @@
+{{- $g := .Values.global -}}
+{{- range $name, $w := .Values.workloads }}
+{{- $ns := $w.namespace | default $.Release.Namespace }}
+{{- $python := ne (toString $w.python) "false" }}
+{{- $secrets := index $g.secrets $name | default list }}
+{{- $gsa := index $g.serviceAccounts $name | default "" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "miva.labels" $ | nindent 4 }}
+  {{- if $gsa }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ $gsa }}
+  {{- end }}
+{{- if $secrets }}
+---
+{{ include "miva.secretProviderClass" (dict "root" $ "name" $name "namespace" $ns "secrets" $secrets) }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "miva.labels" $ | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "miva.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  replicas: {{ $w.replicas | default 1 }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: {{ $w.strategy | default "RollingUpdate" }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "miva.labels" $ | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+        {{- if $w.neo4jClient }}
+        miva.io/neo4j-client: "true"
+        {{- end }}
+      annotations:
+        checksum/config: {{ toJson $.Values.config | sha256sum | trunc 16 }}
+        checksum/secrets: {{ toJson $secrets | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false # no Docker-link env vars (Neo4j reads every NEO4J_* var as a setting)
+      automountServiceAccountToken: {{ if $gsa }}true{{ else }}false{{ end }}
+      {{- if ne $w.spot false }}
+      {{- include "miva.nodeSelector" $ | nindent 6 }}
+      {{- end }}
+      {{- include "miva.podSecurity" (dict "uid" ($w.runAsUser | default 10001)) | nindent 6 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "miva.image" (dict "root" $ "image" $w.image) }}
+          {{- if $w.command }}
+          {{- if $secrets }}
+          command:
+            {{- include "miva.secretsEntrypoint" $ | nindent 12 }}
+          args:
+            {{- toYaml $w.command | nindent 12 }}
+          {{- else }}
+          command:
+            {{- toYaml $w.command | nindent 12 }}
+          {{- end }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          {{- if $python }}
+          envFrom:
+            - configMapRef:
+                name: miva-config
+          {{- end }}
+          {{- with $w.env }}
+          env:
+            {{- range $k, $v := . }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- end }}
+          resources:
+            requests:
+              cpu: {{ $w.resources.cpu }}
+              memory: {{ $w.resources.memory }}
+            limits:
+              cpu: {{ $w.resources.cpuLimit | default $w.resources.cpu }}
+              memory: {{ $w.resources.memory }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:  # a busy pod is not a dead one: restarting it mid-fault loses the detection
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          {{- include "miva.containerSecurity" (dict "readOnly" true) | nindent 10 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if $python }}
+            - { name: runtime, mountPath: /app/.miva } # logs off; simulated tickets, caches (lost on restart)
+            {{- end }}
+            {{- if $secrets }}
+            - { name: secrets, mountPath: {{ $g.secretsMount }}, readOnly: true }
+            {{- end }}
+            {{- range $i, $path := $w.writable }}
+            - { name: writable-{{ $i }}, mountPath: {{ $path }} }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        {{- range $i, $path := $w.writable }}
+        - { name: writable-{{ $i }}, emptyDir: {} }
+        {{- end }}
+        {{- if $python }}
+        - { name: runtime, emptyDir: {} }
+        {{- end }}
+        {{- if $secrets }}
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $name }}
+        {{- end }}
+{{- end }}

@@ -151,6 +151,12 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 - Phone edge VM: `make phone-deploy` · `make phone-status` · events: `make kafka` · `make phone-listener` · `make kafka-topics`
 - One component: `make backend` · `make voice` · `make mcp` · `make caller` · `make sim` · `make ui` · `make ui-test`
 - `make deploy SERVICE=backend|voice-agent|mcp-server|caller-agent|simulator|ui`
+- GCP (GKE Autopilot, `infra/terraform`): `make infra-help` · `make infra-check` · `make infra-plan ENV=staging` ·
+  `make infra-apply ENV=staging` · `make infra-test` (offline, provider mocked)
+- MIVA on GKE (`deploy/`: Cloud Build images, Helm chart `deploy/helm/miva`): `make gke-secrets` · `make gke-up` ·
+  `make gke-status` · `make gke-down` (all `ENV=staging`). The Meet bot is a StatefulSet (`meet-bot-0`, sign-in once per
+  disk via `kubectl port-forward` to noVNC, deploy/README.md). Pods are non-root with a read-only root filesystem: a
+  service that writes outside `/tmp` and `/app/.miva` needs a `writable:` entry in the chart's values.
 
 ## Definition of done (per task)
 Code + tests pass + `ruff` clean + docs updated if behaviour changed + no new tool without a policy entry.

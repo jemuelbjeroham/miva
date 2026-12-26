@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readConfig, toWs } from "../config";
+import { readConfig, resolveUrl, toWs } from "../config";
 import type { ChatEvent, ConsoleFrame } from "../contracts";
 import { createAdapters } from ".";
 import { HttpConversations, HttpError, HttpOperatorData, HttpSourceFeed, HttpSreData, parseSse } from "./live/httpAdapters";
@@ -18,6 +18,13 @@ describe("config + composition root", () => {
     expect(c).toMatchObject({ dataSource: "live", backendUrl: "http://localhost:8000", voiceUrl: "http://localhost:8010" });
     expect(readConfig({ VITE_DATA_SOURCE: "live", VITE_BACKEND_URL: "https://b.example/" }).backendUrl).toBe("https://b.example");
     expect(toWs("https://b.example")).toBe("wss://b.example");
+  });
+
+  it("a path is on the page's own origin (cloud: one load balancer in front of everything)", () => {
+    expect(resolveUrl("/api", "https://miva.example")).toBe("https://miva.example/api");
+    expect(resolveUrl("/", "https://miva.example")).toBe("https://miva.example");
+    expect(resolveUrl("http://localhost:8000/", "https://miva.example")).toBe("http://localhost:8000");
+    expect(toWs(resolveUrl("/", "https://miva.example"))).toBe("wss://miva.example");
   });
 
   it("the operator wall is live on sample data too (the SRE console stays on samples)", () => {

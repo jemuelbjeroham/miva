@@ -1,0 +1,32 @@
+{{- $g := .Values.global -}}
+{{- $ns := .Release.Namespace -}}
+{{- $url := printf "%s://%s" (ternary "https" "http" $g.tls) $g.host -}}
+{{- range $namespace := list $ns $g.simulatorNamespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: miva-config
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "miva.labels" $ | nindent 4 }}
+data:
+  GOOGLE_CLOUD_PROJECT: {{ $g.project | quote }}
+  GOOGLE_CLOUD_LOCATION: {{ $g.region | quote }}
+  # how the services reach each other (cluster DNS; nothing here is public)
+  BACKEND_URL: "http://backend.{{ $ns }}.svc.cluster.local:8080"
+  MCP_URL: "http://mcp-server.{{ $ns }}.svc.cluster.local:8080"
+  # the Meet bot's API (/join, /meet/*): the backend and the MCP server call it; the consoles use voice-agent
+  VOICE_AGENT_URL: "http://{{ ternary "meet-bot" "voice-agent" $.Values.meetBot.enabled }}.{{ $ns }}.svc.cluster.local:8080"
+  SIMULATOR_URL: "http://simulator.{{ $g.simulatorNamespace }}.svc.cluster.local:8080"
+  KNOWLEDGE__INGESTION_URL: "http://ingestion.{{ $ns }}.svc.cluster.local:8080"
+  KNOWLEDGE__NEO4J_URI: "bolt://neo4j.{{ $ns }}.svc.cluster.local:7687"
+  # the consoles' public address: session cookie, SSO, CORS
+  AUTH__COOKIE_SECURE: {{ $g.tls | quote }}
+  AUTH__UI_URL: {{ $url | quote }}
+  AUTH__SSO_REDIRECT_URL: "{{ $url }}/api/auth/sso/callback"
+  UI_ORIGINS: '["{{ $url }}"]'
+  {{- range $k, $v := $.Values.config }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- end }}

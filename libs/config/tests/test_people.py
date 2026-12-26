@@ -43,3 +43,13 @@ def test_evals_and_tests_can_skip_the_local_file(tmp_path):
     assert [p["email"] for p in load_people(tmp_path / "people.yaml", include_local=False)["people"]] == [
         "a@example.com"
     ]
+
+
+def test_the_local_file_can_live_elsewhere(tmp_path: Path):
+    """GKE: the real-people file is a mounted secret, not a sibling of people.yaml."""
+    (tmp_path / "people.yaml").write_text("people:\n  - { email: a@example.com, role: operator }\n")
+    secret = tmp_path / "secrets" / "PEOPLE_LOCAL_YAML"
+    secret.parent.mkdir()
+    secret.write_text("people:\n  - { email: b@example.org, role: shift_lead }\n")
+    data = load_people(tmp_path / "people.yaml", local_path=secret)
+    assert [p["email"] for p in data["people"]] == ["a@example.com", "b@example.org"]

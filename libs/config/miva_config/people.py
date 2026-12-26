@@ -17,13 +17,22 @@ log = logging.getLogger(__name__)
 LOCAL_NAME = "people.local.yaml"
 
 
-def load_people(path: Path, *, include_local: bool = True) -> dict:
-    """{"people": [...], "meeting_domain": ...} from `path` (people.yaml) and its sibling people.local.yaml."""
+def configured_local_file() -> Path | None:
+    """settings.people_local_file (GKE: the mounted secret), or None for the sibling of people.yaml."""
+    from .config import settings  # late: config imports nothing from here, but keep the module import-light
+
+    return settings().people_local_file
+
+
+def load_people(path: Path, *, include_local: bool = True, local_path: Path | None = None) -> dict:
+    """{"people": [...], "meeting_domain": ...} from `path` (people.yaml) and the local file: `local_path`, else
+    settings.people_local_file, else people.local.yaml next to `path`."""
     path = Path(path)
     data = yaml.safe_load(path.read_text()) or {}
     people = list(data.get("people") or [])
-    local_path = path.with_name(LOCAL_NAME)
-    if include_local and local_path.is_file():
+    if include_local:
+        local_path = Path(local_path or configured_local_file() or path.with_name(LOCAL_NAME))
+    if include_local and local_path and local_path.is_file():
         local = yaml.safe_load(local_path.read_text()) or {}
         extra = list(local.get("people") or [])
         mine = {str(p.get("email", "")).lower() for p in extra}

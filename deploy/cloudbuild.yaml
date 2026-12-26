@@ -1,0 +1,50 @@
+# make images ENV=staging: every MIVA image, built in parallel on Cloud Build (linux/amd64) and pushed as
+# ${_REPO}/<service>:${_TAG} (the git sha; tags are immutable). The upload skips everything git ignores
+# (.gcloudignore), so no .env, private prompt, phone directory or recording reaches an image.
+steps:
+  - id: backend
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/backend/Dockerfile", "-t", "${_REPO}/backend:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: mcp-server
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/mcp-server/Dockerfile", "-t", "${_REPO}/mcp-server:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: voice-agent
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/voice-agent/Dockerfile", "-t", "${_REPO}/voice-agent:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: meet-bot
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/voice-agent/docker/meet-bot/Dockerfile", "-t", "${_REPO}/meet-bot:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: ingestion
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/ingestion/Dockerfile", "-t", "${_REPO}/ingestion:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: simulator
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "sim/broadcast-simulator/Dockerfile", "-t", "${_REPO}/simulator:${_TAG}", "."]
+    waitFor: ["-"]
+  - id: ui
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "apps/ui/Dockerfile.prod", "-t", "${_REPO}/ui:${_TAG}", "apps/ui"]
+    waitFor: ["-"]
+
+images:
+  - ${_REPO}/backend:${_TAG}
+  - ${_REPO}/mcp-server:${_TAG}
+  - ${_REPO}/voice-agent:${_TAG}
+  - ${_REPO}/meet-bot:${_TAG}
+  - ${_REPO}/ingestion:${_TAG}
+  - ${_REPO}/simulator:${_TAG}
+  - ${_REPO}/ui:${_TAG}
+
+substitutions:
+  _REPO: ""
+  _TAG: ""
+
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+timeout: 2400s

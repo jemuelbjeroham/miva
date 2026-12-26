@@ -1,0 +1,98 @@
+{{- if .Values.neo4j.enabled }}
+{{- $g := .Values.global -}}
+{{- $n := .Values.neo4j -}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: neo4j
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ required "global.serviceAccounts.neo4j is required" (index $g.serviceAccounts "neo4j") }}
+---
+{{ include "miva.secretProviderClass" (dict "root" $ "name" "neo4j" "namespace" .Release.Namespace "secrets" (list "NEO4J_PASSWORD")) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: neo4j
+  ports:
+    - { name: bolt, port: 7687, targetPort: 7687 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: neo4j
+  labels:
+    {{- include "miva.labels" . | nindent 4 }}
+    app.kubernetes.io/name: neo4j
+spec:
+  serviceName: neo4j
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neo4j
+  template:
+    metadata:
+      labels:
+        {{- include "miva.labels" . | nindent 8 }}
+        app.kubernetes.io/name: neo4j
+    spec:
+      serviceAccountName: neo4j
+      enableServiceLinks: false # no Docker-link env vars (Neo4j reads every NEO4J_* var as a setting)
+      {{- if $n.spot }}
+      {{- include "miva.nodeSelector" . | nindent 6 }}
+      {{- end }}
+      {{- include "miva.podSecurity" (dict "uid" 7474) | nindent 6 }}
+      containers:
+        - name: neo4j
+          image: {{ $n.image }}
+          command:
+            - /bin/sh
+            - -c
+            - 'export NEO4J_AUTH="neo4j/$(cat {{ $g.secretsMount }}/NEO4J_PASSWORD)"; exec /startup/docker-entrypoint.sh neo4j'
+          env:
+            - { name: NEO4J_server_memory_heap_initial__size, value: {{ $n.heap | quote }} }
+            - { name: NEO4J_server_memory_heap_max__size, value: {{ $n.heap | quote }} }
+            - { name: NEO4J_server_memory_pagecache_size, value: {{ $n.pageCache | quote }} }
+            - { name: NEO4J_server_default__listen__address, value: "0.0.0.0" }
+            - { name: NEO4J_server_http_enabled, value: "false" } # bolt only; no browser UI in the cluster
+          ports:
+            - { name: bolt, containerPort: 7687 }
+          resources:
+            requests: { cpu: {{ $n.resources.cpu | quote }}, memory: {{ $n.resources.memory }} }
+            limits: { cpu: {{ $n.resources.cpuLimit | default $n.resources.cpu | quote }}, memory: {{ $n.resources.memory }} }
+          startupProbe:
+            tcpSocket: { port: bolt }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: bolt }
+            periodSeconds: 10
+          {{- include "miva.containerSecurity" (dict "readOnly" false) | nindent 10 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: secrets, mountPath: {{ $g.secretsMount }}, readOnly: true }
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: neo4j
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: {{ $n.storageClass }}
+        resources:
+          requests:
+            storage: {{ $n.storage }}
+{{- end }}

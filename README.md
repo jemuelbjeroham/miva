@@ -45,6 +45,21 @@ make dev                      # docker compose: all components + emulators
 # or run one component locally: make backend | make voice | make mcp | make sim | make ui
 ```
 
+## Deploy to GCP (GKE Autopilot)
+The infrastructure is Terraform in [`infra/terraform`](infra/terraform/README.md), driven from the Makefile:
+```bash
+make infra-help                         # every step, in order
+make infra-install                      # installs the missing tools (macOS, Homebrew)
+make infra-check                        # terraform, gcloud, kubectl, GKE auth plugin, helm, sign-in
+make infra-login && make infra-config ENV=staging   # then edit infra/terraform/envs/staging.tfvars
+make infra-bootstrap ENV=staging && make infra-init ENV=staging
+make infra-plan ENV=staging && make infra-apply ENV=staging
+make gke-secrets ENV=staging && make gke-up ENV=staging   # .env keys -> Secret Manager; images + Helm (deploy/)
+make gke-status ENV=staging             # pods, certificate, the consoles' URL
+make gke-down ENV=staging               # stop paying: uninstall + terraform destroy
+make infra-test                         # offline check, no GCP account needed
+```
+
 See `docs/architecture.md`, `docs/build-plan.md` and `CLAUDE.md`.
 
 > Broadcast systems are **simulated** behind adapter interfaces. No employer systems, data or code are used.

@@ -1,0 +1,17 @@
+# Cloud Build uploads the repo as the image build context (make images). Nothing private or local goes up:
+# everything git ignores (.env, private prompts and cues, phone directory, recordings, .miva, tfvars) is skipped.
+#!include:.gitignore
+# ...except the simulator's video library (built locally by `make sim-media`, public-domain / CC clips listed in
+# media/CREDITS.md): the simulator image plays it on the operator wall.
+!sim/broadcast-simulator/media/library/
+.git
+.gitignore
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.terraform
+apps/ui/dist
+docs/images
+.claude

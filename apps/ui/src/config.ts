@@ -34,13 +34,19 @@ export function readConfig(env: Env = import.meta.env as Env): UiConfig {
     // The scripted voice is only for tests and offline demos, and only when asked for: VITE_VOICE_SOURCE=mock.
     voiceSource: env.VITE_VOICE_SOURCE === "mock" ? "mock" : "live",
     operatorSource: env.VITE_OPERATOR_SOURCE === "mock" ? "mock" : "live",
-    backendUrl: (env.VITE_BACKEND_URL ?? "http://localhost:8000").replace(/\/$/, ""),
-    voiceUrl: (env.VITE_VOICE_URL ?? "http://localhost:8010").replace(/\/$/, ""),
+    backendUrl: resolveUrl(env.VITE_BACKEND_URL ?? "http://localhost:8000"),
+    voiceUrl: resolveUrl(env.VITE_VOICE_URL ?? "http://localhost:8010"),
     micSampleRate: 16000,
     speakerSampleRate: 24000,
     refreshDebounceMs: 400,
     logLevel: parseLevel(env.VITE_LOG_LEVEL, dataSource === "live" ? "info" : "debug"),
   };
+}
+
+/** An absolute URL as given; a path ("/api", "/") on the page's own origin, so one build serves any host (the cloud
+ * consoles sit behind one load balancer: /api -> backend, /voice + /chat -> voice agent). No trailing slash. */
+export function resolveUrl(url: string, origin: string = globalThis.location?.origin ?? ""): string {
+  return (url.startsWith("/") ? `${origin}${url}` : url).replace(/\/$/, "");
 }
 
 /** http(s)://host → ws(s)://host */

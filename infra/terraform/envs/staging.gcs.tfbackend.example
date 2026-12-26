@@ -1,0 +1,2 @@
+bucket = "your-staging-project-miva-tfstate" # from bootstrap output state_bucket
+prefix = "miva/staging"

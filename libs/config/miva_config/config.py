@@ -737,6 +737,9 @@ class Settings(BaseSettings):
     approval_token_ttl_seconds: int = 120  # a person approves on a console: give them time
     max_actions_per_incident: int = 10
     policy_dir: Path = REPO_ROOT / "policies"
+    # The untracked real-people file (people.py). None = people.local.yaml next to people.yaml; GKE points it at the
+    # mounted secret file (its secrets driver cannot place a file inside the image's policies folder).
+    people_local_file: Path | None = None
 
     # ---------------------------------------------------------------- Component wiring (local defaults)
     backend_url: str = "http://localhost:8000"

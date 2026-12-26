@@ -1,0 +1,17 @@
+# Copy to staging.tfvars (git-ignored) and fill in.
+project_id  = "your-staging-project"
+region      = "asia-south1" # check Gemini Live on Vertex AI is offered in this region
+environment = "staging"
+
+deletion_protection = false # staging can be torn down: terraform destroy
+redis_tier          = "BASIC"
+
+domain            = ""             # e.g. "miva-staging.example.com"; sign-in needs HTTPS, so set it before go-live
+github_repository = "owner/repo" # the repo whose Actions may deploy here
+alert_email       = ""             # where alerts go
+billing_account   = ""             # XXXXXX-XXXXXX-XXXXXX for the budget alert
+monthly_budget    = 400
+
+enable_caller_agent = false
+
+neo4j_in_cluster = true # rebuilt and reseeded with the cluster

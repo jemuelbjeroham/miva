@@ -29,3 +29,11 @@ policies/phone_directory.yaml
 # policies/call_cues.example.yaml). The recordings live in .miva/phone-audio/cues/.
 policies/call_cues.local.yaml
 apps/voice-agent/miva_voice/prompts/*.local.md
+
+# Terraform: real values per environment stay local (examples are committed; .terraform.lock.hcl is committed)
+infra/terraform/**/*.tfvars
+infra/terraform/**/*.tfbackend
+!infra/terraform/**/*.example
+infra/terraform/*.tfplan
+deploy/helm/miva/values-*.gen.yaml
+infra/terraform/.terraform-test/

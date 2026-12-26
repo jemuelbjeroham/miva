@@ -1,0 +1,65 @@
+{{- /* Each release revision (every deploy) runs these once: the graph schema + topology (idempotent), and the seed knowledge
+     (items already ingested are skipped). Plain Jobs, not Helm hooks, so a slow seed never
+     blocks a deploy; they retry until Neo4j and the simulator are up. Jobs are immutable, hence one name per revision. */ -}}
+{{- $g := .Values.global -}}
+{{- $jobs := list -}}
+{{- if .Values.jobs.graphInit }}
+{{- $jobs = append $jobs (dict "name" "graph-init" "sa" "backend" "image" "backend" "weight" "0"
+      "script" "/app/.venv/bin/python -m miva_backend.graphstore") }}
+{{- end }}
+{{- if .Values.jobs.seedKnowledge }}
+{{- $jobs = append $jobs (dict "name" "seed-knowledge" "sa" "ingestion" "image" "ingestion" "weight" "1"
+      "script" "cd /app && /app/.venv/bin/python -m miva_ingestion incidents --file apps/ingestion/seed/past_tickets.jsonl && /app/.venv/bin/python -m miva_ingestion documents apps/ingestion/seed/documents apps/backend/miva_backend/rag/seed") }}
+{{- end }}
+{{- range $jobs }}
+{{- $secrets := index $g.secrets .sa | default list }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .name }}-{{ $.Release.Revision }}
+  labels:
+    {{- include "miva.labels" $ | nindent 4 }}
+spec:
+  backoffLimit: 10
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "miva.labels" $ | nindent 8 }}
+        app.kubernetes.io/name: {{ .name }}
+        miva.io/neo4j-client: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .sa }}
+      enableServiceLinks: false # no Docker-link env vars (Neo4j reads every NEO4J_* var as a setting)
+      {{- include "miva.nodeSelector" $ | nindent 6 }}
+      {{- include "miva.podSecurity" (dict "uid" 10001) | nindent 6 }}
+      containers:
+        - name: {{ .name }}
+          image: {{ include "miva.image" (dict "root" $ "image" .image) }}
+          command:
+            {{- include "miva.secretsEntrypoint" $ | nindent 12 }}
+          args: ["/bin/sh", "-c", {{ .script | quote }}]
+          envFrom:
+            - configMapRef:
+                name: miva-config
+          resources:
+            requests: { cpu: 250m, memory: 768Mi }
+            limits: { cpu: "1", memory: 768Mi }
+          {{- include "miva.containerSecurity" (dict "readOnly" true) | nindent 10 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: runtime, mountPath: /app/.miva }
+            - { name: secrets, mountPath: {{ $g.secretsMount }}, readOnly: true }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: runtime, emptyDir: {} }
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ .sa }}
+{{- end }}
