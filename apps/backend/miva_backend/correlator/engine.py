@@ -70,6 +70,8 @@ def _ref(e: LogEvent) -> str:
 
 def _component_fault(system: str, e: LogEvent) -> str | None:
     a = e.attrs
+    if system == "playout" and (a.get("status") == "down" or a.get("ready") is False):
+        return "not running (crashed)"
     if system == "playout" and (
         e.level != "INFO" or a.get("output") == "black" or (a.get("duration_delta_s") or 0) > 0
     ):

@@ -143,6 +143,32 @@ async def test_an_encoder_that_stops_reporting_is_the_suspect(env):
     assert any("not reporting" in r for r in s.reasons)
 
 
+CRASHED = (
+    "WARN",
+    "playout engine not running (exit code 139); pod not ready, no output",
+    {"status": "down", "ready": False, "output": "none"},
+)
+NO_SIGNAL = ("WARN", "no signal", {"black": True, "silence": True})
+
+
+async def test_a_crashed_playout_pod_is_the_suspect_and_the_healthy_side_is_the_backup(env):
+    clock, window, _, c = env
+    feed(window, healthy(clock, "CH-04", "B"))
+    feed(window, healthy(clock, "CH-04", "A", playout=CRASHED, probe=NO_SIGNAL))
+    s = await c.situate(sig(rule="channel_unprotected"), "INC-5")
+    assert (s.suspected_component, s.fault_domain, s.confident) == ("playout-ch04-a", FaultDomain.PLAYOUT, True)
+    assert "no_signal" in s.symptoms and s.redundancy == "backup_healthy"
+    assert any("playout-ch04-a: not running (crashed)" in r for r in s.reasons)
+
+
+async def test_both_playout_pods_crashed_leaves_no_backup(env):
+    clock, window, _, c = env
+    for side in ("A", "B"):
+        feed(window, healthy(clock, "CH-04", side, playout=CRASHED, probe=NO_SIGNAL))
+    s = await c.situate(sig(side=None, rule="channel_off_air"), "INC-6")
+    assert s.suspected_component in ("playout-ch04-a", "playout-ch04-b") and s.redundancy == "backup_degraded"
+
+
 async def test_nothing_matching_is_inconclusive_and_an_unknown_channel_says_so(env):
     clock, window, _, c = env
     feed(window, healthy(clock, "CH-04", "A"))

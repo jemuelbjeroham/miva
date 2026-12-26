@@ -185,7 +185,9 @@ picture and sound the chaos scenarios really break (`make chaos-encoder|playout|
 measure the media and raise alarms on the operator wall. The detector has no rules yet for the five demo faults,
 so the first time one happens MIVA does not auto-detect it: the operator sees the alarm and raises a ticket with
 MIVA, and the SRE fixes it on the bridge with `restart_pod`. The learning loop then turns the reviewed incident into
-a rule.
+a rule. The pod-crash scenarios (`make chaos-pod-crash|pod-crash-both`, CH-11) are detected: CH-11's automatic
+changeover unit puts the healthy side on air, and the router's protection report trips `channel_unprotected`
+(one side lost, on air with no backup: SEV2 floor) or `channel_off_air` (nothing on air: SEV1 floor).
 
 ## Knowledge ingestion (apps/ingestion, see its README)
 Two pipelines into one Neo4j graph:

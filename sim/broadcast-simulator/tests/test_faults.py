@@ -184,3 +184,77 @@ def test_topology_has_paths_feeds_and_probes(sim: Simulator):
     assert ("CH-04", "path-ch-04-a", "HAS_PATH") in rels
     assert ("link-1", "source-ch09-a", "FEEDS") in rels
     assert ("probe-ch04-a", "encoder-ch04-a", "MONITORS") in rels
+
+
+# ------------------------------------------------------------------ the interview demo: playout pod crashes on CH-11
+def router(sim: Simulator, channel: str):
+    return next(e for e in sim.logs() if e.system == "router" and e.channel == channel)
+
+
+def test_a_one_side_pod_crash_changes_over_at_once_and_leaves_the_channel_unprotected(sim: Simulator, clock: Clock):
+    s = SCENARIOS["pod-crash"]
+    sim.inject(FaultRequest(kind=s.kind, channel=s.channel, side=s.side))
+    assert sim.on_air["CH-11"] == "B"  # switched in the same call: no log line shows the lost side on air
+    onset = [e for e in sim.logs() if e.channel == "CH-11" and e.level == "ERROR"]
+    assert [e.message for e in onset] == ["playout engine exited unexpectedly (exit code 139); pod not ready"]
+    run(sim, clock, 12)
+    assert sim.sources["CH-11-B"].on_air and sim.sources["CH-11-B"].status == "ok"
+    assert alarms(sim, "CH-11-A") == {"no_signal": "critical"}  # a dead path is red, on air or not
+    assert not sim.sources["CH-11-A"].on_air
+    r = router(sim, "CH-11")
+    assert (r.attrs["protection"], r.side.value, r.attrs["on_air"], r.attrs["on_air_output"]) == (
+        "lost", "A", False, "ok",
+    )  # fmt: skip
+    playout = [e for e in sim.logs() if e.system == "playout" and e.channel == "CH-11" and e.side.value == "A"]
+    assert {"status": "down", "output": "none", "on_air": False}.items() <= playout[0].attrs.items()
+    assert {p.pod: p.status for p in sim.components("CH-11", "playout")} == {
+        "playout-ch11-a": "down", "playout-ch11-b": "running",
+    }  # fmt: skip
+
+    res = sim.restart("CH-11", "playout", "A")  # the fix (restart_pod, approved on the console)
+    assert res.cleared_faults == ["playout_crash"]
+    run(sim, clock, 4)
+    assert router(sim, "CH-11").attrs["protection"] == "ok"
+    assert sim.on_air["CH-11"] == "B"  # non-revertive: a person changes back
+    assert not sim.sources["CH-11-A"].alarms
+
+
+def test_a_pod_crash_on_both_sides_takes_the_channel_off_air(sim: Simulator, clock: Clock):
+    s = SCENARIOS["pod-crash-both"]
+    faults = sim.inject(FaultRequest(kind=s.kind, channel=s.channel, side=s.side))
+    assert {f.component_id for f in faults} == {"playout-ch11-a", "playout-ch11-b"}
+    assert sim.on_air["CH-11"] == "A"  # nothing to switch to
+    run(sim, clock, 12)
+    assert alarms(sim, "CH-11-A") == {"no_signal": "critical"}
+    assert "no_signal" in alarms(sim, "CH-11-B")
+    r = router(sim, "CH-11")
+    assert (r.attrs["protection"], r.side, r.attrs["on_air"], r.attrs["on_air_output"]) == ("none", None, True, "down")
+    assert [x.id for x in sim.sources.values() if x.alarms] == ["CH-11-A", "CH-11-B"]  # nothing else is hit
+
+    assert sorted(sim.restart("CH-11", "playout").cleared_faults) == ["playout_crash"]
+    run(sim, clock, 4)
+    assert router(sim, "CH-11").attrs["protection"] == "ok" and not sim.sources["CH-11-A"].alarms
+
+
+def test_without_a_changeover_unit_a_lost_on_air_side_stays_on_air(sim: Simulator, clock: Clock):
+    sim.inject(FaultRequest(kind="playout_crash", channel="CH-04", side="A"))
+    run(sim, clock, 3)
+    assert sim.on_air["CH-04"] == "A"
+    assert router(sim, "CH-04").attrs["protection"] == "on_air_down"
+
+
+def test_the_backup_side_going_down_is_unprotected_not_a_changeover(sim: Simulator, clock: Clock):
+    sim.inject(FaultRequest(kind="playout_crash", channel="CH-11", side="B"))
+    run(sim, clock, 3)
+    assert sim.on_air["CH-11"] == "A"
+    r = router(sim, "CH-11")
+    assert (r.attrs["protection"], r.side.value) == ("lost", "B")
+
+
+def test_clear_puts_side_a_back_on_air_for_the_next_demo(sim: Simulator, clock: Clock):
+    sim.inject(FaultRequest(kind="playout_crash", channel="CH-11", side="A"))
+    sim.changeover("CH-04", "B")
+    sim.clear("CH-11")
+    assert sim.on_air["CH-11"] == "A" and sim.on_air["CH-04"] == "B"  # only the channel cleared
+    sim.clear()
+    assert set(sim.on_air.values()) == {"A"} and not sim.faults.active

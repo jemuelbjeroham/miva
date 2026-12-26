@@ -40,6 +40,8 @@ RULE_SYMPTOM = {
     "source_feed_loss": ["no_signal"],
     "audio_silence": ["silence"],
     "probe_disagreement": ["black"],
+    "channel_unprotected": ["no_signal"],
+    "channel_off_air": ["no_signal", "black", "silence"],
 }
 RULE_SYSTEM = {
     "asset_duration_mismatch": ["playout"],
@@ -47,6 +49,8 @@ RULE_SYSTEM = {
     "audio_silence": ["source"],
     "probe_disagreement": ["probe"],
     "probe_offline": ["probe"],
+    "channel_unprotected": ["playout"],
+    "channel_off_air": ["playout"],
 }
 
 

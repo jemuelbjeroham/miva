@@ -46,6 +46,36 @@ rules:
     cooldown_s: 300
     summary: "{channel} side {side}: audio silent ({value} dBFS)"
 
+  # The channel's router / changeover unit reports which side is on air and whether the other side could take over
+  # (attrs.protection: ok | lost | on_air_down | none; on_air_output: ok | down). Code there knows both sides, so
+  # these two rules need no cross-side logic here.
+  - id: channel_unprotected
+    kind: match
+    # one path lost (a crashed pod, a lost feed) while the channel stays on air from the other: viewers see nothing
+    # yet, but the next failure is dead air (SEV2: on-air impact imminent)
+    description: One path of the channel is lost; the channel is on air from the other side with no backup left
+    systems: [router]
+    attrs: { protection: lost }
+    min_count: 2
+    fault_domain: playout
+    min_severity: SEV2
+    window_s: 15
+    cooldown_s: 300
+    summary: "{channel}: side {side} lost; on air from the other side with no backup"
+
+  - id: channel_off_air
+    kind: match
+    # the side on air has no signal: both paths lost, or the on-air one with no automatic changeover (SEV1)
+    description: The channel's on-air output is lost (no signal on air)
+    systems: [router]
+    attrs: { on_air_output: down }
+    min_count: 2
+    fault_domain: playout
+    min_severity: SEV1
+    window_s: 15
+    cooldown_s: 300
+    summary: "{channel}: on-air output lost, the channel is off air"
+
   - id: probe_disagreement
     kind: disagreement
     # The playout server's own report of its output (not the input): a playout that really plays black says so,

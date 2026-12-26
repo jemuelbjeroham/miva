@@ -1,6 +1,7 @@
 """The running estate: one tick a second.
 
-    tick ─▶ for every multiviewer source: faults ─▶ impairments (model) ─▶ renderer (real picture + sound changes)
+    tick ─▶ automatic changeover (channels that have one: the on-air side lost signal, the other is fine ─▶ switch)
+         ─▶ for every multiviewer source: faults ─▶ impairments (model) ─▶ renderer (real picture + sound changes)
                                                    renderer measurements + probe faults ─▶ probe ─▶ alarms, meters
          ─▶ SourceState for every source ─▶ WS subscribers (multiviewer stream)
     every emit_s ─▶ component logs (LogEvent) + events (faults, restarts, alarms) ─▶ backend POST /ingest/batch
@@ -36,14 +37,14 @@ from miva_contracts.estate import (
 
 from .estate import PATH_SYSTEMS, Estate, Tile, component_id
 from .faults import FaultBook
-from .model import Impairments, impairments
+from .model import DOWN_KINDS, Impairments, impairments
 from .probes import Probe, ProbeReading
 from .renderer import FfmpegRenderer, NullRenderer, Renderer
 
 log = logging.getLogger("miva_simulator.engine")
 
 PROBE_FAULTS = {"probe_false_freeze", "probe_false_black", "probe_offline"}
-DOWN_KINDS = {"encoder_crash", "link_loss", "source_feed_loss"}
+SIDES = ("A", "B")
 
 
 def _tc(now: datetime) -> str:
@@ -123,6 +124,7 @@ class Simulator:
     def tick(self) -> None:
         now = self.clock()
         est = self.estate
+        self._auto_changeover(now)
         for tid, tile in est.tiles.items():
             imp = impairments(tile, self.faults, now)
             self.imps[tid] = imp
@@ -158,6 +160,61 @@ class Simulator:
                     attrs={"source_id": tile.id, "alarm": kind, "raised": is_, "on_air": state.on_air},
                 )
             )
+
+    # ------------------------------------------------------------------ redundancy (A/B) and the changeover unit
+    def path_down(self, channel: str, side: str) -> bool:
+        """Nothing comes out of the path: a component in its chain (or the link upstream) is gone."""
+        return bool(self.faults.kinds_on(self.estate.tiles[f"{channel}-{side}"].chain).keys() & DOWN_KINDS)
+
+    def protection(self, channel: str) -> tuple[str, str | None]:
+        """(state, the lost side when one is): ok | lost (on air from the healthy side, unprotected) |
+        on_air_down (the on-air side lost, the other fine: a changeover would fix it) | none (both lost: off air)."""
+        down = [s for s in SIDES if self.path_down(channel, s)]
+        if not down:
+            return "ok", None
+        if len(down) == 2:
+            return "none", None
+        return ("on_air_down" if self.on_air[channel] == down[0] else "lost"), down[0]
+
+    def _auto_changeover(self, now: datetime) -> None:
+        """The changeover unit on channels that have one: on loss of signal it puts the other side on air, if that
+        side is fine (a real unit switches within a frame). It does not switch back on its own (non-revertive)."""
+        for ch in self.estate.auto_changeover:
+            on = self.on_air[ch]
+            other = "B" if on == "A" else "A"
+            if self.path_down(ch, on) and not self.path_down(ch, other):
+                self.on_air[ch] = other
+                log.info("automatic changeover", extra={"channel": ch, "on_air": other})
+                self.events.append(
+                    LogEvent(
+                        ts=now,
+                        system="router",
+                        channel=ch,
+                        side=Side(on),
+                        level="WARN",
+                        message=f"automatic changeover: side {on} lost signal; {ch} on air from side {other}",
+                        attrs={"on_air_side": other, "automatic": True, "lost_side": on, "on_air": False},
+                    )
+                )
+
+    def _router_log(self, ch: str, now: datetime) -> LogEvent:
+        state, lost = self.protection(ch)
+        on = self.on_air[ch]
+        msg = {
+            "ok": f"on air from side {on}; both paths healthy",
+            "lost": f"side {lost} lost; on air from side {on}, unprotected (no backup)",
+            "on_air_down": f"on-air side {lost} lost; side {'B' if lost == 'A' else 'A'} healthy, not switched",
+            "none": f"both paths lost; {ch} off air",
+        }[state]
+        return LogEvent(
+            ts=now, system="router", channel=ch, side=Side(lost) if lost else None,
+            level="INFO" if state == "ok" else "WARN", message=msg,
+            attrs={"on_air_side": on, "protection": state, "paths_down": {"ok": 0, "none": 2}.get(state, 1),
+                   # is what this line is about on air: the lost side is not when the healthy one took over
+                   "on_air": state != "lost",
+                   "on_air_output": "down" if state in ("on_air_down", "none") else "ok",
+                   "automatic_changeover": ch in self.estate.auto_changeover},
+        )  # fmt: skip
 
     def _on_air(self, tile: Tile) -> bool:
         if tile.channel is None:
@@ -240,6 +297,7 @@ class Simulator:
         for f in faults:
             log.info("fault injected", extra={"fault": f.kind, "component": f.component_id, "id": f.id})
             self._onset_event(f)
+        self._auto_changeover(self.clock())  # at once, as the unit would: no log line shows a lost side on air
         return faults
 
     def _onset_event(self, f: Fault) -> None:
@@ -248,6 +306,7 @@ class Simulator:
             "encoder_crash": ("ERROR", "encoder process exited unexpectedly (signal 11)"),
             "encoder_degraded": ("WARN", "output bitrate below target, continuity errors on output TS"),
             "playout_black": ("ERROR", "clip not found on media server; playing black"),
+            "playout_crash": ("ERROR", "playout engine exited unexpectedly (exit code 139); pod not ready"),
             "lipsync_drift": ("WARN", "reference unstable; audio alignment drifting"),
             "audio_mute": ("WARN", "programme output 1-2: mute ON"),
             "link_loss": ("ERROR", "carrier lost; no lock"),
@@ -269,7 +328,10 @@ class Simulator:
         )
 
     def clear(self, channel: str | None = None) -> list[Fault]:
+        """Put the estate back for the next demo: no faults, and side A on air again (where it was cleared)."""
         gone = self.faults.clear(channel)
+        for ch in [channel] if channel in self.on_air else ([] if channel else list(self.on_air)):
+            self.changeover(ch, "A")
         log.info("faults cleared", extra={"channel": channel or "all", "count": len(gone)})
         return gone
 
@@ -315,6 +377,7 @@ class Simulator:
         now = self.clock()
         out, self.events = self.events, []
         est = self.estate
+        out += [self._router_log(ch, now) for ch in est.channels]
         for tid, tile in est.tiles.items():
             r = self.readings.get(tid)
             imp = self.imps.get(tid, Impairments())
@@ -341,16 +404,27 @@ class Simulator:
             pl_black = "playout_black" in per["playout"] or lost
             feed = tile.feed
             asset, into = est.now_playing(feed, self.position(feed))
-            out.append(
-                LogEvent(
-                    ts=now, system="playout", channel=ch, side=sd,
-                    level="ERROR" if "asset_corrupt" in per["playout"] else ("WARN" if pl_black else "INFO"),
-                    message="next asset duration below slot" if truncated
-                    else ("output black" if pl_black else f"playing {asset.id}"),
-                    attrs={"on_air": on_air, "duration_delta_s": 1080 if truncated else 0, "next_in_min": 25,
-                           "asset": asset.id, "position_s": round(into, 1), "output": "black" if pl_black else "ok"},
-                )
-            )  # fmt: skip
+            if "playout_crash" in per["playout"]:  # the pod is up, its engine is not: the supervisor reports it
+                out.append(
+                    LogEvent(
+                        ts=now, system="playout", channel=ch, side=sd, level="WARN",
+                        message="playout engine not running (exit code 139); pod not ready, no output",
+                        attrs={"on_air": on_air, "status": "down", "ready": False, "output": "none",
+                               "restarts": self.faults.restarts.get(component_id("playout", ch, side), 0)},
+                    )
+                )  # fmt: skip
+            else:
+                out.append(
+                    LogEvent(
+                        ts=now, system="playout", channel=ch, side=sd,
+                        level="ERROR" if "asset_corrupt" in per["playout"] else ("WARN" if pl_black else "INFO"),
+                        message="next asset duration below slot" if truncated
+                        else ("output black" if pl_black else f"playing {asset.id}"),
+                        attrs={"on_air": on_air, "duration_delta_s": 1080 if truncated else 0, "next_in_min": 25,
+                               "asset": asset.id, "position_s": round(into, 1),
+                               "output": "black" if pl_black else "ok"},
+                    )
+                )  # fmt: skip
             drift = imp.audio_delay_ms if "lipsync_drift" in per["frame_sync"] else 0.0
             out.append(
                 LogEvent(

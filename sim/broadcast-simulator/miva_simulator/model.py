@@ -13,6 +13,8 @@ from datetime import datetime
 from .estate import Tile
 from .faults import FaultBook
 
+# a component that is gone (crashed pod, lost carrier): nothing comes out of the path at all
+DOWN_KINDS = frozenset({"encoder_crash", "playout_crash", "link_loss", "source_feed_loss"})
 PIXELATE = 8  # encoder_degraded: picture down-scaled 8x then blown up again: blocks, as a starved encoder makes
 
 
@@ -43,7 +45,7 @@ def impairments(tile: Tile, faults: FaultBook, now: datetime) -> Impairments:
     k = faults.kinds_on(tile.chain)
     if not k:
         return CLEAN
-    no_signal = any(x in k for x in ("encoder_crash", "link_loss", "source_feed_loss"))
+    no_signal = any(x in k for x in DOWN_KINDS)
     black = no_signal or "playout_black" in k
     silent = black or "audio_mute" in k or "source_silence" in k
     drift = k.get("lipsync_drift")

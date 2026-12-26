@@ -148,3 +148,73 @@ def test_one_side_going_quiet_is_noticed_while_the_other_keeps_reporting():
         c.advance(2)
     sigs = e.tick()
     assert [(s.detector, s.side) for s in sigs] == [("probe_offline", Side.A)]
+
+
+async def test_ingest_yields_the_event_loop_between_events(make_backend):
+    """A health poll or log batch is many events: each must give other tasks (/healthz) a turn, or a fault's log
+    burst blocks the loop long enough for the liveness probe to restart the backend."""
+    import asyncio
+
+    from miva_backend.testing import event
+
+    turns = 0
+
+    async def other_task():
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    async with make_backend() as be:
+        t = asyncio.create_task(other_task())
+        await asyncio.sleep(0)
+        for _ in range(50):
+            await be.ingest(event(be.clock, "playout", output="ok"))
+        t.cancel()
+    assert turns >= 50
+
+
+# ------------------------------------------------------------------ the router's protection report (A/B)
+def router(c: Clock, protection: str, side: Side | None, on_air_output: str = "ok"):
+    return event(c, "router", side=side, level="INFO" if protection == "ok" else "WARN", protection=protection,
+                 on_air_output=on_air_output, on_air=protection != "lost")  # fmt: skip
+
+
+def test_one_path_lost_is_unprotected_with_a_sev2_floor_and_not_off_air():
+    c = Clock()
+    e = engine(c)
+    assert e.ingest(router(c, "ok", None)) == []
+    assert e.ingest(router(c, "lost", Side.A)) == []  # one report is not enough
+    c.advance(2)
+    sigs = e.ingest(router(c, "lost", Side.A))
+    assert [s.detector for s in sigs] == ["channel_unprotected"]
+    s = sigs[0]
+    assert (s.min_severity.value, s.side, s.fault_domain) == ("SEV2", Side.A, "playout")
+    assert s.summary == "CH-04: side A lost; on air from the other side with no backup"
+    assert s.facts["on_air"] is False
+
+
+def test_the_on_air_output_lost_is_off_air_with_a_sev1_floor():
+    c = Clock()
+    e = engine(c)
+    e.ingest(router(c, "none", None, "down"))
+    c.advance(2)
+    sigs = e.ingest(router(c, "none", None, "down"))
+    assert [s.detector for s in sigs] == ["channel_off_air"]
+    assert sigs[0].min_severity.value == "SEV1"
+    assert sigs[0].summary == "CH-04: on-air output lost, the channel is off air"
+    assert sigs[0].facts["on_air"] is True
+    c.advance(2)  # an on-air side lost with no changeover unit is off air too
+    e2 = engine(c)
+    for _ in range(2):
+        out = e2.ingest(router(c, "on_air_down", Side.A, "down"))
+        c.advance(2)
+    assert [s.detector for s in out] == ["channel_off_air"]
+
+
+def test_a_healthy_router_is_quiet():
+    c = Clock()
+    e = engine(c)
+    for _ in range(10):
+        assert e.ingest(router(c, "ok", None)) == []
+        c.advance(2)

@@ -4,6 +4,8 @@
 #   source -> playout -> frame_sync -> audio -> encoder        and a probe on the encoder output.
 # A channel with `input:` takes its picture from a contribution link instead of its playout server's playlist
 # (the link is shared: when it fails, every channel it feeds fails).
+# `auto_changeover: true`: the channel's changeover unit puts the other side on air when the on-air side loses
+# signal (a crashed pod, a lost feed) and the other side is fine. It does not switch back on its own.
 # `playlist` names assets from media/library/library.json (`make sim-media`). The ad break plays between items.
 version: 1
 multiviewer_id: MV-1
@@ -15,7 +17,7 @@ channels:
   - { id: CH-04, name: Drama Four, playlist: [tears_of_steel_01, tears_of_steel_02] }
   - { id: CH-07, name: Arts Seven, playlist: [elephants_dream_01, spring_01, elephants_dream_02] }
   - { id: CH-09, name: Science Live, input: LINK-1 }
-  - { id: CH-11, name: Shorts Eleven, playlist: [coffee_run_01, charge_01, spring_01] }
+  - { id: CH-11, name: Shorts Eleven, playlist: [coffee_run_01, charge_01, spring_01], auto_changeover: true }
 
 contribution:
   - { id: LINK-1, name: Launch feed (satellite), role: contribution, playlist: [artemis1_launch_01, atlantis_sts129_01] }

@@ -22,6 +22,7 @@ SYSTEM_OF: dict[str, str] = {
     "encoder_degraded": "encoder",
     "encoder_crash": "encoder",
     "playout_black": "playout",
+    "playout_crash": "playout",
     "lipsync_drift": "frame_sync",
     "audio_mute": "audio",
     "probe_false_freeze": "probe",

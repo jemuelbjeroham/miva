@@ -28,6 +28,7 @@ FaultKind = Literal[
     "lipsync_drift",  # frame sync: audio drifts late (params: target_ms, ramp_s)
     "audio_mute",  # audio processor: programme audio muted, picture fine
     "probe_false_freeze",  # monitoring: the probe reports a frozen picture that is not frozen
+    "playout_crash",  # playout: the playout pod's engine dies (pod not ready): no signal on that path
     # the earlier catalogue (scenario evals and detector rules use them)
     "asset_truncated",  # playout: the next clip's copy on this side is shorter than its slot
     "asset_corrupt",  # playout: the next clip is corrupt on both sides

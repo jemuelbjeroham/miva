@@ -71,6 +71,29 @@ SCENARIOS: dict[str, ChaosScenario] = {
             channel="CH-07",
             fix="Restart the audio processor on the channel.",
         ),
+        # the interview demo: a playout pod crashes on one side (on air from the backup, unprotected) or on both
+        # (off air). CH-11 has an automatic changeover unit (estate.yaml), so one side going down is caught by B.
+        ChaosScenario(
+            name="pod-crash",
+            title="Playout pod crash (one side)",
+            area="playout",
+            description="Side A's playout pod crashes (engine exit 139, pod not ready): side A goes to black and "
+            "silence. The changeover unit puts side B on air at once; the channel stays on air with no backup left.",
+            kind="playout_crash",
+            channel="CH-11",
+            fix="Restart the playout pod on side A (then change back to side A if wanted).",
+        ),
+        ChaosScenario(
+            name="pod-crash-both",
+            title="Playout pod crash (both sides)",
+            area="playout",
+            description="The playout pods on both sides crash at once: no side has a picture, so the changeover "
+            "unit has nothing to switch to and the channel is off air (black and silence).",
+            kind="playout_crash",
+            channel="CH-11",
+            side=None,
+            fix="Restart the playout pods on the channel (both sides).",
+        ),
         # extras (not part of the five-step demo)
         ChaosScenario(
             name="encoder-crash",

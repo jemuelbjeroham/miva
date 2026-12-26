@@ -39,9 +39,21 @@ make sim           # http://localhost:8001  (SIM_MEDIA=0: no ffmpeg, measurement
 | `make chaos-mute` | audio processor mutes the programme | CH-07 A | picture fine, no sound, SILENCE alarm | restart `audio` |
 
 - **Extras**: `chaos-encoder-crash`, `chaos-link` (LINK-1 and both CH-09 paths), `chaos-loud`.
+- **Pod crashes (the interview demo)**: CH-11 has an automatic changeover unit (`auto_changeover` in
+  `estate.yaml`): when the on-air side loses signal and the other side is fine, it puts the other side on air at
+  once, and it does not switch back on its own. The router reports each channel's protection every round
+  (`protection`: ok | lost | on_air_down | none), which MIVA's `channel_unprotected` (floor SEV2) and
+  `channel_off_air` (floor SEV1) rules read.
+
+  | Command | What breaks | What the wall shows | MIVA rule | Fix |
+  |---|---|---|---|---|
+  | `make chaos-pod-crash` | side A's playout pod crashes (exit 139, pod not ready) | CH-11 A black + silent (NO SIGNAL), B takes air | `channel_unprotected`: SEV2 | restart `playout` side A |
+  | `make chaos-pod-crash-both` | both sides' playout pods crash | CH-11 A and B no signal, off air | `channel_off_air`: SEV1 | restart `playout` (both sides) |
+
+  On GKE: `make gke-chaos S=pod-crash` / `S=pod-crash-both` / `S=clear` (runs the CLI in the simulator's pod).
 - **Targeting**: `CH=CH-07` and `SIDE=A|B|both` aim a scenario somewhere else.
 - **Status and reset**: `make chaos` lists the scenarios and what is broken; `make chaos-clear [CH=..]` puts
-  everything back.
+  everything back (no faults, and side A on air again).
 - **Buttons**: the chaos panel at <http://localhost:8001/chaos> does the same with clicks.
 - **The fix**: MIVA's `restart_pod` tool, or `POST /pods/restart?channel=&system=`.
   `POST /control/changeover?channel=&side=B` puts the backup on air.

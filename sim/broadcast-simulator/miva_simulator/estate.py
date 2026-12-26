@@ -92,6 +92,7 @@ class Estate:
     layouts: list[Layout]
     library_built: bool
     contributions: dict[str, str] = field(default_factory=dict)  # id -> role
+    auto_changeover: frozenset[str] = frozenset()  # channels whose changeover unit switches on loss of signal
 
     def components_of(self, channel: str, system: str | None = None, side: str | None = None) -> list[Component]:
         return [
@@ -175,9 +176,12 @@ def load(config: Path = ESTATE_YAML, library: Path = LIBRARY_JSON) -> Estate:
         tiles[sid] = Tile(sid, src["name"], role, "Contribution", None, None, (comp.id,), probe.id, sid)
 
     channels: dict[str, str] = {}
+    auto: set[str] = set()
     for ch in cfg["channels"]:
         cid = ch["id"]
         channels[cid] = ch["name"]
+        if ch.get("auto_changeover"):
+            auto.add(cid)
         upstream: tuple[str, ...] = ()
         if ch.get("input"):
             inputs[cid] = ch["input"]
@@ -230,4 +234,5 @@ def load(config: Path = ESTATE_YAML, library: Path = LIBRARY_JSON) -> Estate:
         layouts=layouts,
         library_built=bool(lib),
         contributions=contributions,
+        auto_changeover=frozenset(auto),
     )
