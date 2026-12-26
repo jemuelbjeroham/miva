@@ -26,6 +26,14 @@ def test_responder_speaks_with_voice_prompt():
     assert "MIVA" in cfg.system_instruction and cfg.output_audio_transcription is not None
 
 
+def test_responder_voice_is_pinned_from_config():
+    """Unset, Gemini picks a voice per session and MIVA could sound different mid-meeting."""
+    s = Settings(_env_file=None, gemini_live_voice="Kore")
+    cfg = GeminiLiveResponder(s).connect_config()
+    assert cfg.speech_config.voice_config.prebuilt_voice_config.voice_name == "Kore"
+    assert Settings(_env_file=None).gemini_live_voice  # a default is always set
+
+
 class FakeChat:
     def __init__(self):
         self.seen = None
@@ -107,3 +115,12 @@ def test_bot_output_muted_only_with_page_bridge():
     assert "--mute-audio" not in args and "--mute-audio" in ignore  # pulse records the speaker sink
     args, ignore = launch_options(MeetSettings(audio_backend="page", mute_output=False))
     assert "--mute-audio" not in args and "--mute-audio" in ignore
+
+
+def test_fake_capture_device_only_with_page_bridge():
+    """With PulseAudio, Chrome must use the real `miva_mic` source; the fake device sends a test beep instead."""
+    from miva_config.config import MeetSettings
+    from miva_voice.meet.browser import launch_options
+
+    assert "--use-fake-device-for-media-stream" in launch_options(MeetSettings(audio_backend="page"))[0]
+    assert "--use-fake-device-for-media-stream" not in launch_options(MeetSettings(audio_backend="pulse"))[0]

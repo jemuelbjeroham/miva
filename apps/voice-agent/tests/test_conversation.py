@@ -394,3 +394,66 @@ async def test_tool_result_is_dropped_if_live_closed_meanwhile(bus, clock, tmp_p
     await asyncio.sleep(0.15)
     assert h.responder.sessions[0].tool_results == [], "no write to a closed Live session"
     h.close()
+
+
+async def test_meet_end_is_refused_unless_a_person_asked_to_end_the_call(bus, clock, tmp_path):
+    """Live once heard "put that on the chat" as "end the call": ending the meeting needs a person's own words."""
+    h = Harness(bus, clock, tmp_path)
+    box = FakeToolbox({"meet_end": {"ok": True, "status": "done"}})
+    h.ctl.toolbox = box
+    h.responder.tool_calls = [ToolCall("c1", "meet_end", {})]
+    h.audio(1.0)
+    h.say("MIVA, put that on the chat, please.")
+    await h.settle(0.1)
+    assert box.calls == [], "meet_end never reached the MCP server"
+    res = h.responder.sessions[0].tool_results[0][1]
+    assert res["ok"] is False and res["status"] == "refused"
+    h.close()
+
+
+async def test_meet_end_runs_when_a_person_asked_for_it(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path)
+    box = FakeToolbox({"meet_end": {"ok": True, "status": "done"}})
+    h.ctl.toolbox = box
+    h.responder.tool_calls = [ToolCall("c1", "meet_end", {})]
+    h.audio(1.0)
+    h.say("MIVA, we're done here, please end the meeting for everyone")
+    await h.settle(0.1)
+    assert [c.name for c in box.calls] == ["meet_end"]
+    h.close()
+
+
+async def test_wake_hands_live_only_the_wake_utterance_not_the_speech_after_it(bus, clock, tmp_path):
+    """The final transcript can land seconds late: speech after the wake utterance must not ride along in the
+    buffered audio, or Live answers, cuts itself off and answers again."""
+    h = Harness(bus, clock, tmp_path)
+    t0 = clock.now()
+    h.audio(6.0, t0=t0)
+    await h.settle()
+    u = Utterance(
+        ts=t0 + timedelta(seconds=1),
+        end_ts=t0 + timedelta(seconds=2),
+        speaker=Speaker(speaker_id="meet:p", display_name="Asha Rao"),
+        text="MIVA, am I audible?",
+    )
+    h.ledger.append(u)
+    await h.settle()
+    sent = h.responder.sessions[0].audio_in
+    expected = int((1.0 + h.ctl.pre_wake_s + h.ctl.post_wake_s) * 32_000)
+    assert abs(sent - expected) <= 3200, (sent, expected)
+    h.close()
+
+
+async def test_late_interim_of_speech_from_before_the_reply_does_not_cut_miva_off(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path, reply=[b"\x01\x00" * 800] * 20, finish_turn=False)
+    h.say("MIVA, explain", final=False, seg="SEG-1")
+    await h.settle()
+    h.audio(0.5)
+    h.say("MIVA, explain the incident")
+    await h.settle()
+    assert h.ctl._speaking
+    flushes = h.out.flushes
+    h.say("MIVA, explain the incident", final=False, seg="SEG-1")  # the transcriber catching up
+    await h.settle()
+    assert h.out.flushes == flushes and h.ctl._speaking
+    h.close()

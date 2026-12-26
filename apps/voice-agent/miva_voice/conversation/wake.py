@@ -32,3 +32,20 @@ STOP_WORDS = re.compile(r"^\s*(?:miva[\s,]+)?(stop|wait|hold on|abort|cancel tha
 
 def is_stop(text: str) -> bool:
     return bool(STOP_WORDS.match(text))
+
+
+# Ending the meeting ends it for everyone: Live may call meet_end only when a person said so in their own words
+# during this engagement. Checked in code (the model once "heard" "put that on the chat" as "end the call").
+END_CALL = re.compile(
+    r"\b(end|close|finish|stop|terminate|wrap up|kill)\b[^.?!]{0,30}\b(call|meeting|bridge|session)\b"
+    r"|\bhang up\b|\bleave the (call|meeting)\b",
+    re.IGNORECASE,
+)
+GUARDED_TOOLS = {"meet_end": END_CALL}
+
+
+def person_asked_for(tool: str, said: list[str]) -> bool:
+    """False only for a guarded tool nobody asked for: `said` is what people said since the wake (untrusted text,
+    used only to refuse, never to start a tool)."""
+    pattern = GUARDED_TOOLS.get(tool)
+    return pattern is None or any(pattern.search(t) for t in said)

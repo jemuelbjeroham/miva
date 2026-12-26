@@ -35,7 +35,7 @@ from .context import ContextAssembler, WakeTrigger
 from .responder import Responder, ResponderSession
 from .state import ConversationStateMachine, ConvState
 from .tools import NoTools, Toolbox, ToolCall
-from .wake import WakeWordDetector, is_stop
+from .wake import WakeWordDetector, is_stop, person_asked_for
 
 log = logging.getLogger(__name__)
 tracer = get_tracer(__name__)
@@ -71,6 +71,7 @@ class ConversationController:
         self.partials, self.utterances, self.audio, self.buffer = partials, utterances, audio, buffer
         self.wake, self.state, self.assembler, self.responder = wake, state, assembler, responder
         self.out, self.clock, self.output_rate, self.pre_wake_s = audio_out, clock, output_rate, pre_wake_s
+        self.post_wake_s = 0.3  # audio kept after the wake utterance ends (the transcriber's end is approximate)
         self.on_stop, self.on_reply = on_stop, on_reply
         self.toolbox: Toolbox = toolbox or NoTools()
         self.keyframes, self.load_keyframe = keyframes, load_keyframe
@@ -82,6 +83,9 @@ class ConversationController:
         self.session: ResponderSession | None = None
         self._speaking = False
         self._pump: asyncio.Task | None = None
+        self._said: list[str] = []  # what people said since the wake (final transcripts + Live's input transcript)
+        self._live_heard: list[str] = []  # Live's input transcription of the current turn
+        self._old_segments: set[str] = set()  # speech already under way when MIVA started her reply
         self.wakes = 0
         self.live_connects = 0
 
@@ -112,8 +116,14 @@ class ConversationController:
 
     async def run_partials(self) -> None:
         async for p in self.partials:
-            if self._speaking and p.text:
-                await self.out.flush()  # any human voice while MIVA talks -> MIVA stops
+            if self._reply_start is None:
+                self._old_segments.add(p.segment_id)
+                if len(self._old_segments) > 256:
+                    self._old_segments.clear()
+            elif self._speaking and p.text and p.segment_id not in self._old_segments:
+                # a person started speaking while MIVA talks -> MIVA stops. Late interims of speech that began
+                # before her reply (the transcriber lags seconds) must not cut her off.
+                await self.out.flush()
                 self._speaking = False
 
     async def run_utterances(self) -> None:
@@ -125,10 +135,11 @@ class ConversationController:
                 await self.stop("spoken stop")
                 continue
             if self.state.state == ConvState.LISTENING and (m := self.wake.match(u.text)) is not None:
-                await self._on_wake(WakeTrigger(u.ts, u.speaker.display_name, m.query))
+                await self._on_wake(WakeTrigger(u.ts, u.speaker.display_name, m.query, u.end_ts))
             elif self.state.state == ConvState.ENGAGED:
                 self.state.activity()
-                if self._speaking:
+                self._said.append(u.text)
+                if self._speaking and self._reply_start is not None and u.ts >= self._reply_start:
                     await self.out.flush()  # a human spoke over MIVA: stop talking
 
     async def run_timer(self, every_s: float = 0.25) -> None:
@@ -143,6 +154,7 @@ class ConversationController:
     async def _on_wake(self, trigger: WakeTrigger) -> None:
         self.wakes += 1
         self.state.wake()
+        self._said, self._live_heard = [trigger.query], []
         with (
             tracer.start_as_current_span("miva.wake", attributes={"query": trigger.query[:120]}),
             bind_context(wake_at=trigger.ts.isoformat()),
@@ -160,7 +172,11 @@ class ConversationController:
             self.live_connects += 1
             self.session = session
             await session.send_context(ctx)
-            await session.send_audio(self.buffer.since(trigger.ts - timedelta(seconds=self.pre_wake_s)))
+            # Only the wake utterance itself: the final transcript can land seconds after it ended, and speech
+            # after it in the same blob made Live answer, cut itself off and answer again. Later speech is in the
+            # transcript context, and live audio flows from now on.
+            until = trigger.end_ts + timedelta(seconds=self.post_wake_s) if trigger.end_ts else None
+            await session.send_audio(self.buffer.since(trigger.ts - timedelta(seconds=self.pre_wake_s), until))
             self._pump = asyncio.create_task(self._pump_responses(session), name="live-responses")
             log.info(
                 "live engaged",
@@ -182,8 +198,14 @@ class ConversationController:
                 self._tool_tasks.add(task)
                 task.add_done_callback(self._tool_tasks.discard)
                 continue
+            if ev.kind == "input_transcript":
+                self._live_heard.append(ev.text)
+                continue
             if ev.kind in ("audio", "transcript") and self._reply_start is None:
                 self._reply_start = self.clock.now()
+                if self._live_heard:
+                    self._said.append("".join(self._live_heard))
+                    self._live_heard = []
             if ev.kind == "audio":
                 self._speaking = True
                 await self.out.play(ev.pcm, self.output_rate)
@@ -198,9 +220,21 @@ class ConversationController:
                 self.state.activity()
                 self._record_reply(interrupted=False)
 
+    async def _call_tool(self, call: ToolCall) -> dict:
+        said = [*self._said, "".join(self._live_heard)]
+        if not person_asked_for(call.name, said):
+            log.warning("tool refused: nobody asked for it", extra={"tool": call.name})
+            return {
+                "ok": False,
+                "status": "refused",
+                "error": f"{call.name} was not run: nobody in the meeting asked for it in their own words. "
+                "Do not say it happened; ask what they want instead.",
+            }
+        return await self.toolbox.call(call)
+
     async def _run_tools(self, session: ResponderSession, calls: tuple[ToolCall, ...]) -> None:
         self.state.activity()  # a tool may take seconds: don't let the engaged window close under it
-        results = list(zip(calls, await asyncio.gather(*(self.toolbox.call(c) for c in calls)), strict=True))
+        results = list(zip(calls, await asyncio.gather(*(self._call_tool(c) for c in calls)), strict=True))
         for call, res in results:
             log.info("tool call", extra={"tool": call.name, "ok": res.get("ok"), "status": res.get("status")})
         self.tool_calls.extend(results)

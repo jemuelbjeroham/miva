@@ -8,7 +8,27 @@ from __future__ import annotations
 from miva_contracts.incident import BriefStep, IncidentLiveBrief, IncidentState
 
 
-def incident_brief(st: IncidentState, recent: int = 8) -> IncidentLiveBrief:
+def why_this_call(st: IncidentState, invited: list[str]) -> str | None:
+    """Why the bridge exists and why these people are on it, from the detection and the invite policy (code)."""
+    if st.bridge is None or st.detection is None:
+        return None
+    sev = st.severity.label.value if st.severity else "unknown severity"
+    team = st.detection.owning_team.value.replace("_", " ") if st.detection.owning_team else "the owning team"
+    parts = [
+        f"MIVA opened this bridge automatically at {st.opened_at:%H:%M} UTC for incident {st.incident_id}: "
+        f"its detector rule {st.detection.rule_id} fired on {st.channel or 'the estate'} ({st.summary}).",
+        f"Severity {sev}; owning team: {team}.",
+    ]
+    if invited:
+        parts.append(f"Invited: {', '.join(invited)}.")
+    parts.append(
+        f"Invite rule: the {team} team's on-call roles"
+        + (", plus the shift leads because it is SEV1/SEV2." if sev in ("SEV1", "SEV2") else ".")
+    )
+    return " ".join(parts)
+
+
+def incident_brief(st: IncidentState, recent: int = 8, invited: list[str] | None = None) -> IncidentLiveBrief:
     ts, ex = st.troubleshooting, st.execution
     plan = ts.plan if ts else None
     runs = {r.n: r for r in ex.steps} if ex and ts and ex.plan_revision == ts.revision else {}
@@ -40,6 +60,9 @@ def incident_brief(st: IncidentState, recent: int = 8) -> IncidentLiveBrief:
         bridge_url=st.bridge.meet_url if st.bridge else None,
         ticket_id=st.ticket.ticket_id if st.ticket else None,
         recent=[f"{e.ts:%H:%M:%S} {e.actor}: {e.event}" for e in st.timeline[-recent:]],
+        opened_at=st.opened_at,
+        why_this_call=why_this_call(st, invited or []),
+        invited=invited or [],
     )
 
 

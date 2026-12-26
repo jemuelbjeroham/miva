@@ -312,7 +312,9 @@ class VoiceAgentApplication:
             RosterSource(roster),
         ]
         if req.incident_id:  # the live incident: plan, executor progress, approvals waiting
-            sources.append(IncidentSource(self._briefs(), req.incident_id))
+            incident_source = IncidentSource(self._briefs(), req.incident_id)
+            incident_source.warm()  # read it now: the first "MIVA, why this call?" must already have it
+            sources.append(incident_source)
         assembler = ContextAssembler(sources, budget_ms=cv.context_budget_ms)
         bridge = self._bridge_factory(cfg, bus, clock)
         tool_scope = req.incident_id or session_id  # what every tool call is filed under (MCP audit + limits)

@@ -99,3 +99,28 @@ async def test_no_brief_leaves_the_context_without_an_incident():
     ctx = LiveContext(WakeTrigger(ts=datetime.now(UTC), speaker_name="x", query="q"))
     await IncidentSource(Briefs(None), "INC-1").fetch(ctx.trigger, ctx)
     assert ctx.incident is None and "incident, live" not in ctx.to_text()
+
+
+async def test_a_slow_backend_falls_back_to_the_last_brief_read():
+    """A cold request once missed the wake budget on every wake: MIVA then said there was no incident."""
+    import asyncio
+
+    b = IncidentLiveBrief(incident_id="INC-1", status="escalated", summary="CH-09 audio silent", why_this_call="x")
+
+    class SlowAfterFirst:
+        def __init__(self):
+            self.n = 0
+
+        async def brief(self, incident_id):
+            self.n += 1
+            if self.n > 1:
+                await asyncio.sleep(1)
+            return b
+
+    src = IncidentSource(SlowAfterFirst(), "INC-1", fresh_s=0.05)
+    src.warm()  # at join
+    await asyncio.sleep(0)
+    trigger = WakeTrigger(ts=datetime.now(UTC), speaker_name="Lena", query="why this call?")
+    for _ in range(2):
+        ctx = await ContextAssembler([src], budget_ms=100).assemble(trigger)
+        assert ctx.incident and ctx.incident["why_this_call"] == "x" and not ctx.skipped

@@ -25,16 +25,19 @@ class RollingAudioBuffer:
     def duration_s(self) -> float:
         return self._dur
 
-    def since(self, ts: datetime) -> bytes:
-        """PCM from `ts` (sample-accurate within the first chunk) to now."""
+    def since(self, ts: datetime, until: datetime | None = None) -> bytes:
+        """PCM from `ts` (sample-accurate within the first chunk) to now, or to `until` when given."""
         out = bytearray()
         for c in self._chunks:
             end = c.ts + timedelta(seconds=c.duration_s)
             if end <= ts:
                 continue
-            if c.ts >= ts:
-                out += c.pcm
-            else:
-                skip = int((ts - c.ts).total_seconds() * self.rate) * 2
-                out += c.pcm[skip:]
+            if until is not None and c.ts >= until:
+                break
+            pcm = c.pcm
+            if until is not None and end > until:
+                pcm = pcm[: int((until - c.ts).total_seconds() * self.rate) * 2]
+            if c.ts < ts:
+                pcm = pcm[int((ts - c.ts).total_seconds() * self.rate) * 2 :]
+            out += pcm
         return bytes(out)

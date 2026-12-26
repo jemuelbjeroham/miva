@@ -62,6 +62,11 @@ class GeminiLiveResponder:
         ]
         return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.cfg.gemini_live_voice)
+                )
+            ),
             system_instruction=load_prompt(prompt) + (f"\n\n{instructions}" if instructions else ""),
             input_audio_transcription=types.AudioTranscriptionConfig(custom_vocabulary=["MIVA"]),
             output_audio_transcription=types.AudioTranscriptionConfig(),

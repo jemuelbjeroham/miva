@@ -599,6 +599,11 @@ class IncidentLiveBrief(_Strict):
     bridge_url: str | None = None
     ticket_id: str | None = None
     recent: list[str] = Field(default_factory=list)  # last timeline entries "HH:MM:SS actor: event"
+    opened_at: datetime | None = None
+    # Why this bridge exists and why these people are on it, written by code (detection + routing policy), so MIVA
+    # can tell attendees. Names and roles only, never addresses.
+    why_this_call: str | None = None
+    invited: list[str] = Field(default_factory=list)  # "Name (role)"
 
 
 class TicketSection(_Strict):

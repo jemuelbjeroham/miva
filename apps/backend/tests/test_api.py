@@ -141,3 +141,15 @@ def test_transcript_post_needs_the_service_token_when_one_is_set(client):
     assert client.post("/meetings/transcript", json=body).status_code == 401
     ok = client.post("/meetings/transcript", json=body, headers={"Authorization": "Bearer s3cret"})
     assert ok.status_code == 404  # authorised; the incident just doesn't exist
+
+
+def test_brief_says_why_the_bridge_exists_without_addresses(client):
+    """MIVA on the bridge must be able to tell attendees why the call exists and why they were invited."""
+    inc = client.post("/ingest/batch", json=loss_batch(client.backend.clock)).json()["incidents"][0]
+    wait_for(client, inc, lambda s: s["bridge"] and s["bridge"]["status"] == "ready")
+    b = client.get(f"/incidents/{inc}/brief").json()
+    why = b["why_this_call"]
+    assert inc in why and "SEV1" in why and "shift leads" in why and "fired on CH-04" in why
+    assert b["invited"] and all("(" in p for p in b["invited"])
+    assert "@" not in why and not any("@" in p for p in b["invited"])
+

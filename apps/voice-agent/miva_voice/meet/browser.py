@@ -16,7 +16,6 @@ log = logging.getLogger(__name__)
 
 CHROME_ARGS = [
     "--use-fake-ui-for-media-stream",  # auto-accept mic/camera prompts
-    "--use-fake-device-for-media-stream",  # a device always exists; our page bridge replaces its audio
     "--autoplay-policy=no-user-gesture-required",
     "--disable-blink-features=AutomationControlled",
     "--no-first-run",
@@ -30,9 +29,16 @@ def launch_options(cfg: MeetSettings) -> tuple[list[str], list[str]]:
     Muting is explicit: Playwright only adds --mute-audio in headless mode, so a visible window would otherwise
     play the meeting through the Mac speakers. Muting only silences playback; the page bridge taps audio inside
     the page, so MIVA still hears everything. The PulseAudio backend records the speaker sink, so it never mutes.
+
+    The fake capture device is for the page bridge only (a device always exists; the bridge replaces its audio).
+    With PulseAudio, Chrome must open the real default source `miva_mic`: the fake device would put Chrome's test
+    beep on the call instead of MIVA's voice (seen on GKE 2026-12-26).
     """
-    mute = cfg.mute_output and cfg.audio_backend == "page"
+    page = cfg.audio_backend == "page"
+    mute = cfg.mute_output and page
     args = list(CHROME_ARGS)
+    if page:
+        args.append("--use-fake-device-for-media-stream")
     ignore = ["--enable-automation"]
     if mute:
         args.append("--mute-audio")

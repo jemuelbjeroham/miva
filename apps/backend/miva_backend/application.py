@@ -704,7 +704,11 @@ class BackendApp:
 
     # ------------------------------------------------------------------ work
     async def ingest(self, event: LogEvent) -> list[SignalOutcome]:
-        return [await self.controller.on_detection(s) for s in self.engine.ingest(event)]
+        signals = self.engine.ingest(event)  # sync: a few ms on a full window
+        # Yield after every event: a health poll (~80 samples) or a log batch would otherwise hold the event loop
+        # for ~0.3 s+ and /healthz times out under a fault's log burst (GKE restarted the backend, 2026-12-26).
+        await asyncio.sleep(0)
+        return [await self.controller.on_detection(s) for s in signals]
 
     async def ingest_health(self, sample: HealthSample) -> None:
         await self.ingest(health_to_event(sample))

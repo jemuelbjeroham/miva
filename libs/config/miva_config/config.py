@@ -710,7 +710,10 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------------- Gemini-only models
     # The text agents' models (Gemini first, OpenAI fallback) are in `models` (AgentModels) below.
     # Verify against https://ai.google.dev/gemini-api/docs/models (and Vertex availability) before changing.
-    gemini_live_model: str = "gemini-3.8-live"  # voice agent: low-latency audio-to-audio
+    gemini_live_model: str = "gemini-4-live"  # voice agent (Meet bridge + console voice): same model as phone calls
+    # One fixed prebuilt voice for every Live session (Meet, console, phone calls). Unset, Gemini picks per session
+    # and MIVA's voice could change mid-meeting. Zephyr is Gemini's default, so phone calls sound as before.
+    gemini_live_voice: str = "Zephyr"
     gemini_embedding_model: str = "gemini-embedding-2"  # multimodal RAG (text + images)
     gemini_transcribe_live_model: str = "gemini-3.5-transcribe-live"  # always-on listener (no diarization)
     gemini_transcribe_model: str = "gemini-3.5-transcribe"  # post-call file transcription + diarization

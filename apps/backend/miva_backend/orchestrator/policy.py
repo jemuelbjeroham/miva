@@ -105,3 +105,13 @@ class Policy:
         if severity in (Severity.SEV1, Severity.SEV2):
             roles |= set(self.always_invite_roles)
         return sorted({p["email"] for p in self.people if p.get("role") in roles and p.get("email")})
+
+    def describe(self, emails: list[str]) -> list[str]:
+        """Invitees as "Name (role)" for MIVA to say on the bridge; an address not in the directory is counted,
+        never read out."""
+        by_email = {p["email"]: p for p in self.people if p.get("email")}
+        known = [by_email[e] for e in emails if e in by_email]
+        out = [f"{p.get('name') or 'someone'} ({str(p.get('role', 'invitee')).replace('_', ' ')})" for p in known]
+        if unknown := len(emails) - len(known):
+            out.append(f"{unknown} other invitee{'s' if unknown > 1 else ''}")
+        return out

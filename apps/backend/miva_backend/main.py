@@ -767,7 +767,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         st = await be(request).store.get(incident_id)
         if st is None:
             raise HTTPException(404, "unknown incident")
-        b = incident_brief(st)
+        b = incident_brief(st, invited=be(request).policy.describe(st.bridge.invitees) if st.bridge else [])
         log.info(
             "incident brief served",
             extra={"incident_id": incident_id, "execution": b.execution, "waiting": len(b.waiting_for_approval)},

@@ -4,6 +4,7 @@ latency budget; a slow source is skipped (and logged) rather than delaying the a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -30,6 +31,7 @@ class WakeTrigger:
     ts: datetime  # when the wake word started (segment start)
     speaker_name: str
     query: str
+    end_ts: datetime | None = None  # when that utterance ended (None: unknown)
 
 
 @dataclass(slots=True)
@@ -135,17 +137,43 @@ class IncidentSource:
 
     name = "incident"
 
-    def __init__(self, briefs: IncidentBriefs, incident_id: str) -> None:
-        self.briefs, self.incident_id = briefs, incident_id
+    def __init__(self, briefs: IncidentBriefs, incident_id: str, fresh_s: float = 0.2) -> None:
+        self.briefs, self.incident_id, self.fresh_s = briefs, incident_id, fresh_s
+        self._last: IncidentLiveBrief | None = None
+        self._refresh: asyncio.Task | None = None
 
-    async def fetch(self, trigger: WakeTrigger, ctx: LiveContext) -> None:
+    async def _fetch(self) -> IncidentLiveBrief | None:
         b = await self.briefs.brief(self.incident_id)
         if b is not None:
-            ctx.incident = b.model_dump(mode="json", exclude_none=True)
-            log.info(
-                "incident brief read",
-                extra={"incident_id": self.incident_id, "execution": b.execution, "step": b.current_step},
-            )
+            self._last = b
+        return b
+
+    def warm(self) -> None:
+        """Fetch the brief now (the session started), so the first wake never goes without it."""
+        if self._refresh is None or self._refresh.done():
+            self._refresh = asyncio.create_task(self._fetch(), name="incident-brief")
+
+    async def fetch(self, trigger: WakeTrigger, ctx: LiveContext) -> None:
+        """A fresh brief when the backend answers in time, else the last one read: MIVA must never be on an
+        incident's bridge without knowing why the call exists (seen on GKE: a cold request missed the budget)."""
+        self.warm()
+        assert self._refresh is not None
+        b: IncidentLiveBrief | None = None
+        with contextlib.suppress(TimeoutError):
+            b = await asyncio.wait_for(asyncio.shield(self._refresh), self.fresh_s)
+        b = b or self._last
+        if b is None:
+            return
+        ctx.incident = b.model_dump(mode="json", exclude_none=True)
+        log.info(
+            "incident brief read",
+            extra={
+                "incident_id": self.incident_id,
+                "execution": b.execution,
+                "step": b.current_step,
+                "fresh": self._refresh.done(),
+            },
+        )
 
 
 class ContextAssembler:
