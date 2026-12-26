@@ -79,3 +79,11 @@ async def test_redis_runtime_keys_go_sessions_and_other_apps_stay():
 
     assert await clear_redis(r, "miva") == len(runtime)
     assert sorted(await r.keys("*")) == sorted(kept)
+
+
+def test_the_prompt_never_shows_the_redis_password():
+    from miva_backend.graphstore.reset import redis_where
+
+    url = "rediss://:s3cret-token@10.0.0.5:6378/0?ssl_ca_certs=/var/run/x/REDIS_CA_PEM"
+    assert redis_where(url) == "rediss://10.0.0.5:6378/0"
+    assert redis_where("redis://localhost:6379") == "redis://localhost:6379"

@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import sys
 from typing import Any
+from urllib.parse import urlsplit
 
 from miva_config import settings
 from miva_graph.client import GraphClient, GraphUnavailable
@@ -101,6 +102,12 @@ async def redis_runtime_keys(r: Any, prefix: str) -> list[str]:
     return sorted(keys)
 
 
+def redis_where(url: str) -> str:
+    """Host, port and db of a Redis URL for the prompt: never its password or query (CA paths)."""
+    u = urlsplit(url)
+    return f"{u.scheme}://{u.hostname or 'localhost'}{f':{u.port}' if u.port else ''}{u.path or ''}"
+
+
 async def clear_redis(r: Any, prefix: str) -> int:
     keys = await redis_runtime_keys(r, prefix)
     for i in range(0, len(keys), 500):
@@ -126,7 +133,8 @@ async def main(argv: list[str] | None = None) -> int:
         try:
             ids = await runtime_incident_ids(graph)
             keys = await redis_runtime_keys(r, cfg.state.key_prefix)
-            print(f"runtime incidents in Neo4j: {len(ids)}; runtime keys in Redis ({cfg.state.redis_url}): {len(keys)}")
+            where = redis_where(cfg.state.redis_url)
+            print(f"runtime incidents in Neo4j: {len(ids)}; runtime keys in Redis ({where}): {len(keys)}")
             if (
                 not args.yes
                 and (await asyncio.to_thread(input, "delete them? knowledge, topology and users are kept [y/N] "))
