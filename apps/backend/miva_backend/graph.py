@@ -4,7 +4,7 @@ tests inject stubs, so every agent also runs standalone.
     START -> classify (severity) -> route (fault domain -> owning team: rule / T1 / Jev / Gemini / fallback)
           -> fan-out (in parallel, per policies/severity.yaml; the bridge and the call ladder use the routed team):
                            alert                   (SEV1 critical / SEV2 warning)
-                           meeting_manager         (bridge: SEV1 / SEV2)
+                           meeting_manager         (bridge: SEV1; SEV2 on request)
                            troubleshooting_agent   (SEV1-3: the remediation graph below)
                            caller_agent            (page: SEV1 / SEV2: phones the on-call ladder)
              -> finalize (archive to the graph) -> END

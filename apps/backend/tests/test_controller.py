@@ -109,7 +109,22 @@ async def test_no_jev_no_gemini_falls_back_to_the_rule_floor(make_backend):
         st = await be.store.get(out[0].incident_id)
     assert (st.severity.label, st.severity.source, st.severity.needs_review) == ("SEV2", "rule_floor", True)
     assert st.alert.level == "warning" and st.alert.sound is False
-    assert st.bridge.status == "ready" and st.troubleshooting.status == "findings"  # template; no model: findings
+    assert st.bridge is None and st.troubleshooting.status == "findings"  # SEV2: no bridge unless a person asks
+
+
+async def test_sev2_opens_a_bridge_only_when_a_person_asks(make_backend):
+    from miva_contracts.operator import BridgeRequest
+
+    async with make_backend(jev=None, llms={}) as be:
+        out = await run(be, feed_loss(be.clock))
+        inc = out[0].incident_id
+        st = await be.store.get(inc)
+        assert st.severity.label == "SEV2" and st.bridge is None and "meeting_manager" not in st.agents
+        assert [c[0] for c in be.meeting.tools.calls].count("phone_call") == 1  # SEV2 still pages
+        made = await be.operator_desk.open_bridge(BridgeRequest(channel="CH-04", requested_by="sre"))
+        st = await be.store.get(inc)
+    assert made.status == "ready" and made.incident_id == inc and st.bridge.status == "ready"
+    assert [c[0] for c in be.meeting.tools.calls].count("meeting_create") == 1
 
 
 # ------------------------------------------------------------------ graph shape
@@ -174,8 +189,8 @@ async def test_a_worse_related_signal_re_triages_and_starts_only_missing_agents(
         await run(be, feed_loss(c))  # SEV2 floor on the same channel
         st = await be.store.get(inc)
         tools = be.meeting.tools
-    assert st.severity.label == "SEV2" and st.alert.level == "warning" and st.bridge.status == "ready"
-    assert [c[0] for c in tools.calls].count("meeting_create") == 1  # one bridge
+    assert st.severity.label == "SEV2" and st.alert.level == "warning" and st.bridge is None
+    assert [c[0] for c in tools.calls].count("meeting_create") == 0  # SEV2: a bridge only when a person asks
     assert [c[0] for c in tools.calls].count("phone_call") == 1  # SEV2 now pages: one call
     assert st.agents["troubleshooting_agent"].started_at == before.agents["troubleshooting_agent"].started_at
 

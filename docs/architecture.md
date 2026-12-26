@@ -300,7 +300,7 @@ incidents and the SRE console's MIVA said none (it was only given facts for the 
 
 ## Caller agent (apps/caller-agent, see its README)
 An incident that pages (`severity.yaml` `page`: SEV1 / SEV2) starts the backend `caller_agent` next to the bridge
-and the plan. It is code, not a model:
+(SEV1; SEV2 on request) and the plan. It is code, not a model:
 
 1. It finds the owning team, then that team's primary and secondary from `oncall.yaml`.
 2. It calls MCP `phone_call`, which gets policy, the kill switch, limits and the audit like any other tool.
@@ -336,8 +336,9 @@ agent dedupes per incident. `caller.enabled` is False by default, so the MCP ser
    ≥ `routing_min_probability`; else Gemini (prompt `router`), else routing.yaml's `fallback_team`, marked
    for review. The team always comes from routing.yaml; the verdict is `detection.routing`. It runs before the
    fan-out, so the bridge invitees and the call ladder use it.
-4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1–2 bridge (invitees from
-   `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins); SEV1–3 initial troubleshooting plan
+4. **Act in parallel:** SEV1 critical alert (red glow + sound) / SEV2 warning; SEV1 bridge (invitees from
+   `routing.yaml` + `people.yaml`, MCP `meeting_create`, voice agent joins; a SEV2 gets one only when a person asks:
+   the SRE console chat's `create_bridge`, approved on the console, or the operator desk); SEV1–3 initial troubleshooting plan
    (logs + the 5 most similar past incidents with work notes + up to 2 document searches → checked
    `TroubleshootingPlan`, or findings only when no supporting document is relevant enough).
 5. **Act only when MIVA knows (code, not prompt):** T1 confident + an approved runbook that covers it → the plan
