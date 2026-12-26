@@ -153,3 +153,23 @@ def test_brief_says_why_the_bridge_exists_without_addresses(client):
     assert b["invited"] and all("(" in p for p in b["invited"])
     assert "@" not in why and not any("@" in p for p in b["invited"])
 
+
+def test_close_review_routes(client):
+    from miva_backend.auth.middleware import permission_for
+
+    inc = client.post("/ingest/batch", json=loss_batch(client.backend.clock)).json()["incidents"][0]
+    wait_for(client, inc, lambda s: s["troubleshooting"] and s["troubleshooting"]["status"] == "ready")
+    assert client.get("/sre/close-reviews").json() == []
+    details = {"headline": "CH-04 feed back", "what_happened": "Feed restored.", "impact": "black on A"}
+    body = {"action": "close", "details": details}
+    assert client.post(f"/sre/close-reviews/{inc}", json=body).status_code == 409  # MIVA has not asked
+    assert client.post("/sre/close-reviews/INC-nope", json=body).status_code == 404
+    assert client.post(f"/sre/close-reviews/{inc}", json={"action": "drop", "details": details}).status_code == 422
+    r = client.post(f"/incidents/{inc}/close-via-miva", json={"requested_by": "console:sre-1", "note": "feed fixed"})
+    assert r.status_code == 200 and r.json()["action"] == "close" and r.json()["status"] == "closed"
+    st = client.get(f"/incidents/{inc}/state").json()
+    assert st["closure"]["closed_by"] == "console:sre-1 via MIVA" and st["closure"]["resolution_note"] == "feed fixed"
+    assert client.post(f"/incidents/{inc}/close-via-miva", json={"requested_by": "x"}).status_code == 409
+    assert permission_for("GET", "/sre/close-reviews") == "sre.view"
+    assert permission_for("POST", "/sre/close-reviews/INC-1") == "incidents.close"
+    assert permission_for("POST", "/incidents/INC-1/close-via-miva") == "*"  # the services' token only

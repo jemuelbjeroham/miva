@@ -216,6 +216,8 @@ class FakeTicketSystem:
     def _update(self, args: dict) -> ActionResult:
         self.comments.append((args["ticket_id"], args.get("comment") or ""))
         t = self.tickets[args["ticket_id"]]
+        if args.get("status"):
+            t = self.tickets[t.id] = t.model_copy(update={"status": args["status"]})
         return ActionResult(ok=True, tool="ticket_update", output=t.model_dump(mode="json"))
 
     def _page(self, args: dict) -> ActionResult:

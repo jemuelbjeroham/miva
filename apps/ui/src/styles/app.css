@@ -320,6 +320,16 @@ h1 { margin: 0; font-family: var(--display); font-size: clamp(26px, 3vw, 34px); 
 .sum-input:focus { border-color: var(--accent); }
 input.sum-input { height: 36px; font-weight: 600; }
 .sum-note { margin: 0; padding: 8px 12px; border-radius: 10px; background: rgba(245, 181, 68, 0.1); color: var(--warn); font-size: 13px; }
+/* close review: a pop-up over the dashboard (non-modal: approvals and the chat stay usable), above the chat dock */
+.close-pop { position: fixed; top: 76px; right: max(16px, 2vw); z-index: 40; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 200px); overflow-y: auto; border-radius: 16px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55); }
+.close-card { border-color: rgba(107, 227, 191, 0.55); background: var(--surface); gap: 12px; }
+.close-head { flex-wrap: wrap; }
+.close-title { margin: 0; font-size: 18px; font-weight: 650; color: var(--ink); }
+.close-fix { display: flex; flex-direction: column; gap: 4px; }
+.close-steps { margin: 0; padding-left: 20px; color: var(--soft); display: flex; flex-direction: column; gap: 2px; }
+.close-count { margin: 0 0 6px; text-align: right; }
+.monitor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 14px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface-2); }
+@media (max-width: 720px) { .close-pop { top: 64px; right: 16px; max-height: calc(100vh - 160px); } .close-pop .sum-grid { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .sum-grid { grid-template-columns: 1fr; } }
 
 /* approval cards for actions MIVA asked for over voice (SRE console, human in the loop) */

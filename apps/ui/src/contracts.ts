@@ -228,10 +228,50 @@ export interface SummaryForReview {
   severity: Severity | null;
   channel: string | null;
   issue: string; // UNTRUSTED
-  source: "model" | "template"; // template = no model was available
+  source: "model" | "template" | "review"; // template = no model was available; review = written in a close review
   draft: IncidentSummary;
   utterances: number;
   drafted_at: string;
+}
+
+// ------------------------------------------------------------------ close review (after a fix holds)
+/**
+ * GET /sre/close-reviews: an incident MIVA asks the SRE to close (pending) or one kept under monitoring.
+ * `details` is the meeting summary's draft when there was a bridge (source "meeting"), else a draft MIVA built from
+ * the incident (source "incident"). UNTRUSTED until the SRE closes with it: rendered as form values only.
+ */
+export interface CloseReviewItem {
+  incident_id: string;
+  status: "pending" | "monitoring";
+  severity: Severity | null;
+  channel: string | null;
+  issue: string; // UNTRUSTED
+  ticket_id: string | null;
+  source: "meeting" | "incident";
+  details: IncidentSummary;
+  fix: string[]; // what was done, step by step (code-built)
+  mitigated_at: string | null;
+  opened_at: string;
+  decided_by: string | null; // who chose Monitor
+  on_bridge: boolean; // MIVA still in the call: Close waits for the meeting summary
+}
+
+export type CloseAction = "close" | "monitor";
+
+/** Body of POST /sre/close-reviews/{incident_id}. Who decided comes from the session. */
+export interface CloseDecision {
+  action: CloseAction;
+  details: IncidentSummary;
+}
+
+export interface CloseOutcome {
+  incident_id: string;
+  action: CloseAction;
+  status: string;
+  ticket_id: string | null;
+  ticket_closed: boolean;
+  learned: boolean;
+  detail: string;
 }
 
 // ------------------------------------------------------------------ triage notices (duplicate check + watcher)

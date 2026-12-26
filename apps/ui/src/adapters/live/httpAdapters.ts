@@ -13,6 +13,10 @@ import type {
   SourceStreamFrame,
   SreSnapshot,
   IncidentSummary,
+  CloseAction,
+  CloseDecision,
+  CloseOutcome,
+  CloseReviewItem,
   SummaryDecision,
   SummaryForReview,
   DismissAllResult,
@@ -238,6 +242,16 @@ export class HttpSreData implements SreDataSource {
   async approveSummary(incidentId: string, summary: IncidentSummary): Promise<void> {
     const body: SummaryDecision = { summary };
     await this.http.post(`/sre/summaries/${encodeURIComponent(incidentId)}`, body);
+  }
+
+  closeReviews(signal?: AbortSignal): Promise<CloseReviewItem[]> {
+    return this.http.get("/sre/close-reviews", signal);
+  }
+
+  async decideClose(incidentId: string, action: CloseAction, details: IncidentSummary): Promise<CloseOutcome> {
+    const body: CloseDecision = { action, details };
+    const r = await this.http.post(`/sre/close-reviews/${encodeURIComponent(incidentId)}`, body);
+    return (await r.json()) as CloseOutcome;
   }
 }
 

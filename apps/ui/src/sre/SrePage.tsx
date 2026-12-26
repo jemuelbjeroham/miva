@@ -24,6 +24,7 @@ import { Logo, Plus, Power, Widgets } from "../ui/icons";
 import { CustomizePanel } from "./CustomizePanel";
 import { DEFAULT_LAYOUT, add, addCustom, move, remove, resize } from "./layout";
 import { MivaDock } from "./MivaDock";
+import { CloseReview } from "./CloseReview";
 import { SummaryReview } from "./SummaryReview";
 import { NotificationsBell, NotificationsPanel, type NotificationsTab } from "./NotificationsPanel";
 import { VoiceApprovals } from "./VoiceApprovals";
@@ -236,6 +237,8 @@ export function SrePage() {
           <OwnerNeededBanner calls={calls.calls} reply={calls.reply} />
 
           <VoiceApprovals cards={voiceApprovals.cards} now={now} onDecide={voiceApprovals.decide} />
+
+          <CloseReview />
 
           <SummaryReview />
 

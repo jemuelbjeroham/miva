@@ -4,8 +4,11 @@ Payloads are `miva_contracts.operator` models on both sides."""
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 from miva_config import Settings
+from miva_contracts.console import CloseOutcome, MivaCloseRequest
 from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import IncidentReport, IncidentReportOutcome
 from miva_contracts.operator import (
@@ -74,6 +77,10 @@ class BackendOperatorDesk:
         return HandoffResult.model_validate(
             await self._call("POST", "/handoff", json=req.model_dump(mode="json"), timeout=self._slow_s)
         )
+
+    async def close_incident(self, incident_id: str, req: MivaCloseRequest) -> CloseOutcome:
+        path = f"/incidents/{quote(incident_id, safe='')}/close-via-miva"
+        return CloseOutcome.model_validate(await self._call("POST", path, json=req.model_dump(mode="json")))
 
     async def aclose(self) -> None:
         await self._client.aclose()

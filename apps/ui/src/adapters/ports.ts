@@ -24,6 +24,9 @@ import type {
   SreSnapshot,
   SummaryForReview,
   IncidentSummary,
+  CloseAction,
+  CloseOutcome,
+  CloseReviewItem,
   DismissAllResult,
   TriageAction,
   TriageNotice,
@@ -205,6 +208,10 @@ export interface SreDataSource extends ConsoleEvents, ApprovalDecider {
   summaries(signal?: AbortSignal): Promise<SummaryForReview[]>;
   /** Approve a summary (as drafted or edited). It is then stored on the incident and learned when it closes. */
   approveSummary(incidentId: string, summary: IncidentSummary): Promise<void>;
+  /** Incidents MIVA asks to close after a fix held, and those kept under monitoring. */
+  closeReviews(signal?: AbortSignal): Promise<CloseReviewItem[]>;
+  /** Close (incident + ticket, learned) or Monitor (kept open and watched), with the details as edited. */
+  decideClose(incidentId: string, action: CloseAction, details: IncidentSummary): Promise<CloseOutcome>;
   /** What MIVA decided about the alarms it detected and the incidents it watches, newest first. */
   triage(signal?: AbortSignal): Promise<TriageNotice[]>;
   /** The SRE's answer to a notice (raise a ticket, same / new issue, dismiss). Who decided: the session. */

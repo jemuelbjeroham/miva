@@ -3,6 +3,8 @@ import type {
   AlertEvent,
   ChatEvent,
   ChatTurn,
+  CloseAction,
+  CloseOutcome,
   ConsoleEvent,
   ConsoleFrame,
   FormField,
@@ -87,6 +89,36 @@ export class MockSreData implements SreDataSource {
   async summaries(signal?: AbortSignal) {
     if (this.latencyMs) await sleep(this.latencyMs, signal);
     return structuredClone(this.state.summaries);
+  }
+
+  async closeReviews(signal?: AbortSignal) {
+    if (this.latencyMs) await sleep(this.latencyMs, signal);
+    return structuredClone(this.state.closeReviews);
+  }
+
+  /** Sample data: Close removes it (and closes the incident row); Monitor keeps it, as monitoring, with the edits. */
+  async decideClose(incidentId: string, action: CloseAction, details: IncidentSummary): Promise<CloseOutcome> {
+    if (this.latencyMs) await sleep(this.latencyMs);
+    const item = this.state.closeReviews.find((c) => c.incident_id === incidentId);
+    if (!item) throw new Error("MIVA has not asked to close that incident.");
+    if (action === "close" && item.on_bridge) throw new Error("MIVA is still on the bridge: end the call first.");
+    const by = "console:sample";
+    if (action === "monitor") {
+      Object.assign(item, { status: "monitoring", details: structuredClone(details), decided_by: by });
+    } else {
+      this.state.closeReviews = this.state.closeReviews.filter((c) => c.incident_id !== incidentId);
+      const row = this.state.incidents.find((i) => i.id === incidentId);
+      if (row) row.status = "closed";
+    }
+    this.push("MIVA", action === "close" ? `incident closed by ${by}` : `kept under monitoring by ${by}`, null,
+      action === "close" ? "ok" : "info", action === "close" ? "ticket closed" : null, incidentId);
+    const event: ConsoleEvent = { type: "incident", incident_id: incidentId, ts: new Date(this.clock()).toISOString() };
+    this.listeners.forEach((l) => l(event));
+    return {
+      incident_id: incidentId, action, status: action === "close" ? "closed" : "mitigated", ticket_id: item.ticket_id,
+      ticket_closed: action === "close", learned: action === "close",
+      detail: action === "close" ? "closed, ticket closed, learned" : "kept open and watched",
+    };
   }
 
   async triage(signal?: AbortSignal) {

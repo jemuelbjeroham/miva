@@ -184,6 +184,22 @@ class Summarizer:
         log.info("summary approved", extra={"incident_id": incident_id, "edited": edited, "reviewer": reviewer})
         return section
 
+    async def record_review(self, incident_id: str, summary: IncidentSummary, reviewer: str) -> SummarySection:
+        """No bridge, so no meeting summary: the details the SRE reviewed in the close review become the approved
+        summary (source `review`). Refused while a meeting summary is drafting or waiting for review (that one is
+        approved instead)."""
+        st = await self.store.get(incident_id)
+        ms = st.meeting_summary if st else None
+        if ms is not None and ms.status in ("drafting", "pending_review"):
+            raise SummaryNotPending(f"the meeting summary on {incident_id} is {ms.status.replace('_', ' ')}")
+        now = datetime.now(UTC)
+        section = SummarySection(status="approved", source="review", draft=summary, approved=summary,
+                                 drafted_at=now, reviewed_by=reviewer, reviewed_at=now)  # fmt: skip
+        await self._put(incident_id, section)
+        await self.store.add_timeline(incident_id, NAME, f"incident details reviewed by {reviewer}")
+        log.info("reviewed details recorded", extra={"incident_id": incident_id, "reviewer": reviewer})
+        return section
+
     async def pending(self, limit: int = 200) -> list[SummaryForReview]:
         out: list[SummaryForReview] = []
         for st in await self.store.list_recent(limit):

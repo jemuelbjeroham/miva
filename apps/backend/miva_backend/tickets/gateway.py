@@ -1,4 +1,4 @@
-"""Ticket system access for the backend, through the MCP server (agent `backend`): search, create, comment.
+"""Ticket system access for the backend, through the MCP server (agent `backend`): search, create, comment, close.
 
 The only place that turns ticket tool results into `Ticket` contracts. A failed tool call raises `TicketError`
 with the dispatcher's reason, so the caller can say "no ticket" instead of inventing one.
@@ -44,4 +44,11 @@ class TicketGateway:
     async def comment(self, incident_id: str, ticket_id: str, text: str) -> Ticket:
         out = await self._call("ticket_update", incident_id, {"ticket_id": ticket_id, "comment": text[:4000]})
         log.info("ticket commented", extra={"ticket_id": ticket_id})
+        return Ticket.model_validate(out)
+
+    async def close(self, incident_id: str, ticket_id: str, text: str) -> Ticket:
+        """Close the ticket with a last comment (the incident was closed by a person)."""
+        args = {"ticket_id": ticket_id, "comment": text[:4000], "status": "closed"}
+        out = await self._call("ticket_update", incident_id, args)
+        log.info("ticket closed", extra={"ticket_id": ticket_id})
         return Ticket.model_validate(out)

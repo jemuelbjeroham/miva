@@ -1,0 +1,9 @@
+{
+  "incident_id": "INC-2035",
+  "action": "close",
+  "status": "closed",
+  "ticket_id": "T-1039",
+  "ticket_closed": true,
+  "learned": true,
+  "detail": "closed, ticket closed, learned"
+}

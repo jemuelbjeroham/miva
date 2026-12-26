@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from miva_contracts import CreateMeetingRequest
 from miva_contracts.caller import PhoneCallRequest
+from miva_contracts.console import MivaCloseRequest
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import IncidentReport
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
@@ -55,6 +56,7 @@ REPORT_INCIDENT = "report_incident"
 HANDOFF = "handoff"
 SEARCH_PAST_INCIDENTS = "search_past_incidents"
 SEARCH_DOCUMENTS = "search_documents"
+CLOSE_INCIDENT = "close_incident"
 
 
 @dataclass
@@ -141,6 +143,10 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         req = BridgeRequest.model_validate(kw)
         return (await _need(a.desk, "the operator desk").open_bridge(req)).model_dump(mode="json")
 
+    async def close_incident(incident: str, requested_by: str, note: str | None = None) -> dict:
+        req = MivaCloseRequest(requested_by=requested_by, note=note)
+        return (await _need(a.desk, "the operator desk").close_incident(incident, req)).model_dump(mode="json")
+
     async def check_pod_status(channel: str | None = None, system: str | None = None) -> dict:
         return await _need(a.pods, "the estate (simulator)").pod_status(channel, system)
 
@@ -192,5 +198,6 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         HANDOFF: handoff,
         SEARCH_PAST_INCIDENTS: search_past_incidents,
         SEARCH_DOCUMENTS: search_documents,
+        CLOSE_INCIDENT: close_incident,
     }.items():
         registry.register(name, fn)

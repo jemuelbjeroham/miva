@@ -130,3 +130,29 @@ async def test_simulator_adapter_requests():
         ("GET", "/pods", {"channel": "CH-04"}),
         ("POST", "/pods/restart", {"channel": "CH-04", "system": "source"}),
     ]
+
+
+class FakeCloseDesk:
+    def __init__(self):
+        self.closes = []
+
+    async def close_incident(self, incident_id, req):
+        from miva_contracts.console import CloseOutcome
+
+        self.closes.append((incident_id, req.requested_by, req.note))
+        return CloseOutcome(incident_id=incident_id, action="close", status="closed", ticket_closed=True)
+
+
+async def test_closing_an_incident_waits_for_the_console_and_carries_the_seat(pods):
+    desk = FakeCloseDesk()
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), pods=pods, desk=desk)  # type: ignore[arg-type]
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    async with Client(app.state.mcp_servers["operator"]) as c:
+        assert t.CLOSE_INCIDENT not in {x.name for x in (await c.list_tools()).tools}, "SRE console only"
+    out = await _call(app, t.CLOSE_INCIDENT, {"incident": "INC-1a2b3c4d", "requested_by": "seat", "note": "fixed"})
+    assert out["status"] == "pending_approval" and desk.closes == []
+    done = await app.state.dispatcher.approve(Approval(token=out["pending"]["token"], speaker=SRE, approved=True))
+    assert done.ok and done.output["ticket_closed"] and desk.closes == [("INC-1a2b3c4d", "seat", "fixed")]
+    async with Client(app.state.mcp_servers["sre"]) as c:
+        bad = await c.call_tool(t.CLOSE_INCIDENT, {"incident_id": "s", "incident": "rm -rf", "requested_by": "x"})
+    assert bad.is_error, "only an incident id is accepted"

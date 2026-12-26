@@ -49,6 +49,7 @@ from .clients.knowledge import KnowledgeIngestClient, KnowledgeIngestion
 from .clients.mcp import McpToolClient, NoTools, ToolCaller, ToolCatalog
 from .clients.mcp_internal import ApprovalGateway, MCPInternalClient
 from .clients.voice import VoiceAgentClient
+from .closing.desk import CloseDesk
 from .console.history import MemoryHistory, RedisHistory, UserHistory
 from .console.overview import SreOverview
 from .console.rosters import MemoryRosters, RedisRosters
@@ -530,6 +531,16 @@ class BackendApp:
         )
         if cfg.triage.enabled:
             self.controller.triage = self.triage
+        self.controller.tickets = gateway  # a closed incident closes its ticket
+        self.close_desk = CloseDesk(
+            self.store,
+            self.controller,
+            tickets=gateway,
+            activity=self.activity,
+            rosters=self.rosters,
+            roster_stale_s=cfg.meet.roster_stale_s,
+            clock=self.clock,
+        )
         self.watcher = IncidentWatcher(
             self.store,
             cfg.watcher,
@@ -539,6 +550,7 @@ class BackendApp:
             triage=self.triage if cfg.triage.enabled else None,
             tickets=gateway,
             pager=self.oncall,
+            closing=self.close_desk,
             lock=RedisLeaderLock(redis.r, f"{cfg.state.key_prefix}:leader:watcher", cfg.watcher.leader_ttl_s)
             if isinstance(redis, RedisStateStore)
             else LocalLock(),

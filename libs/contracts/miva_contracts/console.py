@@ -431,7 +431,7 @@ class SummaryForReview(_Wire):
     severity: Severity | None = None
     channel: str | None = None
     issue: str  # UNTRUSTED (the detector's one-line summary)
-    source: Literal["model", "template"]
+    source: Literal["model", "template", "review"]
     draft: IncidentSummary  # UNTRUSTED (model-written) until approved
     utterances: int  # transcript lines it was drafted from
     drafted_at: datetime
@@ -450,6 +450,55 @@ class CloseIncidentRequest(_Wire):
     """Body of POST /incidents/{incident_id}/close. Who closed it comes from the session."""
 
     resolution_note: Annotated[str | None, Field(max_length=1000)] = None
+
+
+class CloseReviewItem(_Wire):
+    """GET /sre/close-reviews: an incident MIVA asks the SRE to close (pending) or one kept under monitoring.
+
+    `details` is what the SRE edits: the meeting summary's draft when there was a bridge (`source` meeting), else a
+    draft code built from the incident (`source` incident). UNTRUSTED until the SRE closes with it."""
+
+    incident_id: str
+    status: Literal["pending", "monitoring"]
+    severity: Severity | None = None
+    channel: str | None = None
+    issue: str  # UNTRUSTED (the detector's one-line summary)
+    ticket_id: str | None = None
+    source: Literal["meeting", "incident"]
+    details: IncidentSummary
+    fix: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=12)
+    mitigated_at: datetime | None = None
+    opened_at: datetime
+    decided_by: str | None = None  # who chose Monitor
+    on_bridge: bool = False  # MIVA is still in the call: Close waits for the meeting summary (written when she leaves)
+
+
+class CloseDecision(_Wire):
+    """Body of POST /sre/close-reviews/{incident_id}: Close (incident + ticket) or Monitor (keep it open, watched),
+    with the details as the SRE left them. Who decided comes from the session, never from this body."""
+
+    action: Literal["close", "monitor"]
+    details: IncidentSummary
+
+
+class CloseOutcome(_Wire):
+    """What happened on a close review decision (or on MIVA closing an incident for the SRE)."""
+
+    incident_id: str
+    action: Literal["close", "monitor"]
+    status: str  # the incident's status after it (closed / mitigated)
+    ticket_id: str | None = None
+    ticket_closed: bool = False
+    learned: bool = False
+    detail: str = ""
+
+
+class MivaCloseRequest(_Wire):
+    """POST /incidents/{incident_id}/close-via-miva (MCP `close_incident`, SRE console agent, approved on the console):
+    close an incident with the details as they stand. `requested_by` is the console seat, filled by code."""
+
+    requested_by: Annotated[str, Field(min_length=1, max_length=120)]
+    note: Annotated[str | None, Field(max_length=600)] = None  # what the SRE said about the fix (their words)
 
 
 # ------------------------------------------------------------------ custom widgets

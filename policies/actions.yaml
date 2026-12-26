@@ -49,6 +49,9 @@ tools:
   check_pod_status:        { tier: read_only }
   troubleshoot:            { tier: read_only }
   restart_pod:             { tier: medium, approver_roles: [playout_sre, shift_lead] }
+  # ---- Close review (2026-12-27): the SRE asks MIVA to close an incident it is keeping open (fixed / monitored):
+  # incident + ticket closed, learned. SRE console only, and approved there like every console action.
+  close_incident:          { tier: low }
 
   # ---- Remediation + handoff (2026-12-01). report_incident opens or joins an incident through Jev severity, like a
   # detector signal. handoff only routes a request to another MIVA agent: it changes nothing itself (anything the

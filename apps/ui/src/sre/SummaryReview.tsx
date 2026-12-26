@@ -16,7 +16,7 @@ import { useSummaries } from "../state/hooks";
 const LIMITS = { headline: 160, what_happened: 1500, impact: 500, root_cause: 600, resolution: 600, line: 300 };
 const MAX_LINES = { what_worked: 8, follow_ups: 10 };
 
-interface Form {
+export interface Form {
   headline: string;
   what_happened: string;
   impact: string;
@@ -64,16 +64,10 @@ export function fromForm(f: Form): IncidentSummary | string {
   };
 }
 
-function SummaryCard({ item, onDone }: { item: SummaryForReview; onDone: () => void }) {
-  const { sre } = useAdapters();
-  const log = useLog();
-  const initial = useMemo(() => toForm(item.draft), [item.draft]);
-  const [form, setForm] = useState<Form>(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const edited = (Object.keys(form) as (keyof Form)[]).some((k) => form[k] !== initial[k]);
-  const id = `sum-${item.incident_id}`;
+export const isEdited = (form: Form, initial: Form) => (Object.keys(form) as (keyof Form)[]).some((k) => form[k] !== initial[k]);
 
+/** The incident's details as an editable form (shared by the summary review and the close review). */
+export function SummaryFields({ id, form, setForm }: { id: string; form: Form; setForm: (f: (prev: Form) => Form) => void }) {
   const field = (key: keyof Form, label: string, opts: { rows?: number; max?: number; hint?: string } = {}) => (
     <label className="sum-field" htmlFor={`${id}-${key}`}>
       <span className="sum-label">
@@ -100,6 +94,32 @@ function SummaryCard({ item, onDone }: { item: SummaryForReview; onDone: () => v
       )}
     </label>
   );
+  return (
+    <div className="sum-grid">
+      <div className="sum-col">
+        {field("headline", "Headline", { max: LIMITS.headline })}
+        {field("what_happened", "What happened", { rows: 6, max: LIMITS.what_happened })}
+        {field("impact", "Impact", { rows: 2, max: LIMITS.impact })}
+      </div>
+      <div className="sum-col">
+        {field("root_cause", "Root cause", { rows: 2, max: LIMITS.root_cause, hint: "leave empty if not established" })}
+        {field("resolution", "Resolution", { rows: 2, max: LIMITS.resolution })}
+        {field("what_worked", "What worked", { rows: 3, hint: "one per line" })}
+        {field("follow_ups", "Follow-ups", { rows: 3, hint: "one per line, with an owner" })}
+      </div>
+    </div>
+  );
+}
+
+function SummaryCard({ item, onDone }: { item: SummaryForReview; onDone: () => void }) {
+  const { sre } = useAdapters();
+  const log = useLog();
+  const initial = useMemo(() => toForm(item.draft), [item.draft]);
+  const [form, setForm] = useState<Form>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const edited = isEdited(form, initial);
+  const id = `sum-${item.incident_id}`;
 
   const approve = async () => {
     const summary = fromForm(form);
@@ -140,19 +160,7 @@ function SummaryCard({ item, onDone }: { item: SummaryForReview; onDone: () => v
           No model was available, so this is a template from the incident timeline. Fill it in from the call before approving.
         </p>
       )}
-      <div className="sum-grid">
-        <div className="sum-col">
-          {field("headline", "Headline", { max: LIMITS.headline })}
-          {field("what_happened", "What happened", { rows: 6, max: LIMITS.what_happened })}
-          {field("impact", "Impact", { rows: 2, max: LIMITS.impact })}
-        </div>
-        <div className="sum-col">
-          {field("root_cause", "Root cause", { rows: 2, max: LIMITS.root_cause, hint: "leave empty if not established" })}
-          {field("resolution", "Resolution", { rows: 2, max: LIMITS.resolution })}
-          {field("what_worked", "What worked", { rows: 3, hint: "one per line" })}
-          {field("follow_ups", "Follow-ups", { rows: 3, hint: "one per line, with an owner" })}
-        </div>
-      </div>
+      <SummaryFields id={id} form={form} setForm={setForm} />
       <div className="row-between sum-foot">
         <span className="muted small">
           Approved summaries are stored on the incident and, once it is closed, used to troubleshoot similar incidents.

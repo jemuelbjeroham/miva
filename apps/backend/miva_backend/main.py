@@ -24,6 +24,9 @@ Endpoints
 - GET  /sre/summaries                   -> meeting summaries waiting for review
 - POST /sre/summaries/{id}              <- SRE approves the summary (as drafted or edited)
 - POST /incidents/{id}/close            <- close: learn (issue + approved summary + metadata) and archive
+- GET  /sre/close-reviews               -> incidents MIVA asks to close after a fix held, and those under monitoring
+- POST /sre/close-reviews/{id}          <- the SRE's Close (incident + ticket, learned) or Monitor, edited details
+- POST /incidents/{id}/close-via-miva   <- MCP close_incident (SRE console agent, approved on the console)
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
 Operator desk (MCP operator tools and the voice agent's console session; bearer MEET_BOT_TOKEN when set):
@@ -116,9 +119,13 @@ from miva_contracts.caller import PhoneCallEvent
 from miva_contracts.console import (
     ActivityItem,
     ApprovalDecision,
+    CloseDecision,
     CloseIncidentRequest,
+    CloseOutcome,
+    CloseReviewItem,
     ConsoleEvent,
     DismissAllResult,
+    MivaCloseRequest,
     OperatorSnapshot,
     PhoneAutoAnswerChange,
     PhoneBluetoothAction,
@@ -541,7 +548,32 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
 
     @app.get("/sre/summaries")
     async def summaries(request: Request) -> list[SummaryForReview]:
-        return await be(request).summarizer.pending()
+        """Meeting summaries waiting for review, except those of incidents in a close review (reviewed there)."""
+        in_review = await be(request).close_desk.active()
+        return [s for s in await be(request).summarizer.pending() if s.incident_id not in in_review]
+
+    @app.get("/sre/close-reviews")
+    async def close_reviews(request: Request) -> list[CloseReviewItem]:
+        return await be(request).close_desk.items()
+
+    @app.post("/sre/close-reviews/{incident_id}")
+    async def decide_close(incident_id: str, body: CloseDecision, request: Request) -> CloseOutcome:
+        try:
+            return await be(request).close_desk.decide(incident_id, body, who(request))
+        except UnknownIncident:
+            raise HTTPException(404, "incident not found") from None
+        except (CloseRefused, SummaryNotPending) as e:
+            raise HTTPException(409, str(e)) from None
+
+    @app.post("/incidents/{incident_id}/close-via-miva", dependencies=[Depends(service_token)])
+    async def close_via_miva(incident_id: str, body: MivaCloseRequest, request: Request) -> CloseOutcome:
+        """MCP `close_incident` (SRE console agent; the person approved it on the console)."""
+        try:
+            return await be(request).close_desk.close_by_miva(incident_id, body)
+        except UnknownIncident:
+            raise HTTPException(404, "incident not found") from None
+        except (CloseRefused, SummaryNotPending) as e:
+            raise HTTPException(409, str(e)) from None
 
     @app.get("/sre/triage")
     async def triage_notices(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[TriageNotice]:

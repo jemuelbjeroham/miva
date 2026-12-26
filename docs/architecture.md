@@ -27,6 +27,8 @@
 | Kafka → listener | consumer group `miva-phone-listener`, topic `miva.call-events`, commit after recording | every `CloudEvent` (fills what the live stream does not carry) |
 | listener → Redis → backend → UI | Redis keys `miva:phone:*`; HTTP `GET /phone/events`, WS `/phone/events/stream` (`sre.view`) | `PhoneEventItem` (each event once, with the lanes it came on), `PhoneListenerStats`, `PhoneEventFrame` |
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
+| UI → backend (close review) | HTTP `GET /sre/close-reviews`, `POST /sre/close-reviews/{id}` | `CloseReviewItem`, `CloseDecision` (close / monitor + the edited details; who = session), `CloseOutcome` |
+| MCP server → backend (close) | HTTP `POST /incidents/{id}/close-via-miva` + service token | `MivaCloseRequest` (MCP `close_incident`, SRE console agent, approved on the console; seat filled by code) |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
 | backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
@@ -270,7 +272,17 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
   re-plan; T1 again (look only) → a changed localisation is written, findings + newly confident → re-plan;
   approvals waiting > 3 min → page + notice; the ticket's status every minute → closed outside MIVA is noted.
   It writes the `watch` section (graph, bridge brief, consoles' context) and applies the duplicate check's
-  defaults. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), POST /sre/triage/dismiss-all
+  defaults.
+- **Close review** (`closing/`, the close desk, no model): when the watcher marks an incident mitigated, MIVA writes
+  what was done (the executor's steps, who approved each action) to the ticket and asks the SRE in a pop-up on the
+  console: the incident's details, editable (the meeting summary's draft when there was a bridge, else a draft code
+  builds from the incident), with **Close** and **Monitor**. Close: the details become the reviewed summary (the
+  meeting summary approved with the edits, or recorded as reviewed when there was no bridge), the incident closes,
+  its ticket closes, and the learning loop takes it in. Monitor: it stays open (mitigated) and watched, the edits are
+  kept, the ticket says so; it is closed later from the console's "Under monitoring" bar or by asking MIVA (MCP
+  `close_incident`, approved on the console). While MIVA is still on the bridge with no summary yet, Close waits
+  (the summary is written when she leaves, then reviewed in the same card). A relapse withdraws the question; the
+  next mitigation asks again. Closing an incident any way closes its ticket. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), POST /sre/triage/dismiss-all
   (every open notice settled the way MIVA decided it: an ambiguous one takes its default, any other is dismissed),
   POST /sre/triage/{id}/revert (once: a dismissed notice opens again; an ambiguous one's same / new issue swap).
   On the SRE console they are a bell in the top bar with a side panel; its History tab is GET /me/history, what

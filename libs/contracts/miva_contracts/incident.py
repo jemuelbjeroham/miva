@@ -434,7 +434,9 @@ class SummarySection(_Strict):
     """Written only by the summarizer: the draft, then (after the SRE's review) the approved version."""
 
     status: Literal["drafting", "pending_review", "approved", "failed"]
-    source: Literal["model", "template"] | None = None  # template = no model available
+    # model / template (no model available): drafted from a bridge transcript; review: no bridge, the SRE wrote it
+    # in the close review (written as approved, by the summarizer, on the SRE's Close)
+    source: Literal["model", "template", "review"] | None = None
     draft: IncidentSummary | None = None
     approved: IncidentSummary | None = None
     edited: bool = False  # the reviewer changed the draft before approving
@@ -491,11 +493,27 @@ class ScribeSection(_Strict):
     error: str | None = None
 
 
+class CloseReviewSection(_Strict):
+    """Written only by the close desk (miva_backend/closing): after the watcher sees the fix hold, MIVA asks the SRE on
+    the console whether the incident can be closed. `draft` is built by code from the incident (no model); the SRE
+    edits it (or the meeting summary, when there was a bridge) and chooses Close or Monitor."""
+
+    status: Literal["pending", "monitoring", "closed", "withdrawn"]  # withdrawn: the fault came back
+    draft: IncidentSummary
+    fix: list[Line] = Field(default_factory=list, max_length=12)  # what was done, step by step (code-built)
+    opened_at: datetime = Field(default_factory=_now)
+    ticket_updated: bool = False  # the fix was written to the ticket
+    decided_by: Annotated[str | None, Field(max_length=200)] = None  # transport identity, never model output
+    decided_at: datetime | None = None
+    reviews: int = 1  # times MIVA asked (a relapse withdraws it; the next mitigation asks again)
+
+
 class ClosureSection(_Strict):
     closed_at: datetime = Field(default_factory=_now)
     closed_by: str  # transport identity
     resolution_note: Annotated[str | None, Field(max_length=1000)] = None  # written by the person closing
     learned: bool = False  # added to incident knowledge (needs an approved summary or a resolution note)
+    ticket_closed: bool = False  # its ticket was closed in the ticket system with it
 
 
 class PastIncident(_Strict):
@@ -639,6 +657,7 @@ SectionName = Literal[
     "closure",
     "ticket",
     "watch",
+    "close_review",
 ]
 
 # The only component allowed to write each section (enforced by the state store).
@@ -655,6 +674,7 @@ SECTION_OWNERS: dict[str, str] = {
     "closure": "controller",
     "ticket": "ticket_desk",
     "watch": "watcher",
+    "close_review": "close_desk",
 }
 
 SECTION_MODELS: dict[str, type[BaseModel]] = {
@@ -670,6 +690,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "closure": ClosureSection,
     "ticket": TicketSection,
     "watch": WatchSection,
+    "close_review": CloseReviewSection,
 }
 
 
@@ -693,6 +714,7 @@ class IncidentState(_Strict):
     execution: ExecutionSection | None = None  # executor: the plan, run step by step (live)
     meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
     scribe: ScribeSection | None = None  # scribe: runbook / alert rule / routing drafts from the approved summary
+    close_review: CloseReviewSection | None = None  # close desk: MIVA asks the SRE to close or keep monitoring
     closure: ClosureSection | None = None
     ticket: TicketSection | None = None  # ticket desk: the ticket this incident is tracked in
     agents: dict[str, AgentRun] = Field(default_factory=dict)
@@ -730,6 +752,7 @@ __all__ = [
     "MeetingTranscript",
     "IncidentSummary",
     "ClosureSection",
+    "CloseReviewSection",
     "AbsenceRule",
     "AgentRun",
     "AlertSection",

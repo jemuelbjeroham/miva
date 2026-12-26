@@ -62,6 +62,7 @@ from ..clients.knowledge import KnowledgeIngestion
 from ..correlator.engine import Correlator
 
 if TYPE_CHECKING:
+    from ..tickets.gateway import TicketGateway
     from ..triage.desk import TriageDesk
 from ..graph import (
     AgentNodes,
@@ -160,6 +161,7 @@ class IncidentController:
         self.router = router
         self.scribe = scribe
         self.triage: TriageDesk | None = None  # set by the composition root (it needs the ticket desk)
+        self.tickets: TicketGateway | None = None  # set by the composition root: a closed incident closes its ticket
         self.graph = build_graph(self._nodes())
         self.remediation = build_remediation_graph(
             RemediationNodes(plan=self._r_plan, execute=self._r_execute, replan=self._r_replan)
@@ -489,6 +491,14 @@ class IncidentController:
             self._draft(incident_id)
         return section
 
+    async def record_reviewed_details(self, incident_id: str, summary: IncidentSummary, reviewer: str) -> None:
+        """No bridge: the SRE's reviewed details (close review) become the approved summary; the scribe drafts."""
+        if self.summarizer is None:
+            raise RuntimeError("no summarizer configured")
+        with bind_context(incident_id=incident_id):
+            await self.summarizer.record_review(incident_id, summary, reviewer)
+            self._draft(incident_id)
+
     def _draft(self, incident_id: str) -> None:
         """The summary is approved: the scribe drafts from it in the background (drafts only, for a person)."""
         if self.scribe is None:
@@ -534,7 +544,28 @@ class IncidentController:
             st = await self.store.get(incident_id)
             assert st is not None
             log.info("incident closed", extra={"closed_by": closed_by, "note": note is not None})
+            if await self._close_ticket(st, closed_by, note):
+                assert st.closure is not None
+                done = st.closure.model_copy(update={"ticket_closed": True})
+                await self.store.put_section(incident_id, "closure", done, writer="controller")
+                st = await self.store.get(incident_id)
+                assert st is not None
             return await self._learn(st)
+
+    async def _close_ticket(self, st: IncidentState, closed_by: str, note: str | None) -> bool:
+        """The incident is closed: so is its ticket, with a last comment. A failure never undoes the close: it is on
+        the timeline (the watcher stops looking at a closed incident: close the ticket in its system by hand)."""
+        if self.tickets is None or st.ticket is None:
+            return False
+        text = f"MIVA: incident {st.incident_id} closed by {closed_by}." + (f" Resolution: {note}" if note else "")
+        try:
+            await self.tickets.close(st.incident_id, st.ticket.ticket_id, text)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ticket close failed", extra={"ticket_id": st.ticket.ticket_id, "error": type(e).__name__})
+            await self.store.add_timeline(st.incident_id, "controller", f"ticket {st.ticket.ticket_id} not closed")
+            return False
+        await self.store.add_timeline(st.incident_id, "controller", f"ticket {st.ticket.ticket_id} closed")
+        return True
 
     async def _send_to_knowledge(self, st: IncidentState) -> None:
         """The knowledge ingestion service (graph + vector collections). Separate from the local memory above: a

@@ -117,6 +117,13 @@ async function payloads(): Promise<Record<string, unknown>> {
     "alert_event.json": alert,
     "summaries.json": await sre.summaries(),
     "summary_decision.json": { summary: (await sre.summaries())[0].draft },
+    "close_reviews.json": await sre.closeReviews(),
+    "close_decision.json": { action: "monitor", details: (await sre.closeReviews())[0].details },
+    "close_outcome.json": await new MockSreData(() => NOW, 0, 0).decideClose(
+      "INC-2035",
+      "close",
+      (await sre.closeReviews())[0].details,
+    ),
     "triage.json": await sre.triage(),
     "auth_config.json": await auth.config(),
     "session_info.json": await auth.login("admin", "admin"),

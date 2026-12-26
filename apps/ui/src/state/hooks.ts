@@ -16,6 +16,7 @@ import type {
   PhoneListenerStats,
   ReportOutcome,
   SummaryForReview,
+  CloseReviewItem,
   TriageNotice,
   UserActivity,
   SourceDetail,
@@ -138,6 +139,13 @@ export function useSummaries(debounceMs = 400): LiveResource<SummaryForReview[]>
   const { sre } = useAdapters();
   const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
   return useLiveResource("sre.summaries", (signal) => sre.summaries(signal), subscribe, [sre], debounceMs);
+}
+
+/** Incidents MIVA asks to close after a fix held, and those under monitoring (refetched on every incident change). */
+export function useCloseReviews(debounceMs = 400): LiveResource<CloseReviewItem[]> {
+  const { sre } = useAdapters();
+  const subscribe = useCallback<ConsoleEvents["subscribe"]>((a, b) => sre.subscribe(a, b), [sre]);
+  return useLiveResource("sre.closeReviews", (signal) => sre.closeReviews(signal), subscribe, [sre], debounceMs);
 }
 
 export function useTriage(debounceMs = 300): LiveResource<TriageNotice[]> {

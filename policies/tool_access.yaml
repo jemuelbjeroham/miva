@@ -51,6 +51,7 @@ agents:
       - meet_add_participant
       - meet_end
       - restart_pod
+      - close_incident  # closes an incident the SRE asked about (approved on the console)
       # miva-phone-mcp (/phone/agents/sre/mcp): only what the owner asked the SRE console agents to have: look a
       # contact's number up, call someone (MIVA's caller agent delivers the message), hang up; the phone controls
       # (2026-12-11): the Bluetooth link and MIVA's auto-answer switch. Every action approved.

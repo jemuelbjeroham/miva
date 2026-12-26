@@ -281,6 +281,20 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
     async def create_bridge(incident_id: IncidentId, channel: ChannelArg, requested_by: SeatArg) -> dict:
         return await call(t.CREATE_BRIDGE, incident_id, {"channel": channel, "requested_by": requested_by})
 
+    @tool(
+        description="Close an incident MIVA is keeping open (fixed, or under monitoring) when the SRE asks for it: "
+        "the incident and its ticket are closed with the incident's details as reviewed on the console, and it is "
+        "learned. Only on the SRE's request. Returns the outcome, or why it cannot be closed yet."
+    )
+    async def close_incident(
+        incident_id: IncidentId,
+        incident: Annotated[str, Field(pattern=r"^INC-[A-Za-z0-9-]{1,40}$", description="The incident to close.")],
+        requested_by: SeatArg,
+        note: Annotated[str | None, Field(max_length=600, description="What the SRE said about the fix.")] = None,
+    ) -> dict:
+        args = {"incident": incident, "requested_by": requested_by, "note": note}
+        return await call(t.CLOSE_INCIDENT, incident_id, args)
+
     # ------------------------------------------------------------------------------- estate + agents (SRE)
     @tool(
         description="Status of the estate's components (simulated pods): per channel, system and side, with any "

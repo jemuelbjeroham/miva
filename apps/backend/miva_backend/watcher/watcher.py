@@ -27,6 +27,7 @@ from miva_contracts.incident import IncidentState, WatchSection
 from miva_contracts.operator import OnCallPageRequest
 from miva_observability import bind_context, get_logger
 
+from ..closing.desk import CloseDesk
 from ..correlator.engine import Correlator
 from ..operator.oncall import OnCallPager
 from ..orchestrator.controller import IncidentController
@@ -54,11 +55,12 @@ class IncidentWatcher:
         tickets: TicketGateway | None = None,
         pager: OnCallPager | None = None,
         lock: LeaderLock | None = None,
+        closing: CloseDesk | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.store, self.cfg, self.controller, self.correlator = store, cfg, controller, correlator
         self.notices, self.triage, self.tickets, self.pager = notices, triage, tickets, pager
-        self.lock, self.clock = lock or LocalLock(), clock
+        self.lock, self.clock, self.closing = lock or LocalLock(), clock, closing
         self.passes = 0
 
     async def run(self) -> None:
@@ -166,7 +168,13 @@ class IncidentWatcher:
         await self.store.add_timeline(iid, NAME, f"healthy for {held} s: mitigated (a person still closes it)")
         await self._notice(st, "mitigated", f"{st.channel or iid} looks healthy again: {iid} mitigated",
                            [f"every check in its scope healthy for {held} s"])  # fmt: skip
-        await self._comment(st, f"MIVA: the channel looks healthy again (checked for {held} s); incident mitigated.")
+        if self.closing is not None:  # the fix goes to the ticket and the SRE is asked to close or keep monitoring
+            fresh = await self.store.get(iid)
+            await self.closing.open(fresh or st, self.cfg.healthy_hold_s)
+        else:
+            await self._comment(
+                st, f"MIVA: the channel looks healthy again (checked for {held} s); incident mitigated."
+            )
         log.info("incident mitigated", extra={"held_s": held})
 
     async def _relapsed(self, st: IncidentState, w: WatchSection, now: datetime) -> None:
@@ -183,6 +191,8 @@ class IncidentWatcher:
         if w.replans_requested < MAX_REPLANS and await self.controller.retry_remediation(iid, "the fault came back"):
             w.replans_requested += 1
             reasons.append("MIVA is planning again")
+        if self.closing is not None:
+            await self.closing.withdraw(st)
         await self._notice(st, "relapsed", f"{st.channel or iid}: the fault is back on {iid}", reasons)
         await self._comment(st, "MIVA: the fault came back after mitigation; the incident is active again.")
         log.warning("incident relapsed", extra={"relapses": w.relapses})

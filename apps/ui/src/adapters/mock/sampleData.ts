@@ -6,6 +6,7 @@ import type {
   ActivityItem,
   Bridge,
   ChannelHealth,
+  CloseReviewItem,
   IncidentRow,
   PendingApproval,
   SreSnapshot,
@@ -25,6 +26,7 @@ export interface MockState {
   approvals: PendingApproval[];
   channels: ChannelHealth[];
   summaries: SummaryForReview[];
+  closeReviews: CloseReviewItem[];
   triage: TriageNotice[];
   killSwitchArmed: boolean;
 }
@@ -194,6 +196,38 @@ export function seedState(now: number = Date.now()): MockState {
     },
   ];
 
+  const closeReviews: CloseReviewItem[] = [
+    {
+      incident_id: "INC-2035",
+      status: "pending",
+      severity: "SEV3",
+      channel: "CH-09",
+      issue: "Logo misaligned after graphics update",
+      ticket_id: "T-1039",
+      source: "incident",
+      fix: [
+        "step 1: Check the graphics pod on CH-09 (check_pod_status): done",
+        "step 2: Restart the graphics pod on side A (restart_pod): done, approved by Tom Okafor",
+      ],
+      mitigated_at: iso(now, 3),
+      opened_at: iso(now, 2),
+      decided_by: null,
+      on_bridge: false,
+      details: {
+        headline: "CH-09 Music: logo misaligned after graphics update",
+        what_happened:
+          "The output probe saw the station logo 40 px off its safe area on CH-09 after the 20:10 graphics update. " +
+          "MIVA localised it to the graphics pod on side A, ran 1 check, and the restart was approved by Tom Okafor. " +
+          "CH-09 healthy again.",
+        impact: "SEV3 on CH-09 for about 5 min; the backup path stayed healthy.",
+        root_cause: "The graphics pod kept the old template after the update.",
+        resolution: "Restart the graphics pod on side A",
+        what_worked: ["Restart the graphics pod on side A"],
+        follow_ups: [],
+      },
+    },
+  ];
+
   const notice = (n: Partial<TriageNotice> & Pick<TriageNotice, "id" | "kind" | "summary">, minAgo: number): TriageNotice => ({
     status: "open", created_at: iso(now, minAgo), updated_at: iso(now, minAgo), detector: null, channel: null,
     side: null, severity: null, incident_id: null, ticket_id: null, match: null, candidates: [], confidence: null,
@@ -223,7 +257,7 @@ export function seedState(now: number = Date.now()): MockState {
     }, 9),
   ];
 
-  return { incidents, bridges, activity, approvals, channels, summaries, triage, killSwitchArmed: true };
+  return { incidents, bridges, activity, approvals, channels, summaries, closeReviews, triage, killSwitchArmed: true };
 }
 
 const RANGE_HOURS: Record<TimeRange, number> = { "1h": 1, "24h": 24, "7d": 24 * 7 };

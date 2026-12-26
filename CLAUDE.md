@@ -24,7 +24,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   (`graphstore/`: incidents, decisions, plans, write-ahead actions, approvals; Redis rebuilt from it on restart).
   Topology + T1 correlation (`correlator/`, no model) localise faults. Duplicate check (`triage/`: an alarm MIVA
   detects is a duplicate -> attached + console notice, new -> incident + ticket, ambiguous -> the SRE decides;
-  cross-encoder, Jev only in the uncertain band). Incident watcher (`watcher/`: always running, one leader; health,
+  cross-encoder, Jev only in the uncertain band). Close desk (`closing/`: after a fix holds MIVA writes it to the
+  ticket and asks the SRE to Close (incident + ticket, learned) or Monitor (closed later from the console or via MCP
+  `close_incident`)). Incident watcher (`watcher/`: always running, one leader; health,
   mitigated / relapse, ticket status, approval escalation, re-plans; writes the `watch` section).
   Sign-in (`auth/`): local accounts (scrypt, users as Person:User nodes in Neo4j), sessions in Redis (httpOnly
   cookie + CSRF), SSO via OIDC provisioned (`auth.sso_*`), roles admin / sre / operator in

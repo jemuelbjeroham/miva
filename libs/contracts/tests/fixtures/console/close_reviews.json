@@ -1,0 +1,30 @@
+[
+  {
+    "incident_id": "INC-2035",
+    "status": "pending",
+    "severity": "SEV3",
+    "channel": "CH-09",
+    "issue": "Logo misaligned after graphics update",
+    "ticket_id": "T-1039",
+    "source": "incident",
+    "fix": [
+      "step 1: Check the graphics pod on CH-09 (check_pod_status): done",
+      "step 2: Restart the graphics pod on side A (restart_pod): done, approved by Tom Okafor"
+    ],
+    "mitigated_at": "2026-11-29T22:01:00.000Z",
+    "opened_at": "2026-11-29T22:02:00.000Z",
+    "decided_by": null,
+    "on_bridge": false,
+    "details": {
+      "headline": "CH-09 Music: logo misaligned after graphics update",
+      "what_happened": "The output probe saw the station logo 40 px off its safe area on CH-09 after the 20:10 graphics update. MIVA localised it to the graphics pod on side A, ran 1 check, and the restart was approved by Tom Okafor. CH-09 healthy again.",
+      "impact": "SEV3 on CH-09 for about 5 min; the backup path stayed healthy.",
+      "root_cause": "The graphics pod kept the old template after the update.",
+      "resolution": "Restart the graphics pod on side A",
+      "what_worked": [
+        "Restart the graphics pod on side A"
+      ],
+      "follow_ups": []
+    }
+  }
+]
