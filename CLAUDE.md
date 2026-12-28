@@ -109,8 +109,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
 ## Hard rules
 1. **Runtime AI = Google Gemini first** (`google-genai` SDK / Gemini Live API; LangChain + LangGraph with
    `langchain-google-genai` for agents and the backend `graph.py`), plus **Jev (TypeSafe)**
-   only for severity and routing classification. **OpenAI is the configured fallback** for the text agents and the
-   console chat only (`langchain-openai` / `openai`, `miva_config` `AgentModels`), used when Gemini refuses. Live
+   only for severity and routing classification. **OpenAI is the configured fallback** for the text agents
+   (`langchain-openai` / `openai`, `miva_config` `AgentModels`), used when Gemini refuses; the console chat and the
+   troubleshooting agent are OpenAI first (`gpt-6-luna`) with Gemini as their fallback. Live
    voice, transcription, embeddings and screen reading stay Gemini-only, with one exception: MIVA's caller agent on
    phone calls may use OpenAI Realtime (`phone_audio.voice` = "openai", or as `voice_fallback` at the start of a call). Never add the Anthropic SDK to runtime code.
    (The `mcp` protocol SDK is allowed: it is a transport, not a model. One more exception: a local

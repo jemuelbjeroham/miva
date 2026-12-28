@@ -179,6 +179,7 @@ async def test_a_partial_reply_is_withdrawn_when_the_fallback_answers_anew():
 
 def test_chat_model_comes_from_config():
     both = chat_model_for(Settings(_env_file=None, google_api_key=SecretStr("g"), openai_api_key=SecretStr("o")))
-    assert isinstance(both, FallbackChatModel) and both.fallback.model == "gpt-5-nano"
+    assert isinstance(both, FallbackChatModel)
+    assert (both.primary.model, both.fallback.model) == ("gpt-6-luna", "gemini-3.8-flash")
     assert isinstance(chat_model_for(Settings(_env_file=None, google_api_key=SecretStr("g"))), GeminiChatModel)
     assert isinstance(chat_model_for(Settings(_env_file=None, openai_api_key=SecretStr("o"))), OpenAIChatModel)

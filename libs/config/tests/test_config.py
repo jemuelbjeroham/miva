@@ -41,17 +41,24 @@ def test_models_are_configured():
     s = Settings(_env_file=None)
     for f in ("gemini_live_model", "gemini_embedding_model", "gemini_screen_model", "gemini_transcribe_model"):
         assert getattr(s, f), f
-    for role in ("severity", "meeting", "troubleshooting", "executor", "summarizer", "rule_editor", "compaction",
-                 "scribe", "chat"):  # fmt: skip
+    for role in ("severity", "meeting", "executor", "summarizer", "rule_editor", "compaction", "scribe"):
         m = s.models.for_role(role)
         assert m.primary.provider == "gemini" and m.primary.model, role  # Gemini first (CLAUDE.md rule 1)
         assert m.fallback is not None and m.fallback.provider == "openai", role
 
 
-def test_fallbacks_nano_for_all_but_troubleshooting():
+def test_fallbacks_nano_for_the_gemini_agents():
     s = Settings(_env_file=None).models
-    assert s.troubleshooting.fallback.model == "gpt-6-luna"
-    assert {s.for_role(r).fallback.model for r in ("executor", "severity", "meeting", "chat")} == {"gpt-5-nano"}
+    assert {s.for_role(r).fallback.model for r in ("executor", "severity", "meeting")} == {"gpt-5-nano"}
+
+
+def test_console_chat_and_troubleshooting_are_openai_first_with_a_gemini_fallback():
+    s = Settings(_env_file=None)
+    for role in ("chat", "troubleshooting"):
+        m = s.models.for_role(role)
+        assert (m.primary.provider, m.primary.model) == ("openai", "gpt-6-luna"), role
+        assert m.fallback is not None and m.fallback.provider == "gemini", role
+    assert s.chat.openai_reasoning_effort == "none"  # GPT-6 calls tools over chat completions only without reasoning
 
 
 def test_an_agent_model_is_changed_from_the_environment(monkeypatch):

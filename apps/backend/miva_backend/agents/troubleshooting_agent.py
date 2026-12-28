@@ -1,4 +1,5 @@
-"""Troubleshooting agent: evidence (code) + supporting documents on request -> a plan, or findings only (Gemini).
+"""Troubleshooting agent: evidence (code) + supporting documents on request -> a plan, or findings only
+(`models.troubleshooting`: OpenAI first, Gemini fallback).
 
 - Evidence, gathered by code before the model runs (`agents/evidence.py`): recent channel logs, and the 5 most
   similar past incidents (vector top 10 -> cross-encoder rerank -> top 5) with their work notes and resolution.

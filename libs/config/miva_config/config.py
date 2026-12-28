@@ -592,8 +592,9 @@ class ChatSettings(BaseModel):
     list_limit: int = 50
     max_tool_steps: int = 6  # model <-> tool round trips per chat reply
     partial_every_s: float = 0.05  # the reply streams to the browser as it is written, at most this often
-    # OpenAI chat model reasoning with tools: "low" for the GPT-5 family (gpt-5-nano); GPT-6 models need "none"
-    openai_reasoning_effort: str = "low"
+    # OpenAI chat model reasoning with tools: GPT-6 models (gpt-6-luna, the chat's primary) call tools over chat
+    # completions only with reasoning off ("none"); "low" suits the GPT-5 family (gpt-5-nano)
+    openai_reasoning_effort: str = "none"
     reply_timeout_s: float = 90.0
     context_timeout_s: float = 5.0  # voice agent -> backend /conversations
 
@@ -617,9 +618,9 @@ class AgentModel(BaseModel):
     fallback: ModelChoice | None = None
 
 
-# OpenAI fallbacks, chosen on price (standard tier, per 1M tokens, developers.openai.com/api/docs/pricing, 2026-12):
-#   gpt-5-nano  $0.05 in / $0.40 out  (cheapest nano; gpt-5.4-nano is $0.20 / $1.25)
-#   gpt-6-luna  $0.10 in / $0.50 out  (troubleshooting; gpt-5.6-luna is $0.20 / $1.20)
+# OpenAI models, chosen on price (standard tier, per 1M tokens, developers.openai.com/api/docs/pricing, 2026-12):
+#   gpt-5-nano  $0.05 in / $0.40 out  (the Gemini agents' fallback; gpt-5.4-nano is $0.20 / $1.25)
+#   gpt-6-luna  $0.10 in / $0.50 out  (console chat + troubleshooting primary; gpt-5.6-luna is $0.20 / $1.20)
 def _gemini(model: str, fallback: str | None = "gpt-5-nano") -> AgentModel:
     return AgentModel(
         primary=ModelChoice(provider="gemini", model=model),
@@ -627,10 +628,18 @@ def _gemini(model: str, fallback: str | None = "gpt-5-nano") -> AgentModel:
     )
 
 
+def _openai(model: str, fallback: str | None = "gemini-3.8-flash") -> AgentModel:
+    return AgentModel(
+        primary=ModelChoice(provider="openai", model=model),
+        fallback=ModelChoice(provider="gemini", model=fallback) if fallback else None,
+    )
+
+
 class AgentModels(BaseModel):
     """Every text agent's model: change an agent's model (or provider) here, or per deployment with an env var,
     e.g. MODELS__EXECUTOR__PRIMARY__MODEL=... / MODELS__EXECUTOR__PRIMARY__PROVIDER=openai.
-    Gemini first (CLAUDE.md rule 1); OpenAI is the fallback when Gemini refuses. Verify IDs before changing:
+    Gemini first (CLAUDE.md rule 1) with OpenAI as the fallback when Gemini refuses, except the console chat and the
+    troubleshooting agent: OpenAI first (gpt-6-luna), Gemini as their fallback. Verify IDs before changing:
     https://ai.google.dev/gemini-api/docs/models and https://developers.openai.com/api/docs/models
     Gemini-only parts (Live voice, transcription, embeddings, screen and image reading) keep their gemini_* fields."""
 
@@ -640,8 +649,8 @@ class AgentModels(BaseModel):
     router: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
     # meeting manager: bridge title + brief
     meeting: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
-    # troubleshooting agent: evidence + RAG -> plan (the one agent that falls back to a larger model)
-    troubleshooting: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash", "gpt-6-luna"))
+    # troubleshooting agent: evidence + RAG -> plan (OpenAI first, Gemini fallback)
+    troubleshooting: AgentModel = Field(default_factory=lambda: _openai("gpt-6-luna"))
     # executor: small, fast, follows the plan
     executor: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
     # summarizer: bridge transcript -> incident summary
@@ -652,8 +661,8 @@ class AgentModels(BaseModel):
     compaction: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
     # scribe: reviews, runbooks, rules
     scribe: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
-    # console chat (operator / SRE): text, with the console's tools
-    chat: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.8-flash"))
+    # console chat (operator / SRE): text, with the console's tools (OpenAI first, Gemini fallback)
+    chat: AgentModel = Field(default_factory=lambda: _openai("gpt-6-luna"))
     # phone calls: a finished call's transcript -> a short summary MIVA remembers for that number
     call_summary: AgentModel = Field(default_factory=lambda: _gemini("gemini-3.5-flash-lite"))
 

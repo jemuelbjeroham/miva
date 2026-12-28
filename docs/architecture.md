@@ -124,8 +124,9 @@ The chat is the console's voice agent in text: the same profile and MCP endpoint
 same `ConsoleToolbox`, ticket form, ConfirmGate and approval cards (`console/controls.py` handles the taps for both
 channels). A typed "yes" counts like a spoken one for the operator's ticket or page; on the SRE console every action
 still waits for the Approve button, and typed text never approves. The model is `models.chat` in
-`miva_config` (Gemini first, google-genai with the same tool declarations as Live; OpenAI `gpt-5-nano` as the
-fallback when Gemini refuses, only if no tool ran yet, so an action is never repeated).
+`miva_config`: OpenAI `gpt-6-luna` first (chat completions, the same tool declarations as Live, reasoning off so
+it calls tools), Gemini `gemini-3.8-flash` (google-genai) as the fallback when OpenAI refuses, only if no tool ran
+yet, so an action is never repeated.
 The reply streams: each model step is streamed (`generate_content_stream` / OpenAI `stream: true`); text goes to
 the browser as `transcript` frames with `final: false`, each carrying the WHOLE reply so far (at most every
 `chat.partial_every_s`), and the `final: true` frame ends it. Tool calls are collected from the same stream and run
@@ -136,8 +137,9 @@ backend agents: plans, verdicts, summaries) is not streamed: it is used only onc
 a `primary` and a `fallback`, each `{provider: gemini | openai, model}`. `agents/llm.py` builds the client the
 provider names (`build_llm`) and wraps the two (`agent_llm` -> `FallbackLLM`): on a refusal (quota / rate limit,
 outage) the fallback answers, and after a quota refusal the primary rests until Google's retry time (at most
-`llm.fallback_cooldown_s`). Defaults: Gemini primaries; fallback `gpt-5-nano`, except the troubleshooting agent
-(`gpt-6-luna`). Without OPENAI_API_KEY the agents are Gemini-only. Live voice, transcription, embeddings and
+`llm.fallback_cooldown_s`). Defaults: Gemini primaries with fallback `gpt-5-nano`, except the console chat and
+the troubleshooting agent: `gpt-6-luna` first, `gemini-3.8-flash` as their fallback. Without OPENAI_API_KEY the
+agents are Gemini-only. Live voice, transcription, embeddings and
 screen / image reading stay Gemini-only (`gemini_*_model`).
 ```
 browser ─ message ─▶ voice agent chat session ─▶ backend POST /conversations/{id}/turns (stored)

@@ -82,7 +82,7 @@ def test_the_provider_in_config_picks_the_client():
 def test_agent_llm_wraps_primary_and_fallback_from_config():
     both = agent_llm("troubleshooting", cfg(google_api_key=SecretStr("g"), openai_api_key=SecretStr("o")))
     assert isinstance(both, FallbackLLM)
-    assert (both.primary.model, both.fallback.model) == ("gemini-3.8-flash", "gpt-6-luna")
+    assert (both.primary.model, both.fallback.model) == ("gpt-6-luna", "gemini-3.8-flash")
     ex = agent_llm("executor", cfg(google_api_key=SecretStr("g"), openai_api_key=SecretStr("o")))
     assert ex.fallback.model == "gpt-5-nano"
 
