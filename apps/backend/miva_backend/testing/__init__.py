@@ -90,12 +90,24 @@ class FakeVoice:
     def __init__(self, fail: bool = False) -> None:
         self.joins: list[JoinRequest] = []
         self.fail = fail
+        self.in_meet: str | None = None  # the Meet MIVA is in now (leave() = the call ended)
 
     async def join(self, req: JoinRequest):
         if self.fail:
             raise ConnectionError("voice agent down")
         self.joins.append(req)
+        self.in_meet = req.meet_url
         return {"active": True}
+
+    async def status(self):
+        from miva_contracts import MeetingStatus
+
+        if self.fail:
+            raise ConnectionError("voice agent down")
+        return MeetingStatus(active=self.in_meet is not None, meet_url=self.in_meet)
+
+    def leave(self) -> None:
+        self.in_meet = None
 
 
 class FakeJev:

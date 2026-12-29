@@ -85,6 +85,19 @@ async def test_a_second_incident_on_the_same_channel_shares_the_open_bridge():
     assert f"sharing the bridge already open for {first}" in [t.event for t in st.timeline]
 
 
+async def test_a_bridge_whose_call_ended_is_never_shared_a_new_one_opens_and_miva_joins():
+    """GKE 2026-12-30: an incident left open overnight still had a 'ready' bridge; the next outage on the channel was
+    put on that dead link and MIVA was in neither."""
+    store, tools, voice = MemoryStateStore(), FakeTools({"meeting_create": meeting_ok()}), FakeVoice()
+    first, second = await incident(store), await incident(store, rule="error_burst")
+    mm = MeetingManager(store, tools, POLICY, voice=voice)
+    await mm.run(first)
+    voice.leave()  # the first call ended; its incident stayed open
+    b = await mm.run(second)
+    assert [c[0] for c in tools.calls] == ["meeting_create", "meeting_create"], "a new Meet for the new outage"
+    assert len(voice.joins) == 2 and voice.joins[-1].incident_id == second and b.miva_joined
+
+
 async def test_meeting_manager_without_a_model_uses_the_template():
     store, tools = MemoryStateStore(), FakeTools({"meeting_create": meeting_ok()})
     inc = await incident(store)

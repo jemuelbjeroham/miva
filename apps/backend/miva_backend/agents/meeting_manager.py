@@ -46,6 +46,12 @@ def scrubbed(brief: BridgeBrief) -> BridgeBrief:
 
 class BridgeJoiner(Protocol):
     async def join(self, req: JoinRequest): ...
+    async def status(self): ...  # MeetingStatus: the meeting MIVA is in now, if any
+
+
+def _same_meet(a: str | None, b: str | None) -> bool:
+    norm = lambda u: (u or "").split("?", 1)[0].rstrip("/").lower()  # noqa: E731
+    return bool(a and b) and norm(a) == norm(b)
 
 
 def incident_facts(st: IncidentState) -> dict:
@@ -109,17 +115,36 @@ class MeetingManager:
             return template_brief(st)
 
     async def _open_bridge_on_channel(self, st: IncidentState) -> tuple[str, BridgeSection] | None:
-        """Another open incident on this channel whose bridge is up (its Meet link)."""
+        """Another open incident on this channel whose bridge is live: MIVA is in that Meet right now. A bridge whose
+        call ended (an incident left open under Monitor overnight) is never reused: people would join a dead link
+        and MIVA would not be there (GKE rehearsal 2026-12-30)."""
         if not st.channel:
             return None
+        live = await self._live_meet()
         for other in await self.store.list_recent(200):
             if other.incident_id == st.incident_id or other.channel != st.channel:
                 continue
             if other.status == IncidentStatus.CLOSED or other.bridge is None:
                 continue
             if other.bridge.status == "ready" and other.bridge.meet_url:
+                if live is not False and not _same_meet(live, other.bridge.meet_url):
+                    log.info("stale bridge not shared: MIVA is not in it", extra={"with": other.incident_id})
+                    continue
                 return other.incident_id, other.bridge
         return None
+
+    async def _live_meet(self) -> str | None | bool:
+        """The Meet MIVA is in now (None: none, or the voice agent did not answer); False: no voice agent here,
+        so there is no way to tell (sharing is then by the incident's bridge state alone)."""
+        if self.voice is None or not self.join_bridge:
+            return False
+        try:
+            s = await self.voice.status()
+        except Exception:  # noqa: BLE001 - unknown: open a new bridge rather than share a dead one
+            log.warning("voice agent status unknown: not sharing a bridge", exc_info=True)
+            return None
+        active = getattr(s, "active", None)
+        return getattr(s, "meet_url", None) if active else None
 
     async def run(self, incident_id: str, *, share: bool = True) -> BridgeSection:
         """`share`: MIVA opened the incident on its own, so an open bridge on the same channel is used instead of a
