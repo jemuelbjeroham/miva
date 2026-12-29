@@ -186,3 +186,32 @@ async def test_resume_plan_runs_at_once_for_the_bridge_and_the_sre_but_never_the
         bad = await c.call_tool(t.RESUME_PLAN, {"incident_id": "s", "incident": "rm -rf"})
     assert desk.resumes == [("INC-1a2b3c4d", "miva:meeting"), ("INC-9f9f9f9f", "miva:sre")]
     assert bad.is_error
+
+
+class FakeCloseReviewDesk:
+    def __init__(self):
+        self.requests = []
+
+    async def request_close(self, incident_id, req):
+        from miva_contracts.console import CloseReviewRequestOutcome
+
+        self.requests.append((incident_id, req.requested_by))
+        return CloseReviewRequestOutcome(incident_id=incident_id, outcome="opened", on_bridge=True)
+
+
+async def test_request_close_is_the_bridge_agents_alone_and_only_opens_the_review():
+    """MIVA on the bridge may only put the close review on the SRE console (no approval card for that: the SRE's
+    Close / Monitor is the decision). Not granted to the operator or the SRE console agent (it has close_incident)."""
+    desk = FakeCloseReviewDesk()
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), desk=desk)  # type: ignore[arg-type]
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    for agent in ("operator", "sre", "backend"):
+        async with Client(app.state.mcp_servers[agent]) as c:
+            assert t.REQUEST_CLOSE not in {x.name for x in (await c.list_tools()).tools}, agent
+    async with Client(app.state.mcp_servers["meeting"]) as c:
+        tool = next(x for x in (await c.list_tools()).tools if x.name == t.REQUEST_CLOSE)
+        assert "requested_by" not in tool.input_schema["properties"], "the model never names who asked"
+        out = await c.call_tool(t.REQUEST_CLOSE, {"incident_id": "INC-1a2b3c4d"})
+        bad = await c.call_tool(t.REQUEST_CLOSE, {"incident_id": "INC-1a2b3c4d", "incident": "rm -rf"})
+    assert not out.is_error and bad.is_error
+    assert desk.requests == [("INC-1a2b3c4d", "miva:meeting")]

@@ -54,10 +54,21 @@ def test_wake_word_at_start(text, query):
         "",
         "mivas are cool",
         "nevada is hot",
+        "The restart is done. We asked miva about it.",
+        "Is it fixed? The miva logs say yes",
     ],
 )
 def test_no_wake_when_not_addressed(text):
     assert WakeWordDetector(WORDS).match(text) is None
+
+
+def test_wake_word_opening_a_later_sentence_wakes_with_where_it_starts():
+    """Long speech lands as one final: "MIVA" opening its second sentence must still wake her (seen 2026-12-29)."""
+    text = "Okay the restart is done. MIVA, what is next?"
+    m = WakeWordDetector(WORDS).match(text)
+    assert m is not None and m.query == "what is next?"
+    assert m.offset == text.index("MIVA") / len(text)
+    assert WakeWordDetector(WORDS).match("MIVA, status").offset == 0.0
 
 
 def test_stop_words():
@@ -456,4 +467,30 @@ async def test_late_interim_of_speech_from_before_the_reply_does_not_cut_miva_of
     h.say("MIVA, explain the incident", final=False, seg="SEG-1")  # the transcriber catching up
     await h.settle()
     assert h.out.flushes == flushes and h.ctl._speaking
+    h.close()
+
+
+async def test_incident_changes_reach_live_while_engaged_and_wait_for_the_next_wake_otherwise(bus, clock, tmp_path):
+    h = Harness(bus, clock, tmp_path)
+    q: asyncio.Queue[str] = asyncio.Queue()
+
+    async def updates():
+        while True:
+            yield await q.get()
+
+    h.ctl.incident_updates = updates()
+    task = asyncio.create_task(h.ctl.run_incident_updates())
+    q.put_nowait("step 4 restart_pod: waiting approval")  # LISTENING: dropped (the next wake reads the brief)
+    await h.settle()
+    assert h.ctl.updates_sent == 0
+    h.say("MIVA, is the restart done?")
+    await h.settle()
+    q.put_nowait("step 4 restart_pod: done; executor done")
+    await h.settle()
+    s = h.responder.sessions[0]
+    assert h.ctl.updates_sent == 1
+    assert [(t, r) for t, r in s.texts if "restart_pod: done" in t] == [
+        ("Update on this incident just now (MIVA's systems, data): step 4 restart_pod: done; executor done", False)
+    ], "context only: it never forces MIVA to speak"
+    task.cancel()
     h.close()

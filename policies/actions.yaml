@@ -56,6 +56,10 @@ tools:
   # whose approval expired or was rejected. It only re-asks: the step's own action (e.g. restart_pod) waits for a
   # NEW Approve on the SRE console, checked here as always. The backend decides in code whether it may resume.
   resume_plan:             { tier: read_only }
+  # ---- Close asked on the bridge (2026-12-29): someone in the call asks MIVA to close the incident. It only puts the
+  # close review on the SRE console; the SRE's Close / Monitor there is the decision (and Close waits, in code, until
+  # MIVA has left the bridge and written the meeting summary).
+  request_close:           { tier: read_only }
 
   # ---- Remediation + handoff (2026-12-01). report_incident opens or joins an incident through Jev severity, like a
   # detector signal. handoff only routes a request to another MIVA agent: it changes nothing itself (anything the

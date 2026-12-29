@@ -8,6 +8,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -132,21 +133,65 @@ class HttpIncidentBriefs:
         await self.http.aclose()
 
 
+def _v(x: object) -> str:
+    return str(getattr(x, "value", x))
+
+
+def brief_changes(old: IncidentLiveBrief, new: IncidentLiveBrief) -> list[str]:
+    """What changed on the incident between two briefs, one short line each (code-built from statuses and tool
+    names, never plan or log text)."""
+    out: list[str] = []
+    if old.status != new.status:
+        out.append(f"incident status {_v(old.status)} -> {_v(new.status)}")
+    if old.plan_revision != new.plan_revision:
+        out.append(f"new plan (revision {new.plan_revision}, {len(new.steps)} steps)")
+    else:
+        before = {s.n: s.status for s in old.steps}
+        for s in new.steps:
+            if s.status != "planned" and before.get(s.n) != s.status:
+                out.append(f"step {s.n}{' ' + s.tool if s.tool else ''}: {s.status.replace('_', ' ')}")
+    if old.execution != new.execution and new.execution:
+        why = f" ({new.execution_reason})" if new.execution_reason else ""
+        out.append(f"executor {new.execution.replace('_', ' ')}{why}"[:300])
+    if old.health != new.health and new.health:
+        out.append(f"channel health: {new.health}")
+    return out
+
+
 class IncidentSource:
-    """The incident's live brief (plan + executor progress), so MIVA on the bridge knows what is being done."""
+    """The incident's live brief (plan + executor progress), so MIVA on the bridge knows what is being done.
+
+    `run()` re-reads it every `refresh_s` while the session lives: a wake never answers from a brief minutes old (seen
+    in rehearsal: the read missed the wake's budget and MIVA said the restart was still waiting, 70 s after it ran),
+    and each change is queued for `changes()` (the controller tells Live while MIVA is engaged)."""
 
     name = "incident"
 
-    def __init__(self, briefs: IncidentBriefs, incident_id: str, fresh_s: float = 0.2) -> None:
-        self.briefs, self.incident_id, self.fresh_s = briefs, incident_id, fresh_s
+    def __init__(self, briefs: IncidentBriefs, incident_id: str, fresh_s: float = 0.2, refresh_s: float = 3.0) -> None:
+        self.briefs, self.incident_id, self.fresh_s, self.refresh_s = briefs, incident_id, fresh_s, refresh_s
         self._last: IncidentLiveBrief | None = None
         self._refresh: asyncio.Task | None = None
+        self._changes: asyncio.Queue[str] = asyncio.Queue(maxsize=50)
 
     async def _fetch(self) -> IncidentLiveBrief | None:
         b = await self.briefs.brief(self.incident_id)
         if b is not None:
+            if self._last is not None and (lines := brief_changes(self._last, b)):
+                if self._changes.full():
+                    self._changes.get_nowait()  # keep the newest: an old step change is in the next brief anyway
+                self._changes.put_nowait("; ".join(lines))
             self._last = b
         return b
+
+    async def run(self) -> None:
+        """Keep the brief fresh while MIVA is on the bridge."""
+        while True:
+            self.warm()
+            await asyncio.sleep(self.refresh_s)
+
+    async def changes(self) -> AsyncIterator[str]:
+        while True:
+            yield await self._changes.get()
 
     def warm(self) -> None:
         """Fetch the brief now (the session started), so the first wake never goes without it."""

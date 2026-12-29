@@ -74,6 +74,10 @@ class AudioSettings(BaseModel):
     vad_threshold_dbfs: float = -45.0
     vad_min_speech_ms: int = 240
     vad_hangover_ms: int = 600  # silence that ends a speech segment
+    # Long speech (or steady background sound above the threshold) is split so its transcript, and the wake word in
+    # it, comes soon: after this, at the first breath-pause; and at the max regardless.
+    vad_split_after_ms: int = 6_000
+    vad_max_segment_ms: int = 15_000
     ring_buffer_s: float = 30.0  # rolling audio kept for "MIVA, ..." hand-off
 
 
@@ -95,6 +99,7 @@ class ConversationSettings(BaseModel):
     engaged_window_s: float = 25.0
     recent_transcript_s: float = 120.0
     context_budget_ms: int = 250  # each context source must answer within this or is skipped
+    brief_refresh_s: float = 3.0  # on an incident's bridge: re-read its live brief this often (changes go to Live)
     pre_wake_audio_s: float = 0.4  # audio kept before the wake word starts
     transcriber_idle_close_s: float = 20.0  # close the streaming transcriber after this much silence
     live_warm: bool = False  # never keep Gemini Live open while idle

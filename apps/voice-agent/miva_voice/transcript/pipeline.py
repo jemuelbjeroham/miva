@@ -52,6 +52,7 @@ class TranscriptionPipeline:
         self._last_speech = clock.monotonic()
         self._drained = asyncio.Event()
         self._drained.set()
+        self._reopen_after = 0.0  # monotonic: earliest retry of a stream that failed mid-segment
 
     async def run(self) -> None:
         try:
@@ -91,6 +92,17 @@ class TranscriptionPipeline:
             await stream.send(ev.preroll)
         elif isinstance(ev, SegmentAudio) and self._stream:
             await self._stream.send(ev.pcm)
+        elif isinstance(ev, SegmentAudio) and self.clock.monotonic() >= self._reopen_after:
+            # The stream died mid-segment (Gemini's 1008) and what was heard so far was salvaged: carry on with the
+            # rest of this speech on a fresh stream now, not only at the next pause (MIVA was deaf till then).
+            self._reopen_after = self.clock.monotonic() + 2.0  # if opening fails, try again in 2 s, not every frame
+            stream = await self._ensure_stream()
+            self._reopen_after = 0.0
+            self._segments.append(ev.segment)
+            self._drained.clear()
+            self._text[ev.segment.segment_id] = ""
+            await stream.begin_segment()
+            await stream.send(ev.pcm)
         elif isinstance(ev, SegmentEnded) and self._stream:
             self._last_speech = self.clock.monotonic()
             await self._stream.end_segment()

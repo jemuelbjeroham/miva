@@ -96,6 +96,25 @@ async def test_dropped_transcriber_stream_reopens_on_next_speech(bus, clock, dir
     task.cancel()
 
 
+async def test_a_stream_dropped_mid_speech_reopens_at_once_not_at_the_next_pause(bus, clock, directory, tmp_path):
+    """Gemini closed the stream (1008) while someone was still talking: the rest of that speech goes to a fresh
+    stream straight away (before, MIVA was deaf until the speaker paused)."""
+    tr = FakeTranscriber(["the restart is", "MIVA what is next"])
+    p, _ = _pipeline(bus, clock, directory, tr, tmp_path)
+    utts = bus.subscribe(UTTERANCE)
+    task = asyncio.create_task(p.run())
+    t0 = clock.now()
+    _feed(bus, tone(200, 1.0), t0)
+    await asyncio.sleep(0.05)
+    await tr.streams[0].drop()
+    await asyncio.sleep(0.05)
+    _feed(bus, tone(200, 1.0) + silence(1.0), t0 + timedelta(seconds=1))
+    first, second = (await utts.get(2)).utterance, (await utts.get(2)).utterance
+    assert first.text == "the" and second.text == "MIVA what is next", "the rest was heard on a new stream"
+    assert tr.opens == 2
+    task.cancel()
+
+
 async def test_gemini_stream_emits_one_final_with_full_text():
     """Replays the server messages observed from gemini-3.5-transcribe-live (2026-11-28)."""
     from google.genai import types

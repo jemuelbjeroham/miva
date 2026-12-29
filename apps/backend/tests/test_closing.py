@@ -159,3 +159,28 @@ async def test_close_waits_while_miva_is_on_the_bridge_monitor_does_not(make, sy
         await be.rosters.put(BridgeRoster(incident_id=iid, session_id="s1", ended=True, ts=be.clock()))
         [after] = await be.close_desk.items()
     assert out.action == "monitor" and not after.on_bridge
+
+
+async def test_a_close_asked_on_the_bridge_puts_the_review_on_the_console_and_closes_nothing(make, system):  # noqa: F811
+    """MCP request_close: someone in the call asks MIVA to close it before the watcher's hold time is up. The card
+    opens on the SRE console; Monitor works at once, Close waits for the call to end (the meeting summary)."""
+    from miva_contracts.console import CloseReviewRequest
+    from miva_contracts.incident import BridgeRoster
+
+    async with make() as be:
+        iid = await lipsync_incident(be)
+        await be.rosters.put(BridgeRoster(incident_id=iid, session_id="s1", participants=["Asha"], ts=be.clock()))
+        req = CloseReviewRequest(requested_by="miva:meeting")
+        out = await be.close_desk.request(iid, req)
+        again = await be.close_desk.request(iid, req)
+        st = await be.store.get(iid)
+        [item] = await be.close_desk.items()
+        with pytest.raises(CloseRefused, match="still on the bridge"):
+            await be.close_desk.decide(iid, CloseDecision(action="close", details=item.details), "console:sre-1")
+        mon = await be.close_desk.decide(iid, CloseDecision(action="monitor", details=item.details), "console:sre-1")
+        unknown = await be.close_desk.request("INC-00000000", req)
+    assert out.outcome == "opened" and out.on_bridge and "Close unlocks when the call ends" in out.detail
+    assert again.outcome == "already_open" and st.status != IncidentStatus.CLOSED
+    assert st.close_review.status == "pending" and item.on_bridge and item.incident_id == iid
+    assert any("close asked on the bridge (miva:meeting)" in e.event for e in st.timeline)
+    assert mon.action == "monitor" and unknown.outcome == "unknown"

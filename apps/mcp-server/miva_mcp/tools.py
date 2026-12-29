@@ -310,6 +310,22 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
         target = incident or incident_id  # on a bridge the client sets incident_id to the bridge's incident
         return await call(t.RESUME_PLAN, incident_id, {"incident": target, "requested_by": f"miva:{agent}"})
 
+    @tool(
+        description="When a person on the bridge asks to close the incident: put the close review on the SRE "
+        "console, where the SRE closes it (incident + ticket, learned) or keeps it under monitoring. It closes "
+        "nothing itself. Returns opened / already_open / closed, whether Close waits for the call to end, and what "
+        "happens next."
+    )
+    async def request_close(
+        incident_id: IncidentId,
+        incident: Annotated[
+            str | None,
+            Field(pattern=r"^INC-[A-Za-z0-9-]{1,40}$", description="The incident; leave out on its own bridge."),
+        ] = None,
+    ) -> dict:
+        target = incident or incident_id  # on a bridge the client sets incident_id to the bridge's incident
+        return await call(t.REQUEST_CLOSE, incident_id, {"incident": target, "requested_by": f"miva:{agent}"})
+
     # ------------------------------------------------------------------------------- estate + agents (SRE)
     @tool(
         description="Status of the estate's components (simulated pods): per channel, system and side, with any "

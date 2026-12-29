@@ -34,6 +34,21 @@ def test_vad_segments_speech_with_hangover(at):
     assert abs((s.end - at(2.2)).total_seconds()) < 0.1
 
 
+def test_vad_splits_long_speech_at_a_breath_pause_and_caps_it_without_dropping_audio(at):
+    """Steady sound above the threshold (a fan, a shared video) once held one segment open 38 s, so the wake word in
+    it came 38 s late. After split_after the segment ends at the first breath-pause; at the max regardless."""
+    quiet = to_pcm(to_float(tone(220, 0.1)) * 0.05)  # ~26 dB under the speech, still above -45 dBFS
+    seg = VadSegmenter(EnergyVad(-45), split_after_ms=6_000, max_segment_ms=15_000)
+    audio = tone(220, 7.0) + quiet + tone(220, 40.0)
+    events = [e for c in chunks(audio, at(0)) for e in seg.feed(c)]
+    ends = [e.segment for e in events if isinstance(e, SegmentEnded)]
+    starts = [e.segment for e in events if isinstance(e, SegmentStarted)]
+    assert abs((ends[0].end - at(7.0)).total_seconds()) < 0.1, "split at the pause after 6 s"
+    assert all((s.end - s.start).total_seconds() <= 15.05 for s in ends)
+    assert len(ends) >= 3 and len(starts) == len(ends) + 1
+    assert all(b.start == a.end for a, b in zip(ends, starts[1:], strict=False)), "no gap: no audio is dropped"
+
+
 def test_vad_ignores_clicks_shorter_than_min_speech(at):
     seg = VadSegmenter(EnergyVad(-45), min_speech_ms=240)
     audio = silence(0.3) + tone(1000, 0.09) + silence(1.0)

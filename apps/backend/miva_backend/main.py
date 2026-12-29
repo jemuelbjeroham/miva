@@ -27,6 +27,7 @@ Endpoints
 - GET  /sre/close-reviews               -> incidents MIVA asks to close after a fix held, and those under monitoring
 - POST /sre/close-reviews/{id}          <- the SRE's Close (incident + ticket, learned) or Monitor, edited details
 - POST /incidents/{id}/close-via-miva   <- MCP close_incident (SRE console agent, approved on the console)
+- POST /incidents/{id}/close-review     <- MCP request_close (MIVA on the bridge): the close review card on the console
 - POST /incidents/{id}/execution/resume <- MCP resume_plan: ask again for the step whose approval expired / was rejected
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
@@ -124,6 +125,8 @@ from miva_contracts.console import (
     CloseIncidentRequest,
     CloseOutcome,
     CloseReviewItem,
+    CloseReviewRequest,
+    CloseReviewRequestOutcome,
     ConsoleEvent,
     DismissAllResult,
     MivaCloseRequest,
@@ -585,6 +588,13 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             raise HTTPException(404, "incident not found") from None
         except (CloseRefused, SummaryNotPending) as e:
             raise HTTPException(409, str(e)) from None
+
+    @app.post("/incidents/{incident_id}/close-review", dependencies=[Depends(service_token)])
+    async def request_close_review(
+        incident_id: str, body: CloseReviewRequest, request: Request
+    ) -> CloseReviewRequestOutcome:
+        """MCP `request_close` (MIVA on the bridge): opens the close review on the SRE console; closes nothing."""
+        return await be(request).close_desk.request(incident_id, body)
 
     @app.post("/incidents/{incident_id}/execution/resume", dependencies=[Depends(service_token)])
     async def resume_plan(incident_id: str, body: ResumePlanRequest, request: Request) -> ResumePlanOutcome:

@@ -29,6 +29,7 @@
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | UI → backend (close review) | HTTP `GET /sre/close-reviews`, `POST /sre/close-reviews/{id}` | `CloseReviewItem`, `CloseDecision` (close / monitor + the edited details; who = session), `CloseOutcome` |
 | MCP server → backend (close) | HTTP `POST /incidents/{id}/close-via-miva` + service token | `MivaCloseRequest` (MCP `close_incident`, SRE console agent, approved on the console; seat filled by code) |
+| MCP server → backend (close asked on the bridge) | HTTP `POST /incidents/{id}/close-review` + service token | `CloseReviewRequest` → `CloseReviewRequestOutcome` (MCP `request_close`, bridge agent only: opens the close review on the SRE console, closes nothing; who asked = the endpoint) |
 | MCP server → backend (ask again) | HTTP `POST /incidents/{id}/execution/resume` + service token | `ResumePlanRequest` → `ResumePlanOutcome` (MCP `resume_plan`, bridge + SRE console agents; who asked = the endpoint, filled by the MCP server) |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
@@ -39,7 +40,7 @@
 | UI → simulator | HTTP HLS `GET /live/{source}/index.m3u8` (hls.js; read-only, CORS) | the source's live low-res picture + sound; the selected tile is audible |
 | UI → backend (live view) | WS `/activity/stream`, HTTP `GET /activity`, `POST /sre/executor/approvals/{token}` | `ActivityItem` (per incident; an executor action carries its approval card); Approve / Reject (approver = the console seat) |
 | MCP server → backend | HTTP `/sre/reports`, `/handoff` + `MEET_BOT_TOKEN` | `IncidentReport` → `IncidentReportOutcome`; `HandoffRequest` → `HandoffResult` |
-| voice agent → backend | HTTP `GET /incidents/{id}/brief` + `MEET_BOT_TOKEN` | `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge, every wake) |
+| voice agent → backend | HTTP `GET /incidents/{id}/brief` + `MEET_BOT_TOKEN` | `IncidentLiveBrief`: plan, executor progress, approvals waiting (MIVA on the bridge: re-read every `conversation.brief_refresh_s` = 3 s; each change goes to Live as a code-built line while she is engaged) |
 | UI → voice agent | WS `/chat/{conversation_id \| new}` | `miva_contracts.chat` frames: message, close, plus the voice frames (context, transcript, ticket form, approval cards); `conversation` header with the stored turns |
 | UI → voice agent | WS `/voice/{session}` | PCM audio both ways + `miva_contracts.voice` frames: console context (selected source, wall channels, on-screen alarms), transcript, ticket form, Send / Cancel taps, ticket result. Seat from the transport |
 | voice agent → backend | HTTP `POST /context/pack` + `MEET_BOT_TOKEN` | `ContextRequest` (audience, the person's view, their message) → `ContextPack`: the context engine's sections for this reply |
@@ -296,7 +297,9 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
   its ticket closes, and the learning loop takes it in. Monitor: it stays open (mitigated) and watched, the edits are
   kept, the ticket says so; it is closed later from the console's "Under monitoring" bar or by asking MIVA (MCP
   `close_incident`, approved on the console). While MIVA is still on the bridge with no summary yet, Close waits
-  (the summary is written when she leaves, then reviewed in the same card). A relapse withdraws the question; the
+  (the summary is written when she leaves, then reviewed in the same card). Someone on the bridge can ask MIVA to
+  close it (MCP `request_close`, the meeting agent only): the same card opens on the SRE console at once, Monitor
+  works there now and Close after the call. A relapse withdraws the question; the
   next mitigation asks again. Closing an incident any way closes its ticket. Notices: GET /sre/triage, POST /sre/triage/{id} (who: the session), POST /sre/triage/dismiss-all
   (every open notice settled the way MIVA decided it: an ambiguous one takes its default, any other is dismissed),
   POST /sre/triage/{id}/revert (once: a dismissed notice opens again; an ambiguous one's same / new issue swap).

@@ -1,10 +1,15 @@
 """Conversation controller: the only component allowed to open Gemini Live.
 
-LISTENING: watch FINAL transcripts for the wake word. Zero Live calls. Partials are never trusted to wake:
+LISTENING: watch FINAL transcripts for the wake word (at the start of any sentence in them; long speech is split
+           into segments of at most ~6-15 s by the VAD, so a final comes soon). Zero Live calls.
+           Partials are never trusted to wake:
            the streaming transcriber (biased by its "MIVA" vocabulary) hallucinates "MIVA" at the start of
            interims and drops it from the final (seen live 2026-11-28). The final costs ~1 s but never lies.
 On wake  : in PARALLEL -> (a) assemble context, (b) connect Live. Then send context (+ latest keyframes),
            then the buffered audio from just before the wake word, then live meeting audio.
+Incident  : on an incident's bridge, each change to its live brief while ENGAGED (a step done, approval waiting,
+            mitigated) goes to Live as a short context line (code-built, never forces a reply; held while MIVA
+            speaks), so she never answers from what was true at wake.
 Screen    : each keyframe saved WHILE engaged (a share started or changed after the wake word) is sent to Live
             too, redacted like the wake-time ones, so MIVA sees the screen as it is now, not as it was at wake.
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
@@ -20,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -67,6 +72,7 @@ class ConversationController:
         toolbox: Toolbox | None = None,
         keyframes: Subscription[KeyframeSaved] | None = None,
         load_keyframe: Callable[[KeyframeRef], Awaitable[bytes]] | None = None,
+        incident_updates: AsyncIterator[str] | None = None,
     ) -> None:
         self.partials, self.utterances, self.audio, self.buffer = partials, utterances, audio, buffer
         self.wake, self.state, self.assembler, self.responder = wake, state, assembler, responder
@@ -75,7 +81,9 @@ class ConversationController:
         self.on_stop, self.on_reply = on_stop, on_reply
         self.toolbox: Toolbox = toolbox or NoTools()
         self.keyframes, self.load_keyframe = keyframes, load_keyframe
+        self.incident_updates = incident_updates
         self.frames_sent = 0
+        self.updates_sent = 0
         self._tool_tasks: set[asyncio.Task] = set()
         self.tool_calls: list[tuple[ToolCall, dict]] = []  # this session's calls and results (status/debug)
         self._reply: list[str] = []  # output transcription of the current MIVA turn
@@ -88,6 +96,9 @@ class ConversationController:
         self._old_segments: set[str] = set()  # speech already under way when MIVA started her reply
         self.wakes = 0
         self.live_connects = 0
+        self._woke_at: datetime | None = None  # when the wake word was detected (latency log)
+        self._wake_speech_ts: datetime | None = None  # when the wake utterance ended (or started)
+        self._first_reply_logged = True
 
     # ---- workers (run in parallel by the session supervisor) -------------------------------------------
     async def run_audio(self) -> None:
@@ -114,6 +125,27 @@ class ConversationController:
             self.frames_sent += 1
             log.info("keyframe sent to Live", extra={"keyframe_id": ev.ref.id, "sent": self.frames_sent})
 
+    async def run_incident_updates(self, hold_s: float = 15.0) -> None:
+        """Changes to the incident while MIVA is engaged go to the open Live session as context (no reply forced).
+        While LISTENING they are dropped: the next wake reads the whole brief, fresh."""
+        if self.incident_updates is None:
+            return
+        async for text in self.incident_updates:
+            waited = 0.0
+            while self._speaking and waited < hold_s:  # a context turn while she talks could cut her off
+                await self.clock.sleep(0.2)
+                waited += 0.2
+            session = self.session
+            if session is None:
+                continue
+            try:
+                await session.send_text(f"Update on this incident just now (MIVA's systems, data): {text}")
+            except Exception:  # noqa: BLE001 - a lost update must not end the conversation
+                log.warning("incident update not sent to Live", exc_info=True)
+                continue
+            self.updates_sent += 1
+            log.info("incident update sent to Live", extra={"update": text[:200], "sent": self.updates_sent})
+
     async def run_partials(self) -> None:
         async for p in self.partials:
             if self._reply_start is None:
@@ -135,7 +167,10 @@ class ConversationController:
                 await self.stop("spoken stop")
                 continue
             if self.state.state == ConvState.LISTENING and (m := self.wake.match(u.text)) is not None:
-                await self._on_wake(WakeTrigger(u.ts, u.speaker.display_name, m.query, u.end_ts))
+                ts = u.ts
+                if m.offset > 0 and u.end_ts is not None:  # "MIVA" opened a later sentence: start Live's audio there
+                    ts = u.ts + (u.end_ts - u.ts) * m.offset
+                await self._on_wake(WakeTrigger(ts, u.speaker.display_name, m.query, u.end_ts))
             elif self.state.state == ConvState.ENGAGED:
                 self.state.activity()
                 self._said.append(u.text)
@@ -154,6 +189,8 @@ class ConversationController:
     async def _on_wake(self, trigger: WakeTrigger) -> None:
         self.wakes += 1
         self.state.wake()
+        self._woke_at, self._first_reply_logged = self.clock.now(), False
+        self._wake_speech_ts = trigger.end_ts or trigger.ts
         self._said, self._live_heard = [trigger.query], []
         with (
             tracer.start_as_current_span("miva.wake", attributes={"query": trigger.query[:120]}),
@@ -206,6 +243,18 @@ class ConversationController:
                 if self._live_heard:
                     self._said.append("".join(self._live_heard))
                     self._live_heard = []
+            if ev.kind == "audio" and not self._first_reply_logged and self._woke_at is not None:
+                self._first_reply_logged = True
+                now = self.clock.now()
+                log.info(
+                    "first reply audio",
+                    extra={
+                        "since_wake_ms": round((now - self._woke_at).total_seconds() * 1000),
+                        "since_speech_ms": round((now - self._wake_speech_ts).total_seconds() * 1000)
+                        if self._wake_speech_ts
+                        else None,
+                    },
+                )
             if ev.kind == "audio":
                 self._speaking = True
                 await self.out.play(ev.pcm, self.output_rate)

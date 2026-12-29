@@ -501,6 +501,21 @@ class MivaCloseRequest(_Wire):
     note: Annotated[str | None, Field(max_length=600)] = None  # what the SRE said about the fix (their words)
 
 
+class CloseReviewRequest(_Wire):
+    """POST /incidents/{incident_id}/close-review (MCP `request_close`: MIVA on the bridge, when a person there asks
+    to close the incident): opens the close review card on the SRE console, where the SRE chooses Close or Monitor.
+    Nothing is closed here. `requested_by` is the calling agent's endpoint, filled by the MCP server."""
+
+    requested_by: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class CloseReviewRequestOutcome(_Wire):
+    incident_id: str
+    outcome: Literal["opened", "already_open", "closed", "unknown"]
+    on_bridge: bool = False  # Close waits until MIVA leaves the bridge and writes the meeting summary
+    detail: str = ""  # code-built: what happens next
+
+
 class ResumePlanRequest(_Wire):
     """POST /incidents/{incident_id}/execution/resume (MCP `resume_plan`: MIVA on the bridge or the SRE console agent,
     on a person's request): ask again for the step whose approval expired or was rejected. `requested_by` is the

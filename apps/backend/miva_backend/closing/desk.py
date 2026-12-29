@@ -15,6 +15,8 @@ decide(...)    the SRE's answer, from the session:
                summary is written when she leaves, and is reviewed in this card); Monitor does not.
 close_by_miva  MCP `close_incident` from the SRE console agent, after the person approved it on the console: closes
                with the details as they stand.
+request        MCP `request_close` from MIVA on the bridge (someone there asked to close it): opens the same close
+               review card on the SRE console (or says it is already there). Nothing is closed: the SRE decides.
 
 Who decided always comes from the transport (session / console seat), never from a body or a model.
 """
@@ -24,7 +26,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from miva_contracts import IncidentStatus
-from miva_contracts.console import CloseDecision, CloseOutcome, CloseReviewItem, MivaCloseRequest
+from miva_contracts.console import (
+    CloseDecision,
+    CloseOutcome,
+    CloseReviewItem,
+    CloseReviewRequest,
+    CloseReviewRequestOutcome,
+    MivaCloseRequest,
+)
 from miva_contracts.incident import CloseReviewSection, IncidentState, IncidentSummary
 from miva_observability import bind_context, get_logger
 
@@ -159,6 +168,40 @@ class CloseDesk:
             )  # fmt: skip
             log.info("close review opened", extra={"ticket_updated": commented, "steps": len(fix)})
             return section
+
+    async def request(self, incident_id: str, req: CloseReviewRequest) -> CloseReviewRequestOutcome:
+        """Someone on the bridge asked MIVA to close the incident: put the close review on the SRE console."""
+        with bind_context(incident_id=incident_id):
+            st = await self.store.get(incident_id)
+            if st is None:
+                return CloseReviewRequestOutcome(incident_id=incident_id, outcome="unknown", detail="no such incident")
+            if st.status == IncidentStatus.CLOSED:
+                return CloseReviewRequestOutcome(incident_id=incident_id, outcome="closed", detail="already closed")
+            bridge = incident_id in await self._on_bridge() and st.meeting_summary is None
+            wait = (" Close unlocks when the call ends and MIVA has written the meeting summary; Monitor works now."
+                    if bridge else "")  # fmt: skip
+            cr = st.close_review
+            if cr is not None and cr.status in ACTIVE:
+                return CloseReviewRequestOutcome(
+                    incident_id=incident_id, outcome="already_open", on_bridge=bridge,
+                    detail=f"the close review is already on the SRE console ({cr.status}).{wait}",
+                )  # fmt: skip
+            now = self.clock()
+            section = CloseReviewSection(
+                status="pending", draft=build_draft(st, now), fix=fix_lines(st), opened_at=now,
+                reviews=(cr.reviews + 1) if cr else 1,
+            )  # fmt: skip
+            await self._put(incident_id, section)
+            await self.store.add_timeline(incident_id, NAME, f"close asked on the bridge ({req.requested_by})")
+            await self.activity.note(
+                incident_id, "miva_system", "asked on the bridge to close: close review on the SRE console",
+                outcome="info", detail="the SRE chooses Close or Monitor",
+            )  # fmt: skip
+            log.info("close review requested", extra={"by": req.requested_by, "on_bridge": bridge})
+            return CloseReviewRequestOutcome(
+                incident_id=incident_id, outcome="opened", on_bridge=bridge,
+                detail=f"the close review is on the SRE console: the SRE chooses Close or Monitor there.{wait}",
+            )  # fmt: skip
 
     async def withdraw(self, st: IncidentState) -> None:
         cr = st.close_review

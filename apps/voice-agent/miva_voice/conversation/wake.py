@@ -1,5 +1,6 @@
-"""Wake-word check in code (no model). "MIVA" must START the utterance (optionally after hey/ok/okay), so
-"we asked miva yesterday" or a sentence on a shared screen never wakes it. Waking grants no approval rights."""
+"""Wake-word check in code (no model). "MIVA" must START a sentence of the utterance (optionally after hey/ok/okay):
+the first one, or one after . ! ? (a final may hold "the restart's done. MIVA, what's next?"), so "we asked miva
+yesterday" or a sentence on a shared screen never wakes it. Waking grants no approval rights."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ _PREFIX = r"(?:(?:hey|hi|ok|okay|so|um|uh)[\s,]+)?"
 class WakeMatch:
     word: str
     query: str  # what was said after the wake word (may be empty: "MIVA?")
+    offset: float = 0.0  # where the wake sentence starts, as a share of the utterance's text (0 = at its start)
 
 
 class WakeWordDetector:
@@ -21,10 +23,15 @@ class WakeWordDetector:
         self._re = re.compile(rf"^\s*{_PREFIX}(?P<w>{alts})(?:'s)?\b[\s,.:!?-]*(?P<q>.*)$", re.I | re.S)
 
     def match(self, text: str) -> WakeMatch | None:
-        m = self._re.match(text.strip().strip("\"'"))
-        if not m:
-            return None
-        return WakeMatch(m.group("w").lower(), m.group("q").strip())
+        t = text.strip().strip("\"'")
+        for start in (0, *(m.end() for m in _SENTENCE_END.finditer(t))):
+            m = self._re.match(t[start:].lstrip("\"'"))
+            if m:
+                return WakeMatch(m.group("w").lower(), m.group("q").strip(), start / len(t) if t else 0.0)
+        return None
+
+
+_SENTENCE_END = re.compile(r"[.!?]+[\"')]*\s+")
 
 
 STOP_WORDS = re.compile(r"^\s*(?:miva[\s,]+)?(stop|wait|hold on|abort|cancel that)\b", re.I)

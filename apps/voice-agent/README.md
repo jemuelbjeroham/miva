@@ -45,7 +45,8 @@ backoff). pHash / JPEG work runs in a thread pool.
 | Rule | Where |
 |---|---|
 | No Gemini Live connection while idle; connect on "MIVA…", close after the engaged window | `conversation/controller.py`, `state.py` |
-| Wake word must start the utterance (hey/ok prefixes allowed), checked on the final transcript only | `conversation/wake.py`, `conversation/controller.py` |
+| Wake word must start a sentence of the utterance (the first, or one after . ! ?; hey/ok prefixes allowed), checked on the final transcript only | `conversation/wake.py`, `conversation/controller.py` |
+| Long speech is split (`audio.vad_split_after_ms` 6 s at a breath-pause, `vad_max_segment_ms` 15 s), so its final (and the wake word) comes within seconds even over steady background sound; a transcriber stream dropped mid-speech reopens at once | `audio/vad.py`, `transcript/pipeline.py` |
 | One other person in the call and no highlight: speech is attributed to them at LOW trust | `diarization/attributor.py` |
 | A transcriber stream the server drops is reopened on the next speech | `transcript/pipeline.py` |
 | MIVA's replies (Live output transcription) are transcript lines with `source="miva"`, one per turn (`[interrupted]` if cut off); they never wake, stop or tag keyframes | `conversation/controller.py`, `application.py` |

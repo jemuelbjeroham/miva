@@ -285,6 +285,8 @@ class VoiceAgentApplication:
             frame_ms=a.frame_ms,
             min_speech_ms=a.vad_min_speech_ms,
             hangover_ms=a.vad_hangover_ms,
+            split_after_ms=a.vad_split_after_ms,
+            max_segment_ms=a.vad_max_segment_ms,
         )
         pipeline = TranscriptionPipeline(
             audio=bus.subscribe(AUDIO_MIX, 1024),
@@ -311,8 +313,9 @@ class VoiceAgentApplication:
             KeyframeSource(store, self.ports.redactor, k.send_latest_n),
             RosterSource(roster),
         ]
+        incident_source: IncidentSource | None = None
         if req.incident_id:  # the live incident: plan, executor progress, approvals waiting
-            incident_source = IncidentSource(self._briefs(), req.incident_id)
+            incident_source = IncidentSource(self._briefs(), req.incident_id, refresh_s=cv.brief_refresh_s)
             incident_source.warm()  # read it now: the first "MIVA, why this call?" must already have it
             sources.append(incident_source)
         assembler = ContextAssembler(sources, budget_ms=cv.context_budget_ms)
@@ -356,6 +359,7 @@ class VoiceAgentApplication:
             toolbox=toolbox,
             keyframes=bus.subscribe(KEYFRAME, 64),
             load_keyframe=lambda ref: store.load_for_export(ref, self.ports.redactor),
+            incident_updates=incident_source.changes() if incident_source else None,
         )
 
         speakers_sub, roster_sub = bus.subscribe(ACTIVE_SPEAKERS, 512), bus.subscribe(ROSTER)
@@ -373,6 +377,9 @@ class VoiceAgentApplication:
             "conversation.keyframes": controller.run_keyframes,  # the screen as it changes while engaged
             "conversation.tools": toolbox.specs,  # warm-up: fetch the tool list before the first wake
         }
+        if incident_source is not None:  # the brief kept fresh, and its changes told to MIVA while she is engaged
+            workers["conversation.incident"] = incident_source.run
+            workers["conversation.incident_updates"] = controller.run_incident_updates
         if report_sub is not None and req.incident_id:  # who is in the call -> the consoles' live bridges
             iid = req.incident_id
             workers["meet.roster_report"] = lambda: report_roster(
