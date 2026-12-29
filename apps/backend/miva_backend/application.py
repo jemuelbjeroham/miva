@@ -276,10 +276,11 @@ class BackendApp:
     def _activity_log(self) -> ActivityLog:
         if self.activity_override is not None:
             return self.activity_override
-        keep = self.cfg.activity.keep
-        if isinstance(self.store, RedisStateStore):  # every backend instance streams the same feed
-            return RedisActivityLog(self.store.r, prefix=self.cfg.state.key_prefix, keep=keep)
-        return MemoryActivityLog(keep)
+        keep, per = self.cfg.activity.keep, self.cfg.activity.per_incident
+        store = getattr(self.store, "inner", self.store)  # the durable store wraps the Redis one
+        if isinstance(store, RedisStateStore):  # every backend instance streams the same feed (survives restarts)
+            return RedisActivityLog(store.r, prefix=self.cfg.state.key_prefix, keep=keep, per_incident=per)
+        return MemoryActivityLog(keep, per)
 
     def _phone_events(self) -> PhoneEventStore:
         """What the phone events listener (its own process) recorded: read here, written there. Memory without Redis

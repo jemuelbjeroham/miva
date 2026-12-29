@@ -84,7 +84,7 @@ class HandoffDesk:
                 )
             await self.activity.note(
                 inc,
-                "Handoff",
+                "miva_system",
                 f"{req.requested_by} -> {NAMES[route.target]}",
                 detail=f"{route.source}: {route.row}",
             )

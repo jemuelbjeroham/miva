@@ -295,6 +295,21 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
         args = {"incident": incident, "requested_by": requested_by, "note": note}
         return await call(t.CLOSE_INCIDENT, incident_id, args)
 
+    @tool(
+        description="Ask again for the plan step whose approval expired or was rejected (e.g. the pod restart), "
+        "when a person asks for it: MIVA's executor continues the same plan from that step and a NEW approval card "
+        "appears on the SRE console. It does not approve or run the action itself. Returns started, or why not."
+    )
+    async def resume_plan(
+        incident_id: IncidentId,
+        incident: Annotated[
+            str | None,
+            Field(pattern=r"^INC-[A-Za-z0-9-]{1,40}$", description="The incident; leave out on its own bridge."),
+        ] = None,
+    ) -> dict:
+        target = incident or incident_id  # on a bridge the client sets incident_id to the bridge's incident
+        return await call(t.RESUME_PLAN, incident_id, {"incident": target, "requested_by": f"miva:{agent}"})
+
     # ------------------------------------------------------------------------------- estate + agents (SRE)
     @tool(
         description="Status of the estate's components (simulated pods): per channel, system and side, with any "

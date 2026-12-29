@@ -54,7 +54,7 @@ export const WIDGETS: Record<string, WidgetDef> = {
     subtitle: (c) => (c.activity ? "live, per incident" : "live"),
     description: "What each agent is doing on each incident, step by step, with the executor's approvals",
     defaultSpan: 5,
-    render: (c) => (c.activity ? <LiveActivity {...c.activity} now={c.now} /> : <Activity {...c} />),
+    render: (c) => (c.activity ? <LiveActivity {...c.activity} now={c.now} incidents={c.snap.incidents} /> : <Activity {...c} />),
   },
   calls: {
     name: "Phone calls",

@@ -14,7 +14,7 @@ from miva_contracts.call_audio import (
     TakenMessage,
 )
 from miva_contracts.caller import PhoneCallRequest, PhoneCallResult
-from miva_contracts.console import CloseOutcome, MivaCloseRequest
+from miva_contracts.console import CloseOutcome, MivaCloseRequest, ResumePlanOutcome, ResumePlanRequest
 from miva_contracts.events import CloudEvent, KafkaRelayStatus
 from miva_contracts.handoff import HandoffRequest, HandoffResult
 from miva_contracts.incident import IncidentReport, IncidentReportOutcome, TroubleshootAdvice
@@ -179,3 +179,4 @@ class OperatorDesk(Protocol):
     async def report_incident(self, report: IncidentReport) -> IncidentReportOutcome: ...
     async def handoff(self, req: HandoffRequest) -> HandoffResult: ...
     async def close_incident(self, incident_id: str, req: MivaCloseRequest) -> CloseOutcome: ...
+    async def resume_plan(self, incident_id: str, req: ResumePlanRequest) -> ResumePlanOutcome: ...

@@ -3,8 +3,11 @@
 Decided in layers, cheapest and surest first; code takes every decision:
 1. scope (code): open incidents on the alarm's channel, or whose T1 blast radius covers it, or whose suspect sits
    upstream / downstream of the alarm's suspect. A different side of the same channel is out of scope unless the
-   incident hits both paths. An incident whose ticket is closed in the ticket system is not a candidate.
+   incident hits both paths or T1 says the channel's backup is degraded (the other side IS that backup). An
+   incident whose ticket is closed in the ticket system is not a candidate.
 2. same component (code): T1 confidently points both at the same suspect -> duplicate (0.95).
+   redundant pair (code): the other side of a channel whose backup T1 calls degraded -> duplicate (0.9): one
+   outage of the channel, both of its paths (e.g. both playout pods down), never a second incident and bridge.
 3. cross-encoder (local, no network): the alarm vs each candidate's summary. >= `duplicate_at` -> duplicate;
    <= `new_below` (for every candidate) -> new.
 4. Jev, only in the band in between (two atomic judgments, triage/questions.py) -> duplicate / new / unsettled.
@@ -71,6 +74,16 @@ def _side(st: IncidentState) -> str | None:
     return det.signal.side.value if det and det.signal.side else None
 
 
+def pair_down(st: IncidentState, signal: Signal, sit: Situation | None) -> bool:
+    """The alarm is the other side of the incident's channel, and T1 (for either) says the backup is degraded: the
+    channel's two paths failing together are one outage."""
+    side, theirs = (signal.side.value if signal.side else None), _side(st)
+    if signal.channel != st.channel or not side or not theirs or side == theirs:
+        return False
+    both = bool(st.situation and len(st.situation.affected_paths) > 1)
+    return both or any(x is not None and x.redundancy == "backup_degraded" for x in (st.situation, sit))
+
+
 def in_scope(st: IncidentState, signal: Signal, sit: Situation | None) -> tuple[bool, str]:
     """Could this open incident be the alarm's fault at all? (code; topology-aware through T1)"""
     isit = st.situation
@@ -85,6 +98,8 @@ def in_scope(st: IncidentState, signal: Signal, sit: Situation | None) -> tuple[
     side, theirs = (signal.side.value if signal.side else None), _side(st)
     both_paths = bool(isit and len(isit.affected_paths) > 1)
     if side and theirs and side != theirs and not both_paths and not near:
+        if pair_down(st, signal, sit):
+            return True, f"side {side}: the backup of the incident's side {theirs}, degraded"
         return False, f"side {side} vs the incident's side {theirs}"
     return True, "same channel" if signal.channel == st.channel else "in its blast radius"
 
@@ -163,6 +178,12 @@ class DuplicateGate:
                     why = [f"T1 points both at {sit.suspected_component}"]
                     m = _match(st, 0.95, "same_component", why)
                     return Verdict("duplicate", 0.95, "same_component", m, [m], why)
+        for st in scoped:
+            if pair_down(st, signal, sit):
+                side = signal.side.value if signal.side else "?"
+                why = [f"side {side} of {st.channel} is the degraded backup of {st.incident_id}: one outage"]
+                m = _match(st, 0.9, "rules", why)
+                return Verdict("duplicate", 0.9, "rules", m, [m], why)
         scores = await self.matcher.scores(alarm_text(signal, sit), [incident_text(s) for s in scoped])
         ranked = sorted(zip(scores, scoped, strict=True), key=lambda x: -x[0])
         cands = [_match(st, sc, "cross_encoder", []) for sc, st in ranked[:5]]

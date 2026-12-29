@@ -14,7 +14,7 @@ import json
 import re
 from typing import Protocol
 
-from miva_contracts import JoinRequest, Severity
+from miva_contracts import IncidentStatus, JoinRequest, Severity
 from miva_contracts.incident import BridgeBrief, BridgeSection, IncidentState
 from miva_contracts.untrusted import fence_untrusted
 from miva_observability import get_logger
@@ -108,13 +108,36 @@ class MeetingManager:
             log.warning("bridge brief model failed; using template", extra={"incident_id": st.incident_id})
             return template_brief(st)
 
-    async def run(self, incident_id: str) -> BridgeSection:
+    async def _open_bridge_on_channel(self, st: IncidentState) -> tuple[str, BridgeSection] | None:
+        """Another open incident on this channel whose bridge is up (its Meet link)."""
+        if not st.channel:
+            return None
+        for other in await self.store.list_recent(200):
+            if other.incident_id == st.incident_id or other.channel != st.channel:
+                continue
+            if other.status == IncidentStatus.CLOSED or other.bridge is None:
+                continue
+            if other.bridge.status == "ready" and other.bridge.meet_url:
+                return other.incident_id, other.bridge
+        return None
+
+    async def run(self, incident_id: str, *, share: bool = True) -> BridgeSection:
+        """`share`: MIVA opened the incident on its own, so an open bridge on the same channel is used instead of a
+        second Meet. False when a person asked for this bridge (confirmed a new issue, or requested one)."""
         st = await self.store.get(incident_id)
         if st is None or st.detection is None:
             raise ValueError(f"incident {incident_id} has no detection yet")
         severity = st.severity.label if st.severity else Severity.SEV2
         team = st.detection.owning_team or self.policy.team_for(st.detection.fault_domain)
         invitees = self.policy.invitees(team, severity)
+        shared = await self._open_bridge_on_channel(st) if share else None
+        if shared is not None:  # one outage, one bridge: never a second Meet for the same channel
+            other, bridge = shared
+            section = bridge.model_copy(update={"invitees": invitees})
+            await self._put(incident_id, section)
+            await self.store.add_timeline(incident_id, NAME, f"sharing the bridge already open for {other}")
+            log.info("bridge shared", extra={"with": other})
+            return section
         section = BridgeSection(status="creating", invitees=invitees)
         await self._put(incident_id, section)
         log.info("creating bridge", extra={"team": team.value, "severity": severity.value, "invitees": len(invitees)})

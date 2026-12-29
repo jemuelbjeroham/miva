@@ -177,5 +177,9 @@ def test_the_roster_route_stores_it_and_tells_the_consoles(make_backend):
         body = {"incident_id": "INC-1", "session_id": "MEET-1", "participants": ["Asha"], "miva_state": "listening"}
         assert c.post("/meetings/roster", json=body).status_code == 204
         assert c.portal.call(be.rosters.all)["INC-1"].participants == ["Asha"]
-        assert [e.type for e in seen] == ["bridge"]
+        assert [e.type for e in seen] == ["bridge", "activity"]  # MIVA joined: one feed line
+        [joined] = c.portal.call(be.activity.log.recent, 10, "INC-1")
+        assert (joined.agent, joined.summary) == ("voice_agent", "meeting started: MIVA joined the bridge, listening")
+        assert c.post("/meetings/roster", json=body).status_code == 204  # a heartbeat: no new line
+        assert len(c.portal.call(be.activity.log.recent, 10, "INC-1")) == 1
         assert c.post("/meetings/roster", json={**body, "participants": ["x" * 500]}).status_code == 422

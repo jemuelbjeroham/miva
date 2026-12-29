@@ -27,6 +27,7 @@ Endpoints
 - GET  /sre/close-reviews               -> incidents MIVA asks to close after a fix held, and those under monitoring
 - POST /sre/close-reviews/{id}          <- the SRE's Close (incident + ticket, learned) or Monitor, edited details
 - POST /incidents/{id}/close-via-miva   <- MCP close_incident (SRE console agent, approved on the console)
+- POST /incidents/{id}/execution/resume <- MCP resume_plan: ask again for the step whose approval expired / was rejected
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
 Operator desk (MCP operator tools and the voice agent's console session; bearer MEET_BOT_TOKEN when set):
@@ -135,6 +136,8 @@ from miva_contracts.console import (
     PhoneEventFeed,
     PhoneEventFrame,
     PhoneOwnerDecision,
+    ResumePlanOutcome,
+    ResumePlanRequest,
     SourceDetail,
     SourceState,
     SourceStreamFrame,
@@ -510,8 +513,16 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     async def meeting_roster(body: BridgeRoster, request: Request) -> None:
         """Who is on the bridge now (voice agent): the consoles' live bridges refetch."""
         backend = be(request)
+        prior = (await backend.rosters.all()).get(body.incident_id)
         await backend.rosters.put(body)
         backend.bus.publish(ConsoleEvent(type="bridge", incident_id=body.incident_id, ts=body.ts))
+        joined = not body.ended and (prior is None or prior.session_id != body.session_id or prior.ended)
+        if joined:  # the feed says when MIVA is on the bridge, and when it leaves (not every heartbeat)
+            await backend.activity.note(
+                body.incident_id, "voice_agent", "meeting started: MIVA joined the bridge, listening", outcome="info"
+            )
+        elif body.ended and prior is not None and not prior.ended:
+            await backend.activity.note(body.incident_id, "voice_agent", "MIVA left the bridge", outcome="info")
         log.info("bridge roster", extra={"incident_id": body.incident_id, "participants": len(body.participants),
                                           "ended": body.ended, "miva_state": body.miva_state})  # fmt: skip
 
@@ -526,7 +537,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             log.warning("call event for an unknown incident", extra={"incident_id": iid})
             return
         outcome = {"reached": "ok", "acknowledged": "ok", "unreached": "failed", "failed": "failed"}
-        await backend.activity.note(iid, "Caller", body.message, outcome=outcome.get(body.call.state, "running"))
+        await backend.activity.note(iid, "caller_agent", body.message, outcome=outcome.get(body.call.state, "running"))
         log.info("call event", extra={"incident_id": iid, "call_id": body.call.call_id, "state": body.call.state})
 
     @app.post("/meetings/transcript", status_code=202, dependencies=[Depends(service_token)])
@@ -574,6 +585,17 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
             raise HTTPException(404, "incident not found") from None
         except (CloseRefused, SummaryNotPending) as e:
             raise HTTPException(409, str(e)) from None
+
+    @app.post("/incidents/{incident_id}/execution/resume", dependencies=[Depends(service_token)])
+    async def resume_plan(incident_id: str, body: ResumePlanRequest, request: Request) -> ResumePlanOutcome:
+        """MCP `resume_plan`: a person asked MIVA to ask again. The checks are in the controller (code); the action
+        itself still waits for a person's Approve on the SRE console (a new approval)."""
+        b = be(request)
+        outcome, detail = await b.controller.resume_plan(
+            incident_id, requested_by=body.requested_by, max_resumes=b.cfg.agents.max_resumes
+        )
+        log.info("resume plan", extra={"incident_id": incident_id, "outcome": outcome, "by": body.requested_by})
+        return ResumePlanOutcome(incident_id=incident_id, outcome=outcome, detail=detail)  # type: ignore[arg-type]
 
     @app.get("/sre/triage")
     async def triage_notices(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[TriageNotice]:
@@ -809,7 +831,7 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
     @app.get("/activity")
     async def activity(
         request: Request,
-        limit: Annotated[int, Query(ge=1, le=200)] = 60,
+        limit: Annotated[int, Query(ge=1, le=300)] = 60,
         incident_id: Annotated[str | None, Query(max_length=40)] = None,
     ) -> list[ActivityItem]:
         return await be(request).activity.log.recent(limit, incident_id)

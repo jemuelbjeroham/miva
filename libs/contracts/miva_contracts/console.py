@@ -501,6 +501,20 @@ class MivaCloseRequest(_Wire):
     note: Annotated[str | None, Field(max_length=600)] = None  # what the SRE said about the fix (their words)
 
 
+class ResumePlanRequest(_Wire):
+    """POST /incidents/{incident_id}/execution/resume (MCP `resume_plan`: MIVA on the bridge or the SRE console agent,
+    on a person's request): ask again for the step whose approval expired or was rejected. `requested_by` is the
+    calling agent's endpoint, filled by the MCP server, never by a model."""
+
+    requested_by: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class ResumePlanOutcome(_Wire):
+    incident_id: str
+    outcome: Literal["started", "running", "closed", "nothing_stopped", "limit", "unavailable", "unknown"]
+    detail: str = ""  # code-built: what happens next, or why not
+
+
 # ------------------------------------------------------------------ custom widgets
 class WidgetFilter(_Wire):
     severity: list[Severity] | None = None

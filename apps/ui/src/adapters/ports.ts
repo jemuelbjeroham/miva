@@ -148,6 +148,8 @@ export interface ConversationStore {
 export interface ActivityStream {
   /** The backlog first (oldest first), then each new item. */
   subscribe(onItem: (item: ActivityItem) => void, onStatus?: (status: LinkStatus) => void): Unsubscribe;
+  /** Every step kept for one incident (GET /activity?incident_id=), oldest first: its "earlier steps". */
+  history(incidentId: string): Promise<ActivityItem[]>;
   decide(token: string, approved: boolean): Promise<void>;
 }
 

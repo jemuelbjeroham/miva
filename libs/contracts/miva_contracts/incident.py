@@ -342,7 +342,8 @@ StepStatus = Literal[
     "done",  # ran, and the result looked as expected
     "unexpected",  # ran, but the result did not match what the plan expected (hand back to re-plan)
     "failed",  # the tool failed
-    "rejected",  # a person rejected it (or the approval expired): execution stops
+    "rejected",  # a person rejected it: execution stops
+    "expired",  # nobody decided before the approval ran out: execution stops (resume_plan asks again)
     "denied",  # the MCP dispatcher refused it (kill switch, limit, access): execution stops
     "manual",  # no tool, or the executor cannot run it: for a person on the bridge
     "skipped",  # not run because execution stopped before it
@@ -381,6 +382,7 @@ class ExecutionSection(_Strict):
     finished_at: datetime | None = None
     requested_by: str = "controller"  # controller (automatic) or a console seat (handoff)
     reason: Annotated[str | None, Field(max_length=600)] = None  # why it handed back / stopped (code-built)
+    resumes: int = 0  # times a person had MIVA ask again from the stopped step (MCP resume_plan; capped in config)
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -611,6 +613,7 @@ class IncidentLiveBrief(_Strict):
     findings: list[str] = Field(default_factory=list)  # no plan: what MIVA found so far
     not_found: list[str] = Field(default_factory=list)  # ...and what it could not find (documents, checks)
     execution: str | None = None  # ExecutionSection.status
+    execution_reason: str | None = None  # why it stopped / handed back (code-built), e.g. "the approval expired"
     current_step: int | None = None
     steps: list[BriefStep] = Field(default_factory=list)
     waiting_for_approval: list[str] = Field(default_factory=list)  # actions waiting for a person, as readbacks

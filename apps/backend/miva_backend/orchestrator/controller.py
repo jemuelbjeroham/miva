@@ -45,6 +45,7 @@ from miva_contracts.incident import (
     IncidentSummary,
     MeetingTranscript,
     RoutingVerdict,
+    Situation,
     SummarySection,
 )
 from miva_observability import bind_context, get_logger
@@ -90,17 +91,39 @@ AGENT_OF = {
     "caller_agent": "caller_agent",
 }
 
-# agent -> how MIVA's activity feed names it
-DISPLAY = {
-    "alert_notifier": "Alert",
-    "meeting_manager": "Meeting",
-    "troubleshooting_agent": "Troubleshooting",
-    "executor_agent": "Executor",
-    "summarizer": "Summarizer",
-    "caller_agent": "Caller",
-    "router_agent": "Router",
-    "scribe_agent": "Scribe",
+# MIVA's activity feed names each agent by its code name; what MIVA's own code decides (open, triage, merge,
+# approvals, close) is "miva_system".
+SYSTEM = "miva_system"
+DISPLAY: dict[str, str] = {}  # agent -> feed name, when it differs from the code name
+STARTING = {  # what the agent is doing when it starts (the feed's "running" line)
+    "alert_notifier": "alerting the SRE console",
+    "caller_agent": "calling the on-call ladder",
+    "meeting_manager": "opening the bridge",
+    "troubleshooting_agent": "looking for a plan: runbooks and past incidents",
+    "router_agent": "finding the team that owns the fault",
+    "summarizer": "drafting the incident summary",
+    "scribe_agent": "drafting the knowledge change",
 }
+
+
+def both_sides(before: Situation | None, now: Situation) -> Situation:
+    """An alarm from the other side of the channel joined the incident (the duplicate check's redundant pair): the
+    incident now covers both paths. T1's first localisation stays (where the outage started); the paths and
+    evidence add up, so later alarms from either side are in scope."""
+    if before is None or before.side is None or now.side is None or before.side == now.side:
+        return now
+    if before.channel != now.channel:
+        return now
+    paths = list(dict.fromkeys([*before.affected_paths, *now.affected_paths]))
+    note = f"side {now.side.value} also down ({now.suspected_component or 'unknown'}): both paths affected"
+    return before.model_copy(
+        update={
+            "affected_paths": paths,
+            "reasons": [*before.reasons, note][-12:],
+            "evidence_refs": list(dict.fromkeys([*before.evidence_refs, *now.evidence_refs]))[:20],
+            "alarm_ids": list(dict.fromkeys([*before.alarm_ids, *now.alarm_ids])),
+        }
+    )
 
 
 @dataclass(frozen=True)
@@ -197,8 +220,17 @@ class IncidentController:
     async def attach(self, incident_id: str, signal: Signal) -> None:
         """Fold a signal into an open incident as evidence (the caller holds the lock). A worse floor re-triages
         it (severity only goes up; never a second bridge or plan)."""
+        before = await self.store.get(incident_id)
+        det = before.detection if before else None
+        new_kind = det is None or signal.detector != det.rule_id or signal.side != det.signal.side
         retriage = await self._merge(incident_id, signal)
         await self._situate(incident_id, signal)
+        if new_kind:  # a repeat of the incident's own alarm is evidence, not news
+            side = f" side {signal.side.value}" if signal.side else ""
+            await self.activity.note(
+                incident_id, SYSTEM, f"attached a {signal.detector} alarm on {signal.channel or 'the estate'}{side}",
+                detail="severity re-checked" if retriage else None,
+            )  # fmt: skip
         log.info(
             "signal merged into open incident",
             extra={"incident_id": incident_id, "detector": signal.detector, "retriage": retriage},
@@ -227,7 +259,7 @@ class IncidentController:
         )  # fmt: skip
         await self._situate(st.incident_id, signal)
         await self.activity.note(
-            st.incident_id, "Controller", f"incident opened on {signal.channel or 'the estate'} ({signal.detector})"
+            st.incident_id, SYSTEM, f"opened the incident on {signal.channel or 'the estate'} ({signal.detector})"
         )
         if hold_bridge:
             await self.store.add_timeline(
@@ -313,7 +345,7 @@ class IncidentController:
 
         async def work() -> None:
             with bind_context(incident_id=incident_id):
-                await self._guard(incident_id, "meeting_manager", budget, lambda: meeting.run(incident_id))
+                await self._guard(incident_id, "meeting_manager", budget, lambda: meeting.run(incident_id, share=False))
 
         task = asyncio.create_task(work(), name=f"bridge-{incident_id}")
         self._tasks.add(task)
@@ -338,6 +370,46 @@ class IncidentController:
         task.add_done_callback(self._tasks.discard)
         log.info("on-call call started on request", extra={"incident_id": incident_id, "requested_by": requested_by})
         return task
+
+    async def resume_plan(self, incident_id: str, *, requested_by: str, max_resumes: int) -> tuple[str, str]:
+        """A person asked MIVA to ask again for the action whose approval expired (or was rejected): the executor
+        continues the same plan from that step with a NEW approval (MCP resume_plan). Code decides whether it may:
+        (outcome, detail), outcome = started | running | closed | nothing_stopped | limit | unavailable | unknown."""
+        if self.executor is None:
+            return "unavailable", "the executor is not running"
+        st = await self.store.get(incident_id)
+        if st is None:
+            return "unknown", f"no incident {incident_id}"
+        if st.status == IncidentStatus.CLOSED:
+            return "closed", f"{incident_id} is closed"
+        if incident_id in self._remediating:
+            return "running", "MIVA is already working the plan: approve or reject the waiting step on the SRE console"
+        ex, ts = st.execution, st.troubleshooting
+        stopped = next((r for r in ex.steps if r.status in ("expired", "rejected")), None) if ex else None
+        if ex is None or ex.status != "stopped" or stopped is None or ts is None or ts.revision != ex.plan_revision:
+            return "nothing_stopped", "no step is waiting to be asked again (the plan did not stop at an approval)"
+        if ex.resumes >= max_resumes:
+            return "limit", f"asked again {ex.resumes} times already: run the step by hand, or re-plan"
+        state = RemediationState(
+            incident_id=incident_id, start="execute", execute=True, resume=True,
+            max_replans=self.max_replans, requested_by=requested_by,
+        )  # fmt: skip
+        self._remediating.add(incident_id)
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                try:
+                    await self.remediation.ainvoke(state)
+                except Exception:
+                    log.exception("resumed remediation failed")
+                finally:
+                    self._remediating.discard(incident_id)
+
+        task = asyncio.create_task(work(), name=f"resume-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        log.info("plan resumed on request", extra={"incident_id": incident_id, "step": stopped.n, "by": requested_by})
+        return "started", f"asking again for step {stopped.n} ({stopped.tool}): approve it on the SRE console"
 
     async def start_execution(self, incident_id: str, *, requested_by: str) -> str:
         """A handoff asked the executor to run the incident's plan. Returns started | running | closed |
@@ -391,6 +463,8 @@ class IncidentController:
             return
         try:
             sit = await self.correlator.situate(signal, incident_id)
+            before = await self.store.get(incident_id)
+            sit = both_sides(before.situation if before else None, sit)
             await self.store.put_section(incident_id, "situation", sit, writer="correlator")
         except Exception:  # noqa: BLE001 - T1 is an aid: the incident flow goes on without it
             log.warning("correlation failed", exc_info=True)
@@ -634,7 +708,7 @@ class IncidentController:
         log.info("agent started", extra={"agent": name, "budget_s": budget_s})
         who = DISPLAY.get(name, name)
         if name != "executor_agent":  # the executor narrates its own steps
-            await self.activity.note(incident_id, who, "started", outcome="running")
+            await self.activity.note(incident_id, who, STARTING.get(name, "started"), outcome="running")
         status, error = "done", None
         try:
             result = await asyncio.wait_for(work(), budget_s)
@@ -657,9 +731,46 @@ class IncidentController:
         if status != "done":
             await self.store.add_timeline(incident_id, "controller", f"{name} {status}: {error}")
         if status != "done" or name != "executor_agent":
-            summary = "finished" if status == "done" else f"{status.replace('_', ' ')}: {error}"
+            summary = (
+                await self._did(incident_id, name, result)
+                if status == "done"
+                else (f"{status.replace('_', ' ')}: {error}")
+            )
             await self.activity.note(incident_id, who, summary, outcome="ok" if status == "done" else "failed")
         return f"{name}:{status}" if status != "done" else name
+
+    async def _did(self, incident_id: str, name: str, result: object) -> str:
+        """What the agent did, for the feed (code-built from the state it wrote; never model text)."""
+        st = await self.store.get(incident_id)
+        if st is None:
+            return "finished"
+        if name == "meeting_manager" and st.bridge is not None:
+            b = st.bridge
+            shared = next((e.event for e in reversed(st.timeline) if e.event.startswith("sharing the bridge")), None)
+            if b.status == "ready":
+                joining = "; MIVA joining" if b.miva_joined else ""
+                return shared or f"bridge created, {len(b.invitees)} invited{joining}"
+            return {"awaiting_approval": "bridge waiting for approval"}.get(b.status, f"bridge {b.status}: {b.error}")
+        if name == "troubleshooting_agent" and st.troubleshooting is not None:
+            ts = st.troubleshooting
+            if ts.status == "ready" and ts.plan is not None:
+                src = f" from {ts.plan.citations[0]}" if ts.plan.citations else ""
+                return f"created the plan: {len(ts.plan.steps)} steps{src} (confidence {ts.plan.confidence})"
+            if ts.status == "findings" and ts.findings is not None:
+                f = ts.findings
+                return f"no plan (not enough documents): {len(f.findings)} findings, {len(f.not_found)} not found"
+            return f"troubleshooting {ts.status}"
+        if name == "alert_notifier" and st.alert is not None:
+            a = st.alert
+            return f"alerted the SRE console ({a.level}{', with sound' if a.sound else ''})"
+        if name == "caller_agent":
+            detail = getattr(result, "detail", None)
+            return f"on-call call placed: {detail}"[:300] if detail else "on-call call placed"
+        if name == "router_agent" and st.detection is not None and st.detection.owning_team is not None:
+            return f"routed to {st.detection.owning_team.value}"
+        if name == "summarizer":
+            return "summary drafted: waiting for the SRE's review"
+        return "finished"
 
     async def _route(self, s: IncidentGraphState) -> dict:
         """Which team owns the incident, before the bridge and the call ladder read it. A domain the rule or a
@@ -745,7 +856,7 @@ class IncidentController:
         started = [DISPLAY.get(AGENT_OF[b], b) for b in branches]
         await self.activity.note(
             s.incident_id,
-            "Triage",
+            SYSTEM,
             f"rated {verdict.label.value} ({verdict.source}); starting {', '.join(started) or 'nothing'}",
             detail=verdict.row,
         )
@@ -833,7 +944,7 @@ class IncidentController:
             s.incident_id,
             "executor_agent",
             self.budgets.executor_s,
-            lambda: executor.run(s.incident_id, requested_by=s.requested_by),
+            lambda: executor.run(s.incident_id, requested_by=s.requested_by, resume=s.resume),
         )
         st = await self.store.get(s.incident_id)
         ex = st.execution if st else None

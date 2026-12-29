@@ -197,7 +197,7 @@ async def test_bridge_still_working_is_creating(make, monkeypatch):
         gate = asyncio.Event()
         run = be.controller.meeting.run
 
-        async def slow(incident_id):
+        async def slow(incident_id, **_kw):
             await gate.wait()
             return await run(incident_id)
 

@@ -54,6 +54,7 @@ def incident_brief(st: IncidentState, recent: int = 8, invited: list[str] | None
         findings=list(ts.findings.findings) if ts and ts.findings else [],
         not_found=list(ts.findings.not_found) if ts and ts.findings else [],
         execution=ex.status if ex else None,
+        execution_reason=ex.reason if ex and ex.status in ("stopped", "handed_back", "failed") else None,
         current_step=ex.current if ex else None,
         steps=steps,
         waiting_for_approval=waiting,
@@ -94,4 +95,5 @@ def progress(st: IncidentState) -> str | None:
         state = cur.status.replace("_", " ") if cur else "running"
         return f"{head}: executor on step {ex.current}, {state}"
     counts = ", ".join(f"{n} {k}" for k, n in sorted(ex.counts().items()))
-    return f"{head}: executor {ex.status.replace('_', ' ')} ({counts})"
+    why = f"; {ex.reason}" if ex.status == "stopped" and ex.reason else ""
+    return f"{head}: executor {ex.status.replace('_', ' ')} ({counts}){why}"[:400]

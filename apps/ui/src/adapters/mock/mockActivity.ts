@@ -28,20 +28,22 @@ function script(now: number): Draft[] {
     ...more,
   });
   return [
-    a("INC-2041", "Controller", "incident opened on CH-04 (source_feed_loss)", "info"),
-    a("INC-2041", "Triage", "rated SEV1 (jev); starting Alert, Meeting, Troubleshooting", "info", { detail: "on_air_now" }),
-    a("INC-2038", "Controller", "incident opened on CH-02 (sre_report)", "info"),
-    a("INC-2041", "Troubleshooting", "started", "running"),
-    a("INC-2041", "Meeting", "finished", "ok"),
-    a("INC-2038", "Triage", "rated SEV3 (jev); starting Troubleshooting", "info", { detail: "redundancy_lost" }),
-    a("INC-2041", "Troubleshooting", "finished", "ok"),
-    a("INC-2041", "Executor", "running the plan: 3 steps", "running"),
-    a("INC-2041", "Executor", "step 1: Check the playout pods on CH-04", "running", { tool: "check_pod_status", step: 1, detail: "channel=CH-04" }),
-    a("INC-2041", "Executor", "step 1: check_pod_status done", "ok", { tool: "check_pod_status", step: 1, detail: "playout A hung, B running" }),
-    a("INC-2041", "Executor", "step 2: for a person: confirm B is clean on the multiviewer", "info", { step: 2 }),
-    a("INC-2038", "Troubleshooting", "started", "running"),
-    a("INC-2041", "Executor", "step 3: Restart the playout pod on side A", "running", { tool: "restart_pod", step: 3, detail: "channel=CH-04, system=playout" }),
-    a("INC-2041", "Executor", "step 3: waiting for approval to run restart_pod", "pending_approval", {
+    a("INC-2041", "miva_system", "opened the incident on CH-04 (source_feed_loss)", "info"),
+    a("INC-2041", "miva_system", "rated SEV1 (jev); starting alert_notifier, meeting_manager, troubleshooting_agent", "info", { detail: "on_air_now" }),
+    a("INC-2038", "miva_system", "opened the incident on CH-02 (sre_report)", "info"),
+    a("INC-2041", "alert_notifier", "alerted the SRE console (critical, with sound)", "ok"),
+    a("INC-2041", "troubleshooting_agent", "looking for a plan: runbooks and past incidents", "running"),
+    a("INC-2041", "meeting_manager", "bridge created, 3 invited; MIVA joining", "ok"),
+    a("INC-2041", "voice_agent", "meeting started: MIVA joined the bridge, listening", "info"),
+    a("INC-2038", "miva_system", "rated SEV3 (jev); starting troubleshooting_agent", "info", { detail: "redundancy_lost" }),
+    a("INC-2041", "troubleshooting_agent", "created the plan: 3 steps from RB-PLAYOUT-002 (confidence high)", "ok"),
+    a("INC-2041", "executor_agent", "running the plan: 3 steps", "running"),
+    a("INC-2041", "executor_agent", "step 1: Check the playout pods on CH-04", "running", { tool: "check_pod_status", step: 1, detail: "channel=CH-04" }),
+    a("INC-2041", "executor_agent", "step 1: check_pod_status done", "ok", { tool: "check_pod_status", step: 1, detail: "playout A hung, B running" }),
+    a("INC-2041", "executor_agent", "step 2: for a person: confirm B is clean on the multiviewer", "info", { step: 2 }),
+    a("INC-2038", "troubleshooting_agent", "looking for a plan: runbooks and past incidents", "running"),
+    a("INC-2041", "executor_agent", "step 3: Restart the playout pod on side A", "running", { tool: "restart_pod", step: 3, detail: "channel=CH-04, system=playout" }),
+    a("INC-2041", "miva_system", "awaiting approval: restart_pod (step 3) on the SRE console", "pending_approval", {
       tool: "restart_pod",
       step: 3,
       detail: "Run restart_pod (channel=CH-04, system=playout)?",
@@ -97,12 +99,16 @@ export class MockActivity implements ActivityStream {
     };
   }
 
+  async history(incidentId: string): Promise<ActivityItem[]> {
+    return this.items.filter((i) => i.incident_id === incidentId);
+  }
+
   async decide(token: string, approved: boolean): Promise<void> {
     const pending = this.items.find((i) => i.approval?.token === token && !this.items.some((j) => j.resolves === i.id));
     if (!pending) throw new Error("no executor action is waiting on that approval");
     this.push({
       incident_id: pending.incident_id,
-      agent: "Executor",
+      agent: "executor_agent",
       summary: `step ${pending.step}: ${pending.tool} ${approved ? "done" : "rejected"}`,
       outcome: approved ? "ok" : "rejected",
       tool: pending.tool,
@@ -112,7 +118,7 @@ export class MockActivity implements ActivityStream {
     });
     this.push({
       incident_id: pending.incident_id,
-      agent: "Executor",
+      agent: "executor_agent",
       summary: approved ? "plan run finished" : `stopped: step ${pending.step} (${pending.tool}) was rejected`,
       outcome: approved ? "ok" : "denied",
       tool: null,

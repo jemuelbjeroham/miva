@@ -187,6 +187,30 @@ async def test_another_side_or_a_closed_ticket_is_not_a_match(make, system):
     assert any("is closed" in r for n in notes for r in n.reasons)
 
 
+async def test_both_sides_of_a_degraded_channel_are_one_incident_and_one_bridge(make):
+    """pod-crash-both: side A goes down (backup degraded), then side B, the backup itself. One outage: the side-B
+    alarm is attached in code (no text matcher), the incident covers both paths, and only one bridge opens."""
+    from miva_contracts.incident import Situation
+
+    async with make() as be:
+        a = await be.controller.on_detection(alarm("CH-04 off air", rule="channel_off_air", on_air=True))
+        await settle(be)
+        sit = Situation(status="localised", channel="CH-04", side=Side.A, suspected_component="playout-ch04-a",
+                        affected_paths=["path-ch-04-a"], redundancy="backup_degraded", confident=True,
+                        confidence=0.85)  # fmt: skip
+        await be.store.put_section(a.incident_id, "situation", sit, writer="correlator")
+        b = await be.controller.on_detection(
+            alarm("CH-04 side B: error burst on playout", rule="error_burst", side="B", on_air=True)
+        )
+        await settle(be)
+        notes = [n for n in await be.notices.store.recent() if n.kind != "opened"]
+        meetings = [c for c in be.meeting.tools.calls if c[0] == "meeting_create"]
+        open_ids = {s.incident_id for s in await be.store.list_recent(20) if s.status.value != "closed"}
+    assert b.incident_id == a.incident_id and b.merged
+    assert open_ids == {a.incident_id} and len(meetings) == 1
+    assert any("degraded backup" in r for n in notes for r in n.reasons)
+
+
 async def test_decisions_are_checked(make):
     from miva_backend.triage.desk import TriageError
 
@@ -282,3 +306,18 @@ def test_dismiss_all_revert_and_history_routes(make):
         assert [x["kind"] for x in hist] == ["triage_revert", "triage_decision"]
         assert hist[1]["reverted_at"] and hist[1]["revertible"] is False
         assert c.post(f"/sre/triage/{notice_id}/revert").status_code == 409  # it is open again: nothing to undo
+
+
+def test_the_other_side_joining_keeps_the_first_localisation_and_adds_its_path():
+    from miva_backend.orchestrator.controller import both_sides
+    from miva_contracts.incident import Situation
+
+    a = Situation(status="localised", channel="CH-04", side=Side.A, suspected_component="playout-ch04-a",
+                  affected_paths=["path-ch-04-a"], redundancy="backup_degraded")  # fmt: skip
+    b = a.model_copy(
+        update={"side": Side.B, "suspected_component": "playout-ch04-b", "affected_paths": ["path-ch-04-b"]}
+    )
+    merged = both_sides(a, b)
+    assert merged.suspected_component == "playout-ch04-a" and merged.side == Side.A
+    assert merged.affected_paths == ["path-ch-04-a", "path-ch-04-b"]
+    assert both_sides(a, a) == a and both_sides(None, b) == b

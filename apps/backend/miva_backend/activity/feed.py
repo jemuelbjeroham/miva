@@ -5,7 +5,9 @@ plan step: running, waiting for approval, done, failed) and the handoff desk. Ev
 built from ids and facts; `detail` may quote tool output (UNTRUSTED, rendered as text).
 
 `RedisActivityLog` keeps the newest `keep` items in a list and publishes each new one, so every backend instance
-streams the same feed; `MemoryActivityLog` is the same contract in one process (tests, offline dev).
+streams the same feed, plus each incident's own list (`per_incident` newest, for the console's "earlier steps":
+an incident's whole story even when other incidents filled the shared list); `MemoryActivityLog` is the same
+contract in one process (tests, offline dev).
 """
 
 from __future__ import annotations
@@ -32,18 +34,23 @@ class ActivityLog(Protocol):
 
 
 class MemoryActivityLog:
-    def __init__(self, keep: int = 500) -> None:
+    def __init__(self, keep: int = 500, per_incident: int = 300) -> None:
         self._items: deque[ActivityItem] = deque(maxlen=keep)
+        self._by: dict[str, deque[ActivityItem]] = {}
+        self.per_incident = per_incident
         self._subs: set[asyncio.Queue[ActivityItem]] = set()
 
     async def append(self, item: ActivityItem) -> None:
         self._items.append(item)
+        if item.incident_id:
+            self._by.setdefault(item.incident_id, deque(maxlen=self.per_incident)).append(item)
         for q in list(self._subs):
             q.put_nowait(item)
 
     async def recent(self, limit: int, incident_id: str | None = None) -> list[ActivityItem]:
-        items = [i for i in reversed(self._items) if incident_id is None or i.incident_id == incident_id]
-        return items[:limit]
+        if incident_id is not None:
+            return list(reversed(self._by.get(incident_id, ())))[:limit]
+        return list(reversed(self._items))[:limit]
 
     async def follow(self) -> AsyncIterator[ActivityItem]:
         q: asyncio.Queue[ActivityItem] = asyncio.Queue()
@@ -59,24 +66,36 @@ class MemoryActivityLog:
 
 
 class RedisActivityLog:
-    """miva:activity (list, newest first, capped) + miva:activity:new (pub/sub)."""
+    """miva:activity (list, newest first, capped) + miva:activity:inc:<id> (each incident's own, capped, expiring) +
+    miva:activity:new (pub/sub)."""
 
-    def __init__(self, client, *, prefix: str = "miva", keep: int = 500) -> None:
+    def __init__(
+        self, client, *, prefix: str = "miva", keep: int = 500, per_incident: int = 300, ttl_s: int = 7 * 86400
+    ) -> None:
         self.r, self.key, self.keep = client, f"{prefix}:activity", keep
+        self.per_incident, self.ttl_s = per_incident, ttl_s
         self.channel = f"{prefix}:activity:new"
+
+    def _inc_key(self, incident_id: str) -> str:
+        return f"{self.key}:inc:{incident_id}"
 
     async def append(self, item: ActivityItem) -> None:
         data = item.model_dump_json()
         async with self.r.pipeline(transaction=True) as pipe:
             pipe.lpush(self.key, data)
             pipe.ltrim(self.key, 0, self.keep - 1)
+            if item.incident_id:
+                k = self._inc_key(item.incident_id)
+                pipe.lpush(k, data)
+                pipe.ltrim(k, 0, self.per_incident - 1)
+                pipe.expire(k, self.ttl_s)
             await pipe.execute()
         await self.r.publish(self.channel, data)
 
     async def recent(self, limit: int, incident_id: str | None = None) -> list[ActivityItem]:
-        raw = await self.r.lrange(self.key, 0, self.keep - 1 if incident_id else limit - 1)
-        items = [ActivityItem.model_validate_json(x) for x in raw]
-        return [i for i in items if incident_id is None or i.incident_id == incident_id][:limit]
+        key = self._inc_key(incident_id) if incident_id else self.key
+        raw = await self.r.lrange(key, 0, limit - 1)
+        return [ActivityItem.model_validate_json(x) for x in raw]
 
     async def follow(self) -> AsyncIterator[ActivityItem]:
         pubsub = self.r.pubsub()

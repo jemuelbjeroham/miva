@@ -162,7 +162,9 @@ async def test_sev1_runs_the_plan_reads_at_once_and_the_action_after_approval(ma
     waiting = [i for i in feed if i.outcome == "pending_approval"]
     assert len(waiting) == 1 and waiting[0].approval.token == "tok-1" and waiting[0].step == 3
     assert any(i.resolves == waiting[0].id and i.outcome == "ok" for i in feed), "the card is settled in the feed"
-    assert {"Triage", "Troubleshooting", "Executor"} <= {i.agent for i in feed}
+    assert {"miva_system", "troubleshooting_agent", "executor_agent"} <= {i.agent for i in feed}
+    assert any(i.summary.startswith("created the plan:") for i in feed if i.agent == "troubleshooting_agent")
+    assert any(i.summary.startswith("awaiting approval: restart_pod") for i in feed if i.agent == "miva_system")
 
 
 async def test_a_rejected_action_stops_the_run_without_a_replan(make_backend):
@@ -192,9 +194,40 @@ async def test_an_approval_nobody_decides_expires_and_stops(make_backend, cfg):
         inc = await open_sev1(be)
         await be.controller.drain()
         st = await be.store.get(inc)
-    assert st.execution.status == "stopped" and st.execution.steps[2].status == "rejected"
+    assert st.execution.status == "stopped" and st.execution.steps[2].status == "expired"
     assert "expired" in st.execution.reason
     assert not be.waiters.known("tok-1")
+
+
+async def test_resume_plan_asks_again_from_the_expired_step_with_a_new_approval(make_backend, cfg):
+    """MCP resume_plan: the steps before the expired one keep their results (not run again); the expired step asks
+    for a NEW approval; code refuses when nothing stopped, and after max_resumes."""
+    cfg.agents.approval_wait_s = 0.05
+    tokens = iter(["tok-1", "tok-2", "tok-3"])
+    tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": lambda a: pending(next(tokens))(a)})
+    async with make_backend(llms=llms(), executor_tools=tools, approvals=FakeGateway()) as be:
+        inc = await open_sev1(be)
+        await be.controller.drain()
+        before = [c[0] for c in tools.calls]
+        out, detail = await be.controller.resume_plan(inc, requested_by="miva:meeting", max_resumes=1)
+        await be.controller.drain()
+        st = await be.store.get(inc)
+        again, _ = await be.controller.resume_plan(inc, requested_by="miva:meeting", max_resumes=1)
+        unknown, _ = await be.controller.resume_plan("INC-nope", requested_by="miva:sre", max_resumes=3)
+    assert out == "started" and "step 3" in detail
+    after = [c[0] for c in tools.calls][len(before) :]
+    assert after == ["restart_pod"], "only the expired step runs again; the checks before it keep their results"
+    assert [r.status for r in st.execution.steps] == ["done", "manual", "expired"]
+    assert st.execution.steps[2].approval_token == "tok-2" and st.execution.resumes == 1
+    assert again == "limit" and unknown == "unknown"
+
+
+async def test_resume_plan_refuses_when_no_step_waits_to_be_asked_again(make_backend, cfg):
+    async with make_backend(llms=llms(), executor_tools=FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok})) as be:
+        inc = await open_sev1(be)
+        await be.controller.drain()
+        out, detail = await be.controller.resume_plan(inc, requested_by="miva:sre", max_resumes=3)
+    assert out == "nothing_stopped" and "did not stop at an approval" in detail
 
 
 async def test_a_failed_step_hands_back_and_the_plan_is_revised_once(make_backend):

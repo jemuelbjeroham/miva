@@ -101,6 +101,7 @@ class RemediationState(BaseModel):
     max_replans: int = 1
     replans: int = 0
     requested_by: str = "controller"
+    resume: bool = False  # continue the stopped run from the step whose approval expired / was rejected
     plan_ready: bool = False  # set by plan / replan
     outcome: str | None = None  # the executor's final status (ExecutionSection.status)
     trail: Annotated[list[str], operator.add] = Field(default_factory=list)

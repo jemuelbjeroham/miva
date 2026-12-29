@@ -35,6 +35,11 @@ export class WsActivity implements ActivityStream {
     );
   }
 
+  async history(incidentId: string): Promise<ActivityItem[]> {
+    const newest = await this.http.get<ActivityItem[]>(`/activity?incident_id=${encodeURIComponent(incidentId)}&limit=300`);
+    return [...newest].reverse();
+  }
+
   async decide(token: string, approved: boolean): Promise<void> {
     await this.http.post(`/sre/executor/approvals/${encodeURIComponent(token)}`, { approved });
   }

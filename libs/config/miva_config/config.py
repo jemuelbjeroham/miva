@@ -239,8 +239,9 @@ class AgentSettings(BaseModel):
     # remediation: troubleshooting plan -> executor runs it step by step via MCP (agent "executor") -> re-plan
     execute_plans: bool = True  # the controller hands a ready plan to the executor (per severity.yaml `execute`)
     executor_timeout_s: float = 1200.0  # whole run, approvals included (each action waits for a person)
-    approval_wait_s: float = 150.0  # the longest the executor waits for one Approve / Reject (token TTL wins)
+    approval_wait_s: float = 330.0  # the longest the executor waits for one Approve / Reject (token TTL wins)
     max_replans: int = 1  # times the executor may hand back to the troubleshooting agent per incident flow
+    max_resumes: int = 3  # times a person may have MIVA ask again for a step whose approval expired / was rejected
     step_output_chars: int = 600  # tool output kept per step (shared state + the step check)
 
 
@@ -248,6 +249,7 @@ class ActivitySettings(BaseModel):
     """The SRE console's live MIVA activity (WS /activity/stream): what each agent does, per incident."""
 
     keep: int = 500  # newest items kept (Redis list / memory)
+    per_incident: int = 300  # newest items kept for each incident (its "earlier steps" on the console)
     backlog: int = 60  # items sent first when a console connects
 
 
@@ -746,7 +748,7 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- Safety (enforced in the MCP server)
     agent_actions_enabled: bool = True  # kill switch default
-    approval_token_ttl_seconds: int = 120  # a person approves on a console: give them time
+    approval_token_ttl_seconds: int = 300  # a person approves on a console, often while talking on the bridge
     max_actions_per_incident: int = 10
     policy_dir: Path = REPO_ROOT / "policies"
     # The untracked real-people file (people.py). None = people.local.yaml next to people.yaml; GKE points it at the

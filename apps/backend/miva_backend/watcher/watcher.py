@@ -166,6 +166,9 @@ class IncidentWatcher:
         self._note(w, f"{now:%H:%M:%S} healthy for {held} s: mitigated")
         await self.store.set_status(iid, IncidentStatus.MITIGATED)
         await self.store.add_timeline(iid, NAME, f"healthy for {held} s: mitigated (a person still closes it)")
+        await self.controller.activity.note(
+            iid, "miva_system", f"channel healthy for {held} s: mitigated", outcome="ok"
+        )
         await self._notice(st, "mitigated", f"{st.channel or iid} looks healthy again: {iid} mitigated",
                            [f"every check in its scope healthy for {held} s"])  # fmt: skip
         if self.closing is not None:  # the fix goes to the ticket and the SRE is asked to close or keep monitoring
@@ -187,6 +190,9 @@ class IncidentWatcher:
         self._note(w, f"{now:%H:%M:%S} unhealthy again: relapse {w.relapses}")
         await self.store.set_status(iid, back)
         await self.store.add_timeline(iid, NAME, f"unhealthy again after mitigation (relapse {w.relapses})")
+        await self.controller.activity.note(
+            iid, "miva_system", f"the fault came back after mitigation (relapse {w.relapses})", outcome="failed"
+        )
         reasons = ["a check in its scope is failing again"]
         if w.replans_requested < MAX_REPLANS and await self.controller.retry_remediation(iid, "the fault came back"):
             w.replans_requested += 1

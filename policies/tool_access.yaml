@@ -19,6 +19,7 @@ agents:
       - meet_end
       - check_logs_of_channel
       - ticket_search
+      - resume_plan  # ask again for a step whose approval expired (the approval itself stays on the SRE console)
   operator:
     description: "MIVA on the operator console's push-to-talk"
     tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge, search_past_incidents, search_documents]
@@ -52,6 +53,7 @@ agents:
       - meet_end
       - restart_pod
       - close_incident  # closes an incident the SRE asked about (approved on the console)
+      - resume_plan  # ask again for a step whose approval expired / was rejected
       # miva-phone-mcp (/phone/agents/sre/mcp): only what the owner asked the SRE console agents to have: look a
       # contact's number up, call someone (MIVA's caller agent delivers the message), hang up; the phone controls
       # (2026-12-11): the Bluetooth link and MIVA's auto-answer switch. Every action approved.

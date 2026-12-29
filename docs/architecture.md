@@ -29,6 +29,7 @@
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | UI → backend (close review) | HTTP `GET /sre/close-reviews`, `POST /sre/close-reviews/{id}` | `CloseReviewItem`, `CloseDecision` (close / monitor + the edited details; who = session), `CloseOutcome` |
 | MCP server → backend (close) | HTTP `POST /incidents/{id}/close-via-miva` + service token | `MivaCloseRequest` (MCP `close_incident`, SRE console agent, approved on the console; seat filled by code) |
+| MCP server → backend (ask again) | HTTP `POST /incidents/{id}/execution/resume` + service token | `ResumePlanRequest` → `ResumePlanOutcome` (MCP `resume_plan`, bridge + SRE console agents; who asked = the endpoint, filled by the MCP server) |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
 | voice agent → backend | HTTP `GET /incidents/{id}/state?since=` | live incident state for MIVA on the bridge |
 | backend → UI, voice agent | WS `/events` | `ConsoleEvent` (refetch hint), `AlertEvent` (SEV1 critical / SEV2 warning) |
@@ -167,12 +168,19 @@ plan (troubleshooting agent: logs + runbooks + reviewed past incidents → check
         rejected / expired / denied → stopped (a person or a guardrail said no: no re-plan)
         tool failed / result not as the plan expected → handed back
   └▶ replan (troubleshooting agent, with what already ran) → execute ...   at most `agents.max_replans` times
+  ask again (MCP `resume_plan`, a person's request on the bridge or the SRE console) → execute from the step that
+        expired / was rejected: the steps before it keep their results, a NEW approval is asked (the old token is
+        never reused). Code checks it: same plan revision, not closed, not already running, ≤ `agents.max_resumes`.
 ```
 Each agent writes only its own section of the incident state in Redis (`execution` belongs to the executor): every
 step is a state write, so the consoles, MIVA on the bridge (`GET /incidents/{id}/brief` on every wake) and the
-other agents see what is being done. Every agent start / finish and every executor step also goes to MIVA's
-activity feed (`WS /activity/stream`): the SRE console's live view, per incident, with Approve / Reject on the
-executor's actions. Nodes are injected, so each agent also runs standalone.
+other agents see what is being done. Every agent start / finish (what it did, from the state it wrote: "created the
+plan: 6 steps from RB-PLAYOUT-002"), every executor step, MIVA joining / leaving the bridge (`voice_agent`) and
+MIVA's own decisions (`miva_system`: opened, rated, attached an alarm, awaiting / expired approvals, mitigated,
+closed) also go to MIVA's activity feed (`WS /activity/stream`, Redis `miva:activity` + each incident's own list
+`miva:activity:inc:<id>`): the SRE console's live view of the active incidents (a closed one leaves it), each item
+named by the agent's code name, with Approve / Reject on the executor's actions and the incident's whole story
+behind "N earlier steps" (`GET /activity?incident_id=`). Nodes are injected, so each agent also runs standalone.
 
 **SRE console → incident:** `report_incident` (SRE voice / chat; MCP, SRE console approval) → `POST /sre/reports`
 → `Signal` (detector `sre_report`) → the same controller and Jev severity as a detected anomaly; on a channel with
@@ -259,8 +267,11 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
 ## Duplicate check and incident watcher
 - **Duplicate check** (`triage/`, detector alarms only; operator / SRE reports keep their own join): the same rule
   repeating on the channel is attached silently. Otherwise T1 looks (no episode written) and the gate compares
-  the alarm with the open incidents in scope (same channel and side, or T1's blast radius; an incident whose
-  ticket is closed in the ticket system is not a candidate): the same T1 suspect -> duplicate; cross-encoder
+  the alarm with the open incidents in scope (same channel and side, or T1's blast radius; the other side of a
+  channel whose backup T1 calls degraded, or of an incident already on both paths; an incident whose ticket is
+  closed in the ticket system is not a candidate): the same T1 suspect -> duplicate; the other side of a degraded
+  channel -> duplicate in code (one outage on both paths: the incident's situation then covers both, and no second
+  bridge); cross-encoder
   ≥ 0.85 -> duplicate, ≤ 0.30 -> new; in between Jev answers two nouls (`same_problem`, `new_symptom`) and a
   table in code decides; still unsettled -> ambiguous.
   - duplicate: attached to the incident as evidence (severity can only go up); notice "ignored" with
@@ -269,6 +280,8 @@ One retriever (`rag/retriever.py`), two searches, the same steps:
   - ambiguous: notice with [Same as INC-x] / [New issue]. Nobody answers: on air or SEV1-2 → opened
     provisionally after 90 s with no second bridge until confirmed ([Confirm new issue] / [Same as …: merge]);
     otherwise attached after 5 min. Repeats fold into the same notice.
+  - one bridge per channel: an incident MIVA opens on its own on a channel whose open incident already has a
+    bridge shares that bridge (the meeting manager); a bridge a person asks for (confirmed new issue) is its own.
 - **Incident watcher** (`watcher/`, always running, one leader through a Redis lock): every 10 s, every open
   incident: health of its scope (T1 observations) → mitigated after 60 s healthy, relapse back to its status and a
   re-plan; T1 again (look only) → a changed localisation is written, findings + newly confident → re-plan;
@@ -388,7 +401,7 @@ agent dedupes per incident. `caller.enabled` is False by default, so the MCP ser
   (`POST /sre/executor/approvals/{token}`); the executor never chooses a tool (the checked plan does) and never
   guesses an argument (unknown → the step is left to a person).
 - **SRE console actions need the console's Approve button** (`approval: {actions: true}` in tool_access.yaml):
-  the token is single use, expires after `approval_token_ttl_seconds` (120 s), is bound to approver roles, and the
+  the token is single use, expires after `approval_token_ttl_seconds` (300 s), is bound to approver roles, and the
   approver is the console seat, never a model or a spoken "yes".
 - **Operator confirmation is code**: a ticket or an on-call page from the console goes out only after the
   operator's own transcribed "yes" or a tap on Send, never because the model says they agreed.

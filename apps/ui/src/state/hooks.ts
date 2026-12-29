@@ -661,6 +661,8 @@ export interface MivaActivity {
   items: ActivityItem[]; // oldest first, capped
   link: LinkStatus;
   decide: (token: string, approved: boolean) => Promise<void>;
+  /** Every step kept for one incident, oldest first (its "earlier steps"). */
+  history: (incidentId: string) => Promise<ActivityItem[]>;
 }
 
 export function useMivaActivity(cap = 300): MivaActivity {
@@ -690,7 +692,8 @@ export function useMivaActivity(cap = 300): MivaActivity {
     },
     [activity, log],
   );
-  return { items, link, decide };
+  const history = useCallback((incidentId: string) => activity.history(incidentId), [activity]);
+  return { items, link, decide, history };
 }
 
 /** The paired phone's events (temporary widget): newest first, each event once, with the lanes it came on. */

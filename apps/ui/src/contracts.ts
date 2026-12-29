@@ -123,7 +123,8 @@ export interface Bridge {
   last_utterance: { speaker: string; text: string } | null; // UNTRUSTED
 }
 
-export type AgentName = "Triage" | "Orchestrator" | "Planner" | "Executor" | "Research" | "Voice" | string;
+/** An agent's code name (troubleshooting_agent, executor_agent, meeting_manager, voice_agent, ...) or miva_system. */
+export type AgentName = string;
 
 /**
  * One thing MIVA did (backend WS /activity/stream, GET /activity): the live MIVA activity, per incident. An executor

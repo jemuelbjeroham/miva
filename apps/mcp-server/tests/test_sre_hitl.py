@@ -156,3 +156,33 @@ async def test_closing_an_incident_waits_for_the_console_and_carries_the_seat(po
     async with Client(app.state.mcp_servers["sre"]) as c:
         bad = await c.call_tool(t.CLOSE_INCIDENT, {"incident_id": "s", "incident": "rm -rf", "requested_by": "x"})
     assert bad.is_error, "only an incident id is accepted"
+
+
+class FakeResumeDesk:
+    def __init__(self):
+        self.resumes = []
+
+    async def resume_plan(self, incident_id, req):
+        from miva_contracts.console import ResumePlanOutcome
+
+        self.resumes.append((incident_id, req.requested_by))
+        return ResumePlanOutcome(incident_id=incident_id, outcome="started", detail="asking again for step 4")
+
+
+async def test_resume_plan_runs_at_once_for_the_bridge_and_the_sre_but_never_the_operator(pods):
+    """It only asks again (the step's own action waits for a NEW approval), so no approval card for the request
+    itself; who asked comes from the endpoint, never from the model."""
+    desk = FakeResumeDesk()
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), pods=pods, desk=desk)  # type: ignore[arg-type]
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    async with Client(app.state.mcp_servers["operator"]) as c:
+        assert t.RESUME_PLAN not in {x.name for x in (await c.list_tools()).tools}
+    async with Client(app.state.mcp_servers["meeting"]) as c:
+        tool = next(x for x in (await c.list_tools()).tools if x.name == t.RESUME_PLAN)
+        assert "requested_by" not in tool.input_schema["properties"], "the model never names who asked"
+        await c.call_tool(t.RESUME_PLAN, {"incident_id": "INC-1a2b3c4d"})  # on its bridge: the bridge's incident
+    async with Client(app.state.mcp_servers["sre"]) as c:
+        await c.call_tool(t.RESUME_PLAN, {"incident_id": "console-seat", "incident": "INC-9f9f9f9f"})
+        bad = await c.call_tool(t.RESUME_PLAN, {"incident_id": "s", "incident": "rm -rf"})
+    assert desk.resumes == [("INC-1a2b3c4d", "miva:meeting"), ("INC-9f9f9f9f", "miva:sre")]
+    assert bad.is_error

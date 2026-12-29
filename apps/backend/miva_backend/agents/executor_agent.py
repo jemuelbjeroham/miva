@@ -49,7 +49,8 @@ from .meeting_manager import incident_facts
 
 log = get_logger(__name__)
 NAME = "executor_agent"
-AGENT = "Executor"  # how the activity feed names it
+AGENT = "executor_agent"  # how the activity feed names it (its code name)
+SYSTEM = "miva_system"  # the approval gate is MIVA's code, not the executor's choice
 SEAT = "miva:executor"
 CLIENT_ARGS = {"incident_id"}  # filled by the MCP client: the incident the call is filed under
 SEAT_ARGS = {"requested_by", "reported_by"}  # transport identity: the executor itself, never a model's choice
@@ -233,8 +234,8 @@ class ExecutorAgent:
         card = PendingApproval(**pending.model_dump(exclude={"risk_tier"}), risk_tier=tier)
         item = await self.activity.note(
             incident_id,
-            AGENT,
-            f"step {run.n}: waiting for approval to run {run.tool}",
+            SYSTEM,
+            f"awaiting approval: {run.tool} (step {run.n}) on the SRE console",
             outcome="pending_approval",
             tool=run.tool,
             detail=pending.readback,
@@ -272,7 +273,12 @@ class ExecutorAgent:
         return ex
 
     # ------------------------------------------------------------------ run
-    async def run(self, incident_id: str, requested_by: str = "controller") -> ExecutionSection:
+    async def run(
+        self, incident_id: str, requested_by: str = "controller", *, resume: bool = False
+    ) -> ExecutionSection:
+        """`resume`: the last run of this plan revision stopped at a step a person did not approve in time (or
+        rejected), and a person asked MIVA to ask again: the steps before it keep their results, the run starts at
+        that step (a NEW approval: the old token is never reused)."""
         st = await self.store.get(incident_id)
         if st is None:
             raise ValueError(f"unknown incident {incident_id}")
@@ -284,21 +290,38 @@ class ExecutorAgent:
             await self._put(incident_id, section)
             return section
         plan = ts.plan
+        prior, start = st.execution, None
+        if resume and prior is not None and prior.status == "stopped" and prior.plan_revision == ts.revision:
+            start = next((r.n for r in prior.steps if r.status in ("expired", "rejected")), None)
         section = ExecutionSection(
             status="running",
             plan_revision=ts.revision,
             requested_by=requested_by,
             steps=[StepRun(n=s.n, action=s.action, tool=s.tool, tier=self.tiers.get(s.tool or "")) for s in plan.steps],
+            resumes=(prior.resumes + 1) if start is not None and prior is not None else 0,
         )
+        if start is not None and prior is not None:
+            kept = {r.n: r for r in prior.steps if r.n < start}
+            section.steps = [kept.get(r.n, r) for r in section.steps]
         await self._put(incident_id, section)
         rev = f" (revision {ts.revision})" if ts.revision else ""
-        await self.activity.note(
-            incident_id, AGENT, f"running the plan{rev}: {len(plan.steps)} steps", outcome="running"
-        )
+        if start is not None:
+            tool = next((s.tool for s in plan.steps if s.n == start), None) or "the step"
+            await self.activity.note(
+                incident_id, AGENT, f"resuming the plan at step {start}: asking again for {tool}", outcome="running",
+                detail=f"requested by {requested_by}", step=start,
+            )  # fmt: skip
+            await self.store.add_timeline(incident_id, NAME, f"resumed at step {start} ({tool}) by {requested_by}")
+        else:
+            await self.activity.note(
+                incident_id, AGENT, f"running the plan{rev}: {len(plan.steps)} steps", outcome="running"
+            )
         log.info("execution started", extra={"steps": len(plan.steps), "revision": ts.revision, "by": requested_by})
         specs = await self.tools.schemas()
         final: str | None = None
         for step, run in zip(plan.steps, section.steps, strict=True):
+            if start is not None and run.n < start:  # ran before the stop: kept as it was
+                continue
             if final is not None:
                 run.status = "skipped"
                 continue
@@ -372,7 +395,10 @@ class ExecutorAgent:
         if res.status == "pending_approval" and res.pending is not None:
             res, resolves = await self._await_decision(incident_id, run, res, section)
         stop: tuple[str, str] | None = None
-        if res.status in ("rejected", "expired", "refused"):
+        if res.status == "expired":
+            run.status, run.error = "expired", (res.error or "nobody decided in time")[:300]
+            stop = ("stopped", f"step {run.n} ({step.tool}): the approval expired, nobody decided in time")
+        elif res.status in ("rejected", "refused"):
             run.status, run.error = "rejected", (res.error or res.status)[:300]
             stop = ("stopped", f"step {run.n} ({step.tool}) was {res.status}")
         elif res.status == "denied":
@@ -393,11 +419,14 @@ class ExecutorAgent:
                 run.status = "done"
         run.finished_at = _now()
         await self._put(incident_id, section)
-        outcome = {"done": "ok", "rejected": "rejected", "denied": "denied"}.get(run.status, "failed")
+        outcome = {"done": "ok", "rejected": "rejected", "expired": "rejected", "denied": "denied"}.get(
+            run.status, "failed"
+        )
+        verb = {"expired": "approval expired, nobody decided in time"}.get(run.status, run.status)
         await self.activity.note(
             incident_id,
-            AGENT,
-            f"step {run.n}: {step.tool} {run.status}",
+            SYSTEM if run.status == "expired" else AGENT,
+            f"step {run.n}: {step.tool} {verb}",
             outcome=outcome,
             tool=step.tool,
             detail=run.observation or run.error or (run.output or "")[:200] or None,

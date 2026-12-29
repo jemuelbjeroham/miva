@@ -30,7 +30,7 @@ from neo4j import AsyncManagedTransaction
 from pydantic import BaseModel
 
 log = get_logger(__name__)
-ACTION_STEP = ("running", "waiting_approval", "done", "unexpected", "failed", "rejected", "denied")
+ACTION_STEP = ("running", "waiting_approval", "done", "unexpected", "failed", "rejected", "expired", "denied")
 
 
 def _native(v: Any) -> Any:
@@ -211,7 +211,7 @@ class Neo4jIncidentHistory:
                     "at": r.started_at or at, "finished_at": r.finished_at, "targets": targets(rows_args),
                     "approval": r.approval_token, "decided_by": r.decided_by,
                     "approved": None if r.status in ("waiting_approval", "running") or not r.approval_token
-                    else r.status != "rejected",
+                    else r.status not in ("rejected", "expired"),
                 }  # fmt: skip
             rows.append(row)
         await t.run(

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { WsActivity } from "../../adapters/live/wsActivity";
 import { MockActivity } from "../../adapters/mock/mockActivity";
-import type { ActivityItem, PendingApproval } from "../../contracts";
+import type { ActivityItem, IncidentRow, PendingApproval } from "../../contracts";
 import { groupActivity, LiveActivity } from "./liveActivity";
 
 const NOW = Date.parse("2026-12-01T10:00:00Z");
@@ -12,7 +12,7 @@ const item = (over: Partial<ActivityItem>): ActivityItem => ({
   id: `A-${++n}`,
   ts: new Date(NOW - 60_000 + n * 1000).toISOString(),
   incident_id: "INC-1",
-  agent: "Executor",
+  agent: "executor_agent",
   summary: "step 1: check_pod_status done",
   tool: null,
   outcome: "ok",
@@ -55,13 +55,13 @@ describe("LiveActivity", () => {
     const items: ActivityItem[] = [];
     feed.subscribe((i) => items.push(i));
     const decide = vi.fn((t: string, a: boolean) => feed.decide(t, a));
-    const { rerender } = render(<LiveActivity items={[...items]} link="live" decide={decide} now={NOW} />);
+    const { rerender } = render(<LiveActivity items={[...items]} link="live" decide={decide} history={feed.history.bind(feed)} now={NOW} />);
     const inc = screen.getByRole("region", { name: "INC-2041" });
     expect(within(inc).getByText("Waiting for you")).toBeTruthy();
     expect(within(inc).getByText(/Run restart_pod \(channel=CH-04, system=playout\)\?/)).toBeTruthy();
     await userEvent.click(within(inc).getByRole("button", { name: "Approve" }));
     expect(decide).toHaveBeenCalledWith("SAMPLE-restart-ch04", true);
-    rerender(<LiveActivity items={[...items]} link="live" decide={decide} now={NOW} />);
+    rerender(<LiveActivity items={[...items]} link="live" decide={decide} history={feed.history.bind(feed)} now={NOW} />);
     const after = screen.getByRole("region", { name: "INC-2041" });
     expect(within(after).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(after).getByText("Plan run")).toBeTruthy();
@@ -69,14 +69,14 @@ describe("LiveActivity", () => {
   });
 
   it("says when nothing has happened and when the stream is down", () => {
-    render(<LiveActivity items={[]} link="offline" decide={vi.fn()} now={NOW} />);
+    render(<LiveActivity items={[]} link="offline" decide={vi.fn()} history={vi.fn()} now={NOW} />);
     expect(screen.getByText(/hasn't done anything yet/)).toBeTruthy();
     expect(screen.getByText("Offline: reconnecting")).toBeTruthy();
   });
 
   it("renders tool output as text, never markup", () => {
     const evil = item({ detail: '<img src=x onerror="alert(1)">', tool: "check_pod_status" });
-    const { container } = render(<LiveActivity items={[evil]} link="live" decide={vi.fn()} now={NOW} />);
+    const { container } = render(<LiveActivity items={[evil]} link="live" decide={vi.fn()} history={vi.fn()} now={NOW} />);
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText(/onerror/)).toBeTruthy();
   });
@@ -84,9 +84,45 @@ describe("LiveActivity", () => {
   it("shows a refused decision", async () => {
     const decide = vi.fn().mockRejectedValue(new Error("no executor action is waiting on that approval"));
     const waiting = item({ outcome: "pending_approval", approval: card, step: 3 });
-    render(<LiveActivity items={[waiting]} link="live" decide={decide} now={NOW} />);
+    render(<LiveActivity items={[waiting]} link="live" decide={decide} history={vi.fn()} now={NOW} />);
     await act(() => userEvent.click(screen.getByRole("button", { name: "Reject" })));
     expect(screen.getByRole("alert").textContent).toContain("no executor action is waiting");
+  });
+});
+
+describe("LiveActivity: active incidents and earlier steps", () => {
+  const row = (id: string, status: IncidentRow["status"]) => ({ id, status }) as unknown as IncidentRow;
+
+  it("drops a closed incident and keeps a just-opened one the snapshot doesn't list yet", () => {
+    const items = [
+      item({ incident_id: "INC-open", agent: "troubleshooting_agent", summary: "created the plan: 6 steps from RB-PLAYOUT-002 (confidence high)" }),
+      item({ incident_id: "INC-done", agent: "miva_system", summary: "incident closed by sre" }),
+      item({ incident_id: "INC-new", agent: "miva_system", summary: "opened the incident on CH-11 (channel_off_air)" }),
+      item({ incident_id: "INC-old", agent: "miva_system", summary: "old", ts: new Date(NOW - 3 * 3600_000).toISOString() }),
+    ];
+    const incidents = [row("INC-open", "escalated"), row("INC-done", "closed")];
+    render(<LiveActivity items={items} link="live" decide={vi.fn()} history={vi.fn()} now={NOW} incidents={incidents} />);
+    expect(screen.getByRole("region", { name: "INC-open" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "INC-new" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "INC-done" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "INC-old" })).toBeNull();
+    expect(within(screen.getByRole("region", { name: "INC-open" })).getByText("troubleshooting_agent")).toBeTruthy();
+    expect(screen.getByText(/2 active incidents/)).toBeTruthy();
+  });
+
+  it("opens every step of the incident on 'earlier steps', then folds back", async () => {
+    const live = Array.from({ length: 7 }, (_, i) => item({ incident_id: "INC-9", agent: "executor_agent", summary: `step ${i + 1}: done` }));
+    const older = [item({ incident_id: "INC-9", agent: "voice_agent", summary: "meeting started: MIVA joined the bridge, listening", ts: new Date(NOW - 50 * 60_000).toISOString() })];
+    const history = vi.fn().mockResolvedValue([...older, ...live]);
+    render(<LiveActivity items={live} link="live" decide={vi.fn()} history={history} now={NOW} perIncident={5} />);
+    const inc = screen.getByRole("region", { name: "INC-9" });
+    expect(within(inc).getAllByRole("listitem")).toHaveLength(5);
+    await act(() => userEvent.click(within(inc).getByRole("button", { name: "2 earlier steps" })));
+    expect(history).toHaveBeenCalledWith("INC-9");
+    expect(within(inc).getAllByRole("listitem")).toHaveLength(8); // all 7 live + the older one, each once
+    expect(within(inc).getByText(/MIVA joined the bridge, listening/)).toBeTruthy();
+    await userEvent.click(within(inc).getByRole("button", { name: "Show fewer steps" }));
+    expect(within(inc).getAllByRole("listitem")).toHaveLength(5);
   });
 });
 

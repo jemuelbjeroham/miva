@@ -51,7 +51,7 @@ def fix_lines(st: IncidentState) -> list[str]:
     for r in ex.steps if ex else []:
         if r.status in ("pending", "skipped"):
             continue
-        who = f", approved by {r.decided_by}" if r.decided_by and r.status != "rejected" else ""
+        who = f", approved by {r.decided_by}" if r.decided_by and r.status not in ("rejected", "expired") else ""
         tool = f" ({r.tool})" if r.tool else ""
         out.append(_clip(f"step {r.n}: {r.action}{tool}: {r.status}{who}", 300))
     return out[:12]
@@ -153,8 +153,10 @@ class CloseDesk:
             )  # fmt: skip
             await self._put(st.incident_id, section)
             await self.store.add_timeline(st.incident_id, NAME, "fix held: SRE asked to close or keep monitoring")
-            await self.activity.note(st.incident_id, "MIVA", "asked the SRE to close the incident", outcome="info",
-                                     detail="close review on the SRE console")  # fmt: skip
+            await self.activity.note(
+                st.incident_id, "miva_system", "asked the SRE to close the incident", outcome="info",
+                detail="close review on the SRE console",
+            )  # fmt: skip
             log.info("close review opened", extra={"ticket_updated": commented, "steps": len(fix)})
             return section
 
@@ -239,7 +241,7 @@ class CloseDesk:
         ))  # fmt: skip
         await self.store.add_timeline(st.incident_id, NAME, f"kept under monitoring by {who}")
         await self._comment(st, f"MIVA: {who} is keeping {st.incident_id} under monitoring; it stays open and watched.")
-        await self.activity.note(st.incident_id, "MIVA", f"kept under monitoring by {who}", outcome="info")
+        await self.activity.note(st.incident_id, "miva_system", f"kept under monitoring by {who}", outcome="info")
         log.info("incident kept under monitoring", extra={"by": who})
         return CloseOutcome(incident_id=st.incident_id, action="monitor", status=st.status.value,
                             ticket_id=st.ticket.ticket_id if st.ticket else None,
@@ -264,7 +266,7 @@ class CloseDesk:
         final = await self.controller.close(iid, who, (note or "").strip()[:1000] or None)
         closure = final.closure
         ticket_closed = bool(closure and closure.ticket_closed)
-        await self.activity.note(iid, "MIVA", f"incident closed by {who}", outcome="ok",
+        await self.activity.note(iid, "miva_system", f"incident closed by {who}", outcome="ok",
                                  detail="ticket closed" if ticket_closed else None)  # fmt: skip
         log.info("incident closed from the close review", extra={"by": who, "ticket_closed": ticket_closed})
         return CloseOutcome(

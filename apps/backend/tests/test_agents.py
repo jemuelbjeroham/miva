@@ -73,6 +73,18 @@ async def test_meeting_manager_creates_the_bridge_and_miva_joins():
     )
 
 
+async def test_a_second_incident_on_the_same_channel_shares_the_open_bridge():
+    store, tools, voice = MemoryStateStore(), FakeTools({"meeting_create": meeting_ok()}), FakeVoice()
+    first, second = await incident(store), await incident(store, rule="error_burst")
+    mm = MeetingManager(store, tools, POLICY, voice=voice)
+    a = await mm.run(first)
+    b = await mm.run(second)
+    assert [c[0] for c in tools.calls] == ["meeting_create"] and len(voice.joins) == 1  # one Meet, MIVA joins once
+    assert b.status == "ready" and b.meet_url == a.meet_url
+    st = await store.get(second)
+    assert f"sharing the bridge already open for {first}" in [t.event for t in st.timeline]
+
+
 async def test_meeting_manager_without_a_model_uses_the_template():
     store, tools = MemoryStateStore(), FakeTools({"meeting_create": meeting_ok()})
     inc = await incident(store)
