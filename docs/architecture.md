@@ -198,7 +198,11 @@ picture and sound the chaos scenarios really break (`make chaos-encoder|playout|
 measure the media and raise alarms on the operator wall. The detector has no rules yet for the five demo faults,
 so the first time one happens MIVA does not auto-detect it: the operator sees the alarm and raises a ticket with
 MIVA, and the SRE fixes it on the bridge with `restart_pod`. The learning loop then turns the reviewed incident into
-a rule. The pod-crash scenarios (`make chaos-pod-crash|pod-crash-both`, CH-11) are detected: CH-11's automatic
+a rule. Any scenario can be aimed at another channel / side (`make gke-chaos S=encoder-crash CH=CH-07 SIDE=A`);
+`source-loss` breaks the start of the chain. After T1 localises a fault, MIVA activity shows the walk along the path
+(`traced CH-01 side A: source ✓ → playout ✓ → … → encoder ✗ → probe (…)`). An action a person asks MIVA for on the SRE
+console or a bridge (e.g. restart the encoder), once approved, is put on the channel's open incident (backend
+`actions/`, section `actions`): the close card, the ticket and the learning loop then know what fixed it. The pod-crash scenarios (`make chaos-pod-crash|pod-crash-both`, CH-11) are detected: CH-11's automatic
 changeover unit puts the healthy side on air, and the router's protection report trips `channel_unprotected`
 (one side lost, on air with no backup: SEV2 floor) or `channel_off_air` (nothing on air: SEV1 floor).
 
@@ -214,7 +218,22 @@ to incidents. Every chunk carries filter metadata and `labels` and `eval_split` 
 
 The ingestion service is separate: people and scripts call it or its CLI, and the backend's learning loop calls it
 when a reviewed incident closes (with the incident's work notes: what the executor ran and saw, what the reviewed
-summary says worked). Every chunk, Document, image and table carries an `access_level` (front matter or a
+summary says worked, what people asked MIVA to do on the console or bridge).
+
+**The learning loop on the graph** (`POST /learn/incident`, `miva_ingestion/learning.py`, code only): the closed
+incident's record names the system that was fixed (an approved `restart_pod`, from the plan or asked on the console
+/ bridge, else what T1 localised), its symptoms (T1's + the rule's) and the fix as a `fix:<tool>:<system>` tag.
+`miva_contracts.knowledge.same_issue` decides: the same system and the same rule or a shared symptom; the channel
+never counts.
+- **Known issue:** the learned incident gets `AFFECTS` to the new channel (marked `recurrence`, kept through its
+  re-ingest), the new incident is `RECURRENCE_OF` it and `TRACKED_IN` its ticket; nothing is embedded again.
+- **New issue:** the facts go to the graph (Incident, Channel, Symptom, System, Ticket, Team, Component, work notes)
+  and the description is chunked, embedded and tied to the Incident (`CHUNK_OF`).
+Each step is narrated on MIVA activity (agent `learning_loop`); a closed incident stays in the widget 10 min.
+Next time, when T1 is confident and a retrieved past incident is the same issue with a recorded fix, the
+troubleshooting agent's plan is that fix on the new channel (no model; it cites the incident; the actions still wait
+for approval). `GET /knowledge/incidents` / `make gke-learned` lists what was learned; `DELETE
+/knowledge/incidents/{id}` / `make gke-forget INC=…` forgets one (chunks, notes, relations; the history stays). Every chunk, Document, image and table carries an `access_level` (front matter or a
 `<file>.meta.yaml` sidecar, else the default for its `doc_type`).
 
 ## Knowledge retrieval (backend `rag/`)
@@ -386,7 +405,8 @@ agent dedupes per incident. `caller.enabled` is False by default, so the MCP ser
    metadata (rule, channel, severity, domain, team, duration, plan citations) into incident knowledge and archives
    the incident. The troubleshooting agent then finds it for the next similar incident, or when someone asks it
    to troubleshoot an issue (`POST /troubleshoot`), and cites what worked. Only reviewed material is learned.
-   With Neo4j, the closed incident is also sent to the ingestion service and retrieved from the graph next time.
+   With Neo4j, the closed incident is also sent to the ingestion service's learning loop (known issue: linked to
+   the new channel; new issue: learned) and retrieved from the graph next time.
    The scribe (on approval) drafts from the same summary, into the `scribe` section: a runbook (steps naming
    only known tools), an alert rule change (a request handed to the rule editor: a pending proposal with its dry
    run) and a routing change (team from routing.yaml). Drafts only: publishing a runbook (`publish_runbook`)

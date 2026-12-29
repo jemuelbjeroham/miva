@@ -26,6 +26,7 @@ from miva_graph.client import GraphClient
 from miva_graph.embedding import GeminiEmbedder
 from miva_observability import get_logger
 
+from .actions.log import ActionLog
 from .activity.feed import Activity, ActivityLog, MemoryActivityLog, RedisActivityLog
 from .agents.caller_agent import CallerAgent
 from .agents.compaction_agent import CompactionAgent, Limits
@@ -533,6 +534,7 @@ class BackendApp:
         if cfg.triage.enabled:
             self.controller.triage = self.triage
         self.controller.tickets = gateway  # a closed incident closes its ticket
+        self.action_log = ActionLog(self.store, self.activity)
         self.close_desk = CloseDesk(
             self.store,
             self.controller,

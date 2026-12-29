@@ -91,6 +91,7 @@ class RetrievedIncident(_Strict):
     resolution: str | None = None  # the resolution notes
     work_notes: list[WorkNote] = Field(default_factory=list)  # oldest first
     citations: list[str] = Field(default_factory=list)  # documents it was resolved with
+    tags: list[str] = Field(default_factory=list)  # e.g. "fix:restart_pod:encoder" (the learning loop, code-built)
     opened_at: datetime | None = None
     closed_at: datetime | None = None
     matched: list[ChunkHit] = Field(default_factory=list)  # the chunks that matched, best first

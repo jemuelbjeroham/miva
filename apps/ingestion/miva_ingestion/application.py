@@ -15,6 +15,7 @@ from miva_observability import get_logger
 
 from .describer import AltTextDescriber, GeminiImageDescriber, ImageDescriber
 from .embedding import Embedder, GeminiEmbedder, HashEmbedder
+from .learning import Learner
 from .neo4j_store import Neo4jKnowledgeStore
 from .pipelines.documents import DocumentPipeline
 from .pipelines.incidents import IncidentPipeline
@@ -60,6 +61,7 @@ class IngestionApp:
             self.store = Neo4jKnowledgeStore(graph, embedding_model=self.embedder.model, dim=self.embedder.dim)
         await self.store.ensure_schema()
         self.incidents = IncidentPipeline(self.store, self.embedder, k)
+        self.learner = Learner(self.store, self.incidents)
         self.documents = DocumentPipeline(self.store, self.embedder, self.describer, k)
         log.info(
             "ingestion ready",

@@ -215,3 +215,29 @@ async def test_request_close_is_the_bridge_agents_alone_and_only_opens_the_revie
         bad = await c.call_tool(t.REQUEST_CLOSE, {"incident_id": "INC-1a2b3c4d", "incident": "rm -rf"})
     assert not out.is_error and bad.is_error
     assert desk.requests == [("INC-1a2b3c4d", "miva:meeting")]
+
+
+class FakeActionDesk:
+    def __init__(self):
+        self.records = []
+
+    async def record_action(self, rec):
+        from miva_contracts.console import ActionRecorded
+
+        self.records.append(rec)
+        return ActionRecorded(incident_id="INC-1a2b3c4d", recorded=True)
+
+
+async def test_an_approved_action_from_the_console_is_put_on_its_incident(pods):
+    """ "Restart the encoder" asked on the SRE console: once a person approves it, the backend's action log gets it
+    (tool, args, who approved: from the approval, never a model) so the incident, ticket and learning loop know."""
+    desk = FakeActionDesk()
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), pods=pods, desk=desk)  # type: ignore[arg-type]
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    d = app.state.dispatcher
+    out = await _call(app, t.RESTART_POD, {"channel": "CH-07", "system": "encoder"})
+    assert desk.records == [], "nothing is recorded before a person approves"
+    done = await d.approve(Approval(token=out["pending"]["token"], speaker=SRE, approved=True))
+    [rec] = desk.records
+    assert done.ok and rec.tool == "restart_pod" and rec.args == {"channel": "CH-07", "system": "encoder"}
+    assert rec.agent == "sre" and rec.approved_by == "SRE console" and rec.result == "cleared source_feed_loss"

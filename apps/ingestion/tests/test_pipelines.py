@@ -220,3 +220,48 @@ def test_the_service_checks_the_token_when_one_is_set(monkeypatch):
         assert c.post("/ingest/incidents", json=body).status_code == 401
         ok = c.post("/ingest/incidents", json=body, headers={"Authorization": "Bearer s3cret"})
         assert ok.status_code == 200
+
+
+# ------------------------------------------------------------------ the learning loop
+def _encoder(iid: str, channel: str, **kw) -> IncidentRecord:
+    return IncidentRecord(**{
+        "incident_id": iid, "short_description": f"{channel} A picture breaking up into blocks",
+        "description": f"Encoder on {channel} side A: output bitrate collapsed, continuity errors.",
+        "source": "learning_loop", "channel": channel, "side": "A", "symptoms": ["macroblocking"],
+        "systems": ["encoder"], "rule_id": "component_reports_fault", "ticket_key": f"T-{iid[-4:]}",
+        "resolution": "restart_pod encoder", "opened_at": datetime(2026, 12, 29, 9, tzinfo=UTC),
+    } | kw)  # fmt: skip
+
+
+async def test_the_learning_loop_learns_a_new_issue_then_links_the_same_issue_on_another_channel():
+    """New issue: facts to the graph, chunks tied to it. The same issue on another channel: no re-embedding, the
+    learned incident AFFECTS that channel too. Forgetting it lets the next one be learned as new again."""
+    async with IngestionApp(cfg(), store=MemoryKnowledgeStore(), embedder=HashEmbedder(32),
+                            describer=FakeDescriber()) as a:  # fmt: skip
+        first = await a.learner.learn(_encoder("INC-0001", "CH-01"))
+        second = await a.learner.learn(_encoder("INC-0002", "CH-07"))
+        other = await a.learner.learn(_encoder("INC-0003", "CH-07", systems=["playout"], symptoms=["black"]))
+        [enc, play] = await a.store.learned_incidents()
+        gone = await a.store.forget_incident("INC-0001")
+        again = await a.learner.learn(_encoder("INC-0004", "CH-04"))
+    assert first.decision == "new" and first.chunks > 0 and first.facts["system"] == "encoder"
+    assert "Ticket T-0001 (TRACKED_IN)" in first.graph and "Channel CH-01 (AFFECTS)" in first.graph
+    assert second.decision == "known" and second.same_as.incident_id == "INC-0001"
+    assert second.channel_linked == "CH-07" and second.same_as.channels == ["CH-01", "CH-07"]
+    assert second.chunks == 0 and second.run is None, "the same issue is not embedded again"
+    assert other.decision == "new", "another system failing is another issue, even on the same channel"
+    assert enc.incident_id == "INC-0001" and enc.recurrences == ["INC-0002"] and play.incident_id == "INC-0003"
+    assert gone.forgotten and gone.unlinked == ["INC-0002"] and gone.chunks == first.chunks
+    assert again.decision == "new", "after forgetting it the loop learns it from scratch"
+
+
+def test_the_learning_routes_need_the_service_token():
+    def make() -> IngestionApp:
+        return IngestionApp(cfg(), store=MemoryKnowledgeStore(), embedder=HashEmbedder(32), describer=FakeDescriber())
+
+    app = create_app(make, observability=False)
+    with TestClient(app) as c:
+        out = c.post("/learn/incident", json=_encoder("INC-0009", "CH-01").model_dump(mode="json")).json()
+        listed = c.get("/knowledge/incidents").json()
+        gone = c.delete("/knowledge/incidents/INC-0009").json()
+    assert out["decision"] == "new" and [x["incident_id"] for x in listed] == ["INC-0009"] and gone["forgotten"]

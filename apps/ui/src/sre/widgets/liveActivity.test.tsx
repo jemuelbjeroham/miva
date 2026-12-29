@@ -93,21 +93,23 @@ describe("LiveActivity", () => {
 describe("LiveActivity: active incidents and earlier steps", () => {
   const row = (id: string, status: IncidentRow["status"]) => ({ id, status }) as unknown as IncidentRow;
 
-  it("drops a closed incident and keeps a just-opened one the snapshot doesn't list yet", () => {
+  it("drops a closed incident once its learning loop is done and keeps a just-opened one the snapshot doesn't list yet", () => {
     const items = [
       item({ incident_id: "INC-open", agent: "troubleshooting_agent", summary: "created the plan: 6 steps from RB-PLAYOUT-002 (confidence high)" }),
-      item({ incident_id: "INC-done", agent: "miva_system", summary: "incident closed by sre" }),
+      item({ incident_id: "INC-done", agent: "miva_system", summary: "incident closed by sre", ts: new Date(NOW - 11 * 60_000).toISOString() }),
+      item({ incident_id: "INC-learning", agent: "learning_loop", summary: "new issue: extracted channel CH-01 side A, system encoder" }),
       item({ incident_id: "INC-new", agent: "miva_system", summary: "opened the incident on CH-11 (channel_off_air)" }),
       item({ incident_id: "INC-old", agent: "miva_system", summary: "old", ts: new Date(NOW - 3 * 3600_000).toISOString() }),
     ];
-    const incidents = [row("INC-open", "escalated"), row("INC-done", "closed")];
+    const incidents = [row("INC-open", "escalated"), row("INC-done", "closed"), row("INC-learning", "closed")];
     render(<LiveActivity items={items} link="live" decide={vi.fn()} history={vi.fn()} now={NOW} incidents={incidents} />);
     expect(screen.getByRole("region", { name: "INC-open" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "INC-learning" })).toBeTruthy(); // closed, but learning right now
     expect(screen.getByRole("region", { name: "INC-new" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "INC-done" })).toBeNull();
     expect(screen.queryByRole("region", { name: "INC-old" })).toBeNull();
     expect(within(screen.getByRole("region", { name: "INC-open" })).getByText("troubleshooting_agent")).toBeTruthy();
-    expect(screen.getByText(/2 active incidents/)).toBeTruthy();
+    expect(screen.getByText(/3 active incidents/)).toBeTruthy();
   });
 
   it("opens every step of the incident on 'earlier steps', then folds back", async () => {

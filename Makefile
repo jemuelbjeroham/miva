@@ -4,11 +4,11 @@ DIR = $(if $(filter simulator,$(SERVICE)),sim/broadcast-simulator,apps/$(SERVICE
 IMAGE = $$GOOGLE_CLOUD_LOCATION-docker.pkg.dev/$$GOOGLE_CLOUD_PROJECT/miva/$(SERVICE):dev
 CTX = $(if $(filter ui,$(SERVICE)),apps/ui,.)
 
-.PHONY: gke-chaos install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status phone-audio-sample miva-wss miva-turn phone-sim kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats reset-runtime ui ui-test deploy \
+.PHONY: gke-chaos install test test-fast lint fmt dev eval eval-live eval-scenarios eval-full eval-voice backend voice mcp caller call-test phone-deploy phone-status phone-audio-sample miva-wss miva-turn phone-sim kafka kafka-topics phone-listener simsim-media chaos ingestion neo4j graph-init ingest-incidents ingest-docs knowledge-stats learned forget reset-runtime ui ui-test deploy \
         meet-signin meet-harness meet-new meet-join meet-calibrate calendar-auth \
         infra-help infra-install infra-check infra-login infra-config infra-bootstrap infra-init infra-plan infra-apply infra-output \
         infra-secrets infra-kubeconfig infra-test infra-destroy _infra-vars \
-        gke-secrets gke-images gke-deploy gke-up gke-status gke-down
+        gke-secrets gke-images gke-deploy gke-up gke-status gke-down gke-learned gke-forget
 
 install:
 	uv sync --all-packages
@@ -81,6 +81,10 @@ ingest-docs:  ## DOCS=... (default: the seed documents + the backend's runbooks)
 	uv run python -m miva_ingestion documents $(or $(DOCS),apps/ingestion/seed/documents apps/backend/miva_backend/rag/seed) $(if $(DRY),--dry-run) $(if $(FORCE),--force)
 knowledge-stats:
 	uv run python -m miva_ingestion stats
+learned:  ## the incidents MIVA has learned (SYSTEM=encoder to filter), with the same issue seen again
+	uv run python -m miva_ingestion learned $(if $(SYSTEM),--system $(SYSTEM))
+forget:  ## forget what MIVA learned from incidents: make forget INC="INC-1005 INC-1017" (their history stays)
+	uv run python -m miva_ingestion forget $(INC)
 # Demo chaos (the simulator must be running): `make chaos` lists scenarios and what is broken;
 # `make chaos-lipsync` breaks it (CH=CH-07 SIDE=A|B|both to aim elsewhere); `make chaos-clear [CH=..]` restores.
 # The same buttons: http://localhost:8001/chaos
@@ -247,6 +251,16 @@ gke-status:  ## pods, the Gateway, the certificate, and the consoles' URL
 gke-chaos:
 	@kubectl exec -n sim deploy/simulator -- /app/.venv/bin/python -m miva_simulator.chaos \
 	  $(or $(S),list) --url http://localhost:8080 $(if $(CH),--channel $(CH)) $(if $(SIDE),--side $(SIDE))
+
+# The learning loop on GKE (the ingestion pod owns the graph):
+#   make gke-learned [SYSTEM=encoder]          what MIVA has learned (and the same issue seen again)
+#   make gke-forget INC="INC-1005 INC-1017"    forget them, so the next one is learned from scratch (history stays;
+#                                              the seed job re-adds seeded tickets on the next deploy)
+gke-learned:
+	@kubectl exec -n miva deploy/ingestion -- /app/.venv/bin/python -m miva_ingestion learned $(if $(SYSTEM),--system $(SYSTEM))
+gke-forget:
+	@test -n "$(INC)" || (echo 'usage: make gke-forget INC="INC-…"' && exit 2)
+	@kubectl exec -n miva deploy/ingestion -- /app/.venv/bin/python -m miva_ingestion forget $(INC)
 
 gke-down: _infra-vars  ## stop paying: uninstall MIVA (load balancer, disks), then terraform destroy everything
 	-helm uninstall miva -n miva --wait --timeout 10m

@@ -9,6 +9,8 @@ from urllib.parse import quote
 import httpx
 from miva_config import Settings
 from miva_contracts.console import (
+    ActionRecord,
+    ActionRecorded,
     CloseOutcome,
     CloseReviewRequest,
     CloseReviewRequestOutcome,
@@ -97,6 +99,10 @@ class BackendOperatorDesk:
         path = f"/incidents/{quote(incident_id, safe='')}/close-review"
         out = await self._call("POST", path, json=req.model_dump(mode="json"))
         return CloseReviewRequestOutcome.model_validate(out)
+
+    async def record_action(self, rec: ActionRecord) -> ActionRecorded:
+        out = await self._call("POST", "/incidents/actions", json=rec.model_dump(mode="json"))
+        return ActionRecorded.model_validate(out)
 
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -495,6 +495,36 @@ class ScribeSection(_Strict):
     error: str | None = None
 
 
+class ManualAction(_Strict):
+    """An action a person asked MIVA for outside the plan (on the SRE console or the bridge: "restart the encoder"),
+    run after a person approved it on the console. Recorded on the channel's open incident by code, so the close
+    card, the ticket and the learning loop know what fixed it."""
+
+    tool: Annotated[str, Field(max_length=80)]
+    args: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    agent: Annotated[str, Field(max_length=40)]  # the MCP endpoint that asked (sre, meeting)
+    approved_by: Annotated[str | None, Field(max_length=200)] = None  # from the approval (the transport), never a model
+    ok: bool = True
+    result: Annotated[str | None, Field(max_length=300)] = None  # code-built summary of the tool's result
+    at: datetime = Field(default_factory=_now)
+
+    def target(self) -> str:
+        return " ".join(str(self.args[k]) for k in ("system", "channel", "side") if self.args.get(k) is not None)
+
+    def line(self) -> str:
+        where = {"sre": "SRE console", "meeting": "bridge"}.get(self.agent, self.agent)
+        who = f", approved by {self.approved_by}" if self.approved_by else ""
+        return (
+            f"{self.tool} {self.target()}".strip() + f" (asked on the {where}{who})" + ("" if self.ok else ": failed")
+        )
+
+
+class ActionsSection(_Strict):
+    """What people asked MIVA to do on this incident outside the plan, oldest first (action log, code only)."""
+
+    items: list[ManualAction] = Field(default_factory=list, max_length=50)
+
+
 class CloseReviewSection(_Strict):
     """Written only by the close desk (miva_backend/closing): after the watcher sees the fix hold, MIVA asks the SRE on
     the console whether the incident can be closed. `draft` is built by code from the incident (no model); the SRE
@@ -661,6 +691,7 @@ SectionName = Literal[
     "ticket",
     "watch",
     "close_review",
+    "actions",
 ]
 
 # The only component allowed to write each section (enforced by the state store).
@@ -678,6 +709,7 @@ SECTION_OWNERS: dict[str, str] = {
     "ticket": "ticket_desk",
     "watch": "watcher",
     "close_review": "close_desk",
+    "actions": "action_log",
 }
 
 SECTION_MODELS: dict[str, type[BaseModel]] = {
@@ -694,6 +726,7 @@ SECTION_MODELS: dict[str, type[BaseModel]] = {
     "ticket": TicketSection,
     "watch": WatchSection,
     "close_review": CloseReviewSection,
+    "actions": ActionsSection,
 }
 
 
@@ -718,6 +751,7 @@ class IncidentState(_Strict):
     meeting_summary: SummarySection | None = None  # summarizer: draft -> SRE review -> approved
     scribe: ScribeSection | None = None  # scribe: runbook / alert rule / routing drafts from the approved summary
     close_review: CloseReviewSection | None = None  # close desk: MIVA asks the SRE to close or keep monitoring
+    actions: ActionsSection | None = None  # action log: what people asked MIVA to do outside the plan
     closure: ClosureSection | None = None
     ticket: TicketSection | None = None  # ticket desk: the ticket this incident is tracked in
     agents: dict[str, AgentRun] = Field(default_factory=dict)
@@ -734,6 +768,8 @@ class StateChange(_Strict):
 
 
 __all__ = [
+    "ManualAction",
+    "ActionsSection",
     "WatchSection",
     "Change",
     "Situation",

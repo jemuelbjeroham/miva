@@ -223,3 +223,17 @@ def test_a_rule_with_an_unknown_fact_is_refused(tmp_path: Path):
                    "    then: {fault_domain: source, suspect: source, confidence: 0.9}\n")  # fmt: skip
     with pytest.raises(ValidationError, match="unknown facts"):
         CorrelationRules.load(bad)
+
+
+async def test_the_feed_trace_walks_the_real_chain_to_the_encoder(env):
+    """What MIVA activity shows after T1: the path as the topology has it, healthy up to the suspect."""
+    from miva_backend.orchestrator.controller import trace_line
+
+    clock, window, _, c = env
+    feed(window, healthy(clock, "CH-04", "A", encoder=None, probe=("WARN", "frozen picture", {"frozen": True})))
+    s = await c.situate(sig(), "INC-4")
+    line = trace_line(s, c.topology.chain("CH-04", "A"), c.topology.type_of, c.topology.probe("CH-04", "A"))
+    assert line.startswith("traced CH-04 side A: ") and "encoder ✗ → probe (freeze)" in line
+    path = line.split(": ")[1]
+    assert path.index("✓") < path.index("encoder ✗"), "upstream of the suspect is marked healthy"
+    assert line.endswith("fault at encoder-ch04-a" + line[line.index(" (confidence") :])

@@ -15,6 +15,8 @@ from miva_contracts.call_audio import (
 )
 from miva_contracts.caller import PhoneCallRequest, PhoneCallResult
 from miva_contracts.console import (
+    ActionRecord,
+    ActionRecorded,
     CloseOutcome,
     CloseReviewRequest,
     CloseReviewRequestOutcome,
@@ -188,3 +190,4 @@ class OperatorDesk(Protocol):
     async def close_incident(self, incident_id: str, req: MivaCloseRequest) -> CloseOutcome: ...
     async def resume_plan(self, incident_id: str, req: ResumePlanRequest) -> ResumePlanOutcome: ...
     async def request_close(self, incident_id: str, req: CloseReviewRequest) -> CloseReviewRequestOutcome: ...
+    async def record_action(self, rec: ActionRecord) -> ActionRecorded: ...

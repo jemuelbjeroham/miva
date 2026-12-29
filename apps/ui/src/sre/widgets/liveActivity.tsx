@@ -22,15 +22,19 @@ const WORKING: ReadonlySet<ActivityItem["outcome"]> = new Set(["running"]);
 const EXECUTOR = "executor_agent";
 const STALE_MS = 30 * 60_000; // an incident the snapshot doesn't list: hidden once its last step is this old
 
-/** Only active incidents: closed ones go (the snapshot says so); one the snapshot doesn't list yet stays while it is
- * fresh (just opened), so a new incident never flickers out. Console requests (no incident) always stay. */
+/** A closed incident stays this long after its last step, so the learning loop's steps (after the close) are seen. */
+export const CLOSED_LINGER_MS = 10 * 60_000;
+
+/** Only active incidents: closed ones go (the snapshot says so) once their last step is CLOSED_LINGER_MS old (the
+ * learning loop narrates after the close); one the snapshot doesn't list yet stays while it is fresh (just opened),
+ * so a new incident never flickers out. Console requests (no incident) always stay. */
 export function activeGroups(groups: IncidentActivity[], incidents: IncidentRow[] | undefined, now: number): IncidentActivity[] {
   if (!incidents) return groups;
   const status = new Map(incidents.map((i) => [i.id, i.status]));
   return groups.filter((g) => {
     if (!g.incident_id) return true;
     const s = status.get(g.incident_id);
-    if (s) return s !== "closed";
+    if (s) return s !== "closed" || now - Date.parse(g.last) < CLOSED_LINGER_MS;
     return now - Date.parse(g.last) < STALE_MS;
   });
 }

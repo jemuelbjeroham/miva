@@ -6,8 +6,10 @@ its risk tier (actions.yaml), kill switch, per-incident limits, approvals, then 
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable
 
 from miva_contracts import ActionRequest, ActionResult, Approval, RiskTier
 from miva_observability import bind_context, get_logger
@@ -32,9 +34,11 @@ class Dispatcher:
         max_actions_per_incident: int = 10,
         *,
         access: ToolAccess | None = None,  # None only in unit tests of the other guardrails
+        on_approved: Callable[[ActionRequest, ActionResult, Approval], Awaitable[None]] | None = None,
     ) -> None:
         self.policy, self.registry, self.approvals, self.audit = policy, registry, approvals, audit
         self.access = access
+        self.on_approved = on_approved  # e.g. put the action on its incident (the backend's action log)
         self.actions_enabled = actions_enabled
         self.max_actions = max_actions_per_incident
         self._counts: Counter[str] = Counter()
@@ -79,7 +83,13 @@ class Dispatcher:
             extra={"tool": req.tool, "agent": req.requested_by, "approver_role": approval.speaker.role},
         )
         with bind_context(incident_id=req.incident_id):
-            return await self._run(req)
+            result = await self._run(req)
+            if self.on_approved is not None:
+                try:  # a record of what ran; never changes the result
+                    await asyncio.wait_for(self.on_approved(req, result, approval), 5.0)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("approved action not recorded", extra={"tool": req.tool, "error": repr(e)[:200]})
+            return result
 
     async def run_for_person(self, tool: str, by: str, args: dict | None = None) -> ActionResult:
         """A person's own control on the SRE console (the phone controls' Connect / Disconnect): the person pressing

@@ -3,7 +3,7 @@ service). Built by code, no model."""
 
 from __future__ import annotations
 
-from miva_contracts.incident import IncidentState, PastIncident
+from miva_contracts.incident import IncidentState, ManualAction, PastIncident
 from miva_contracts.knowledge import IncidentRecord, WorkNote
 
 
@@ -54,6 +54,42 @@ RULE_SYSTEM = {
 }
 
 
+FIX_TOOLS = ("restart_pod",)  # actions that fix a system (their `system` argument names what was fixed)
+
+
+def fixes(st: IncidentState) -> list[tuple[str, str]]:
+    """(tool, system) of every fixing action that ran OK on this incident: the executor's approved plan steps and
+    what people asked MIVA for on the console / bridge. Oldest first, unique."""
+    out: list[tuple[str, str]] = []
+    for r in st.execution.steps if st.execution else []:
+        if r.status == "done" and r.tool in FIX_TOOLS and isinstance(r.args.get("system"), str):
+            out.append((r.tool, str(r.args["system"])))
+    for a in st.actions.items if st.actions else []:
+        if a.ok and a.tool in FIX_TOOLS and isinstance(a.args.get("system"), str):
+            out.append((a.tool, str(a.args["system"])))
+    return list(dict.fromkeys(out))
+
+
+def issue_systems(st: IncidentState) -> list[str]:
+    """What failed: the system that was fixed, else the one T1 localised, else what the detector rule implies."""
+    fixed = [s for _, s in fixes(st)]
+    if fixed:
+        return list(dict.fromkeys(fixed))
+    sit = st.situation
+    if sit and sit.component_type:
+        return [sit.component_type]
+    return RULE_SYSTEM.get(st.detection.rule_id if st.detection else "", [])
+
+
+def issue_symptoms(st: IncidentState) -> list[str]:
+    rule = st.detection.rule_id if st.detection else ""
+    return sorted({*(st.situation.symptoms if st.situation else []), *RULE_SYMPTOM.get(rule or "", [])})
+
+
+def action_note(a: ManualAction) -> str:
+    return f"asked of MIVA: {a.line()}" + (f": {a.result}" if a.result else "")
+
+
 # Timeline actors whose entries are people's or MIVA's work on the incident (not bookkeeping like state relays).
 NOTE_ACTORS = ("executor_agent", "troubleshooting_agent", "operator_desk", "controller", "summarizer")
 
@@ -70,6 +106,9 @@ def work_notes(st: IncidentState, limit: int = 40) -> list[WorkNote]:
         seen = r.observation or r.error or (r.output or "")[:200]
         notes.append(WorkNote(at=r.finished_at or r.started_at, author="executor_agent",
                               text=(f"{what}: {seen}" if seen else what)[:4000]))  # fmt: skip
+    for a in st.actions.items if st.actions else []:
+        notes.append(WorkNote(at=a.at, author=f"miva_{a.agent}"[:200], text=action_note(a)[:4000]))
+    notes.sort(key=lambda n: n.at or st.opened_at)
     ms = st.meeting_summary
     approved = ms.approved if ms and ms.status == "approved" else None
     for w in approved.what_worked if approved else []:
@@ -101,6 +140,13 @@ def to_incident_record(st: IncidentState) -> IncidentRecord:
         description = "\n\n".join(x for x in (st.summary, note) if x)
     rule = det.rule_id if det else None
     side = det.signal.side.value if det and det.signal.side else None
+    if st.situation and st.situation.side and not side:
+        side = st.situation.side.value
+    fixed = fixes(st)
+    fix_text = "; ".join(f"{tool} {system}" for tool, system in fixed)
+    resolution = (approved.resolution if approved and approved.resolution else note) or None
+    if fix_text and (not resolution or fix_text not in resolution):
+        resolution = f"{resolution} (fix: {fix_text})" if resolution else f"fix: {fix_text}"
     return IncidentRecord(
         incident_id=st.incident_id,
         short_description=short[:300] if len(short) >= 3 else f"{short} ({st.incident_id})",
@@ -115,10 +161,11 @@ def to_incident_record(st: IncidentState) -> IncidentRecord:
         fault_domain=det.fault_domain.value if det and det.fault_domain else None,  # type: ignore[arg-type]
         owning_team=det.owning_team.value if det and det.owning_team else None,
         rule_id=rule,
-        symptoms=RULE_SYMPTOM.get(rule or "", []),
-        systems=RULE_SYSTEM.get(rule or "", []),
+        symptoms=issue_symptoms(st)[:20],
+        systems=issue_systems(st)[:20],
         root_cause=approved.root_cause if approved else None,
-        resolution=(approved.resolution if approved and approved.resolution else note),
+        resolution=resolution[:4000] if resolution else None,
+        tags=[f"fix:{tool}:{system}" for tool, system in fixed][:20],
         work_notes=work_notes(st),
         plan_summary=ts.plan.summary if ts and ts.plan else None,
         citations=list(ts.plan.citations)[:20] if ts and ts.plan else [],

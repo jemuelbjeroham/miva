@@ -13,13 +13,15 @@ Run: uv run --package miva-mcp-server uvicorn miva_mcp.main:app --port 8020
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from miva_config import Settings, settings
+from miva_contracts import ActionRequest, ActionResult, Approval
+from miva_contracts.console import ActionRecord
 from miva_observability import Observability, get_logger
 
 from .adapters.call_desk import MivaWssCallDesk
@@ -67,6 +69,28 @@ def default_adapters(cfg: Settings) -> MivaAdapters:
     )
 
 
+RECORDED_AGENTS = ("sre", "meeting")  # MIVA where a person asks for an action outside the plan
+
+
+def action_recorder(desk) -> Callable[[ActionRequest, ActionResult, Approval], Awaitable[None]]:
+    """After a person approved an action MIVA on the SRE console or a bridge asked for: put it on its incident
+    (backend action log), so the close card, ticket and learning loop know what fixed it."""
+
+    async def record(req: ActionRequest, res: ActionResult, approval: Approval) -> None:
+        if req.requested_by not in RECORDED_AGENTS or desk is None:
+            return
+        out = res.output if isinstance(res.output, dict) else {}
+        cleared = out.get("cleared_faults")
+        result = (f"cleared {', '.join(map(str, cleared))}" if cleared else "done") if res.ok else (res.error or "")
+        args = {k: v for k, v in req.args.items() if isinstance(v, str | int | float | bool) or v is None}
+        await desk.record_action(ActionRecord(
+            incident_hint=req.incident_id[:120], tool=req.tool, args=args, agent=req.requested_by,
+            approved_by=approval.speaker.display_name[:200], ok=res.ok, result=result[:300] or None,
+        ))  # fmt: skip
+
+    return record
+
+
 def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dispatcher:
     registry = ToolRegistry()  # TODO(day1-2): register simulator adapters from adapters/simulator.py
     a = adapters if adapters is not None else default_adapters(cfg)
@@ -80,6 +104,7 @@ def build_dispatcher(cfg: Settings, adapters: MivaAdapters | None = None) -> Dis
         cfg.agent_actions_enabled,
         cfg.max_actions_per_incident,
         access=ToolAccess.from_dir(cfg.policy_dir),
+        on_approved=action_recorder(a.desk),
     )
 
 

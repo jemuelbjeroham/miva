@@ -5,6 +5,8 @@
     python -m miva_ingestion schema                      # constraints + the four vector indexes (idempotent)
     python -m miva_ingestion stats                       # chunks per collection, nodes, relationships
     python -m miva_ingestion export-labels --out FILE    # chunk id, collection, source, labels, split (eval qrels)
+    python -m miva_ingestion learned [--system encoder]  # the incidents MIVA has learned (and their recurrences)
+    python -m miva_ingestion forget INC-… [INC-…]        # forget what MIVA learned from them (history stays)
 --dry-run: no Neo4j, no Gemini (hash embeddings, captions as text): shows what would be stored.
 Make targets: make ingest-incidents · make ingest-docs · make knowledge-stats
 """
@@ -70,6 +72,24 @@ async def _main(a: argparse.Namespace) -> int:
         if a.cmd == "stats":
             print(json.dumps((await app.store.stats()).model_dump(), indent=2))
             return 0
+        if a.cmd == "learned":
+            rows = [x for x in await app.store.learned_incidents() if not a.system or a.system in x.systems]
+            for x in rows:
+                again = f"  same issue again: {', '.join(x.recurrences)}" if x.recurrences else ""
+                where = ",".join(x.channels)
+                print(f"{x.incident_id:<14} {(x.source or '-'):<13} {','.join(x.systems):<12} "
+                      f"{where:<14} {x.chunks:>2} chunks  {x.short_description[:60]}{again}")  # fmt: skip
+            print(f"{len(rows)} learned incident(s)")
+            return 0
+        if a.cmd == "forget":
+            for iid in a.ids:
+                out = await app.store.forget_incident(iid)
+                if out.forgotten:
+                    print(f"forgot {iid}: {out.chunks} chunks, {out.work_notes} work notes"
+                          + (f"; unlinked {', '.join(out.unlinked)}" if out.unlinked else ""))  # fmt: skip
+                else:
+                    print(f"{iid}: nothing learned to forget")
+            return 0
         if a.cmd == "export-labels":
             metas = await app.store.chunk_metadata()
             keep = ("chunk_id", "collection", "source_type", "source_id", "parent_id", "labels", "eval_split")
@@ -98,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     sub.add_parser("schema")
     sub.add_parser("stats")
+    p = sub.add_parser("learned", help="the incidents MIVA has learned")
+    p.add_argument("--system", default=None, help="only those about this system (encoder, playout, ...)")
+    p = sub.add_parser("forget", help="forget what MIVA learned from incidents (their history stays)")
+    p.add_argument("ids", nargs="+")
     p = sub.add_parser("export-labels")
     p.add_argument("--out", required=True)
     a = ap.parse_args(argv)

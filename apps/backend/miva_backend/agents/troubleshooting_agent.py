@@ -14,6 +14,9 @@
   executor has nothing to run.
 - Checked by code: plan tools must exist in policies/actions.yaml (unknown names dropped), citations must be ids
   that were provided (past incidents, documents returned by the searches).
+- Known issue (no model): T1 is confident and a past incident the learning loop recorded is the same issue (same
+  system + rule or symptom, any channel; `miva_contracts.knowledge.same_issue`) with a recorded fix: the plan is that
+  fix on THIS channel, citing the past incident. Tried first; its actions still wait for approval.
 - No model: one search by code with the incident's issue; a low-confidence plan from the best runbook's numbered
   steps, else findings from the evidence.
 - Advisory only: it never calls a tool that changes anything. Writes only the `troubleshooting` section.
@@ -45,7 +48,8 @@ from miva_contracts.incident import (
     TroubleshootStep,
     TroubleshootTurn,
 )
-from miva_contracts.retrieval import DocumentSearchResult, SearchStats
+from miva_contracts.knowledge import same_issue
+from miva_contracts.retrieval import DocumentSearchResult, RetrievedIncident, SearchStats
 from miva_contracts.untrusted import fence_untrusted
 from miva_observability import get_logger
 
@@ -217,6 +221,79 @@ def plan_from_runbook(
         steps=steps,
         citations=[doc_id],
         confidence=confidence,  # type: ignore[arg-type]
+    )
+
+
+def _clip(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def learned_fixes(p: RetrievedIncident) -> list[tuple[str, str]]:
+    """(tool, system) the learning loop recorded as the fix ("fix:restart_pod:encoder" tags, code-built)."""
+    out = []
+    for t in p.tags:
+        parts = t.split(":")
+        if len(parts) == 3 and parts[0] == "fix" and parts[1] and parts[2]:
+            out.append((parts[1], parts[2]))
+    return out
+
+
+def known_issue(
+    st: IncidentState, past: list[RetrievedIncident]
+) -> tuple[RetrievedIncident, list[tuple[str, str]]] | None:
+    """A learned incident that is the same issue as this one (`same_issue`: the system T1 localised + the rule or a
+    symptom; the channel never counts) and has a recorded fix. Code only."""
+    sit = st.situation
+    if sit is None or sit.status != "localised" or not sit.confident or not sit.component_type:
+        return None
+    rule = st.detection.rule_id if st.detection else None
+    for p in past:
+        fx = [f for f in learned_fixes(p) if f[1] == sit.component_type]
+        if fx and same_issue([sit.component_type], sit.symptoms, rule, p.systems, p.symptoms, p.rule_id):
+            return p, fx
+    return None
+
+
+def plan_from_known_issue(st: IncidentState, p: RetrievedIncident, fx: list[tuple[str, str]]) -> TroubleshootingPlan:
+    """The fix that worked last time, on THIS channel. Each step names its system once (the executor fills the
+    channel from the incident and the system from the step's words, never from a model)."""
+    sit = st.situation
+    assert sit is not None
+    ch, was = st.channel or sit.channel or "the channel", p.channel or "another channel"
+    system = fx[0][1]
+    steps = [TroubleshootStep(n=1, action=f"Check the {system} pods on {ch} (check_pod_status)",
+                              tool="check_pod_status", why=f"See the {system} state before acting")]  # fmt: skip
+    for tool, _sys in fx[:3]:
+        steps.append(TroubleshootStep(
+            n=len(steps) + 1, action=f"{tool.replace('_pod', '').capitalize()} the {system} on {ch} ({tool})",
+            tool=tool, why=f"It fixed the same issue on {was} ({p.incident_id})",
+            expected=f"{ch} output clean again",
+        ))  # fmt: skip
+    steps.append(TroubleshootStep(n=len(steps) + 1, action=f"Confirm {ch} is clean on the multiviewer", tool=None,
+                                  why="A person confirms the picture and sound"))  # fmt: skip
+    sym = ", ".join(s.replace("_", " ") for s in sit.symptoms) or "the same symptoms"
+    return TroubleshootingPlan(
+        summary=_clip(
+            f"Known issue: same as {p.incident_id} on {was} ({p.short_description}). This time on {ch}: "
+            f"{sit.suspected_component} ({sym}). Last time {fx[0][0]} {system} fixed it.",
+            600,
+        ),
+        hypotheses=[
+            Hypothesis(
+                cause=_clip(f"{system} fault on {ch}, as in {p.incident_id} on {was}", 300),
+                likelihood="high",
+                evidence=[
+                    _clip(x, 300)
+                    for x in [
+                        *sit.reasons[:4],
+                        f"past incident {p.incident_id}: {p.resolution or 'fixed by ' + fx[0][0]}",
+                    ]
+                ],
+            )
+        ],  # fmt: skip
+        steps=steps,
+        citations=[p.incident_id],
+        confidence="high",
     )
 
 
@@ -393,8 +470,23 @@ class TroubleshootingAgent:
         await self._put(incident_id, TroubleshootingSection(status="gathering"))
         log.info("troubleshooting started", extra={"model": self.llm is not None, "max_searches": self.max_searches})
         ev = await self.gatherer.gather(st)
-        d = await self._from_situation(st, ev) or await self._decide_safely(st, ev, [])
+        d = (
+            self._from_known_issue(st, ev)
+            or await self._from_situation(st, ev)
+            or await self._decide_safely(st, ev, [])
+        )
         return await self._post(incident_id, self._gate(st, ev, d), ev, revision=0)
+
+    def _from_known_issue(self, st: IncidentState, ev: Evidence) -> Decision | None:
+        """The learning loop already knows this issue (from any channel) and what fixed it: the plan is that fix on
+        this channel, with no model call. Its actions still wait for a person's approval on the console."""
+        hit = known_issue(st, ev.past)
+        if hit is None or not {"check_pod_status", *(t for t, _ in hit[1])} <= self.tools:
+            return None
+        p, fx = hit
+        log.info("plan from a learned incident, no model", extra={"same_as": p.incident_id, "was": p.channel,
+                                                                  "fix": [f"{t}:{s}" for t, s in fx]})  # fmt: skip
+        return Decision(plan=plan_from_known_issue(st, p, fx), source="incident")
 
     async def _from_situation(self, st: IncidentState, ev: Evidence) -> Decision | None:
         """T1 is confident and an approved runbook covers what it localised: the plan comes from that runbook, with

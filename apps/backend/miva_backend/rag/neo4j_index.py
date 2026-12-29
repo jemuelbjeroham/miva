@@ -35,7 +35,7 @@ _CHUNK_FIELDS = (
 )
 _INCIDENT_FIELDS = (
     "short_description", "description", "severity", "channel", "side", "status", "owning_team", "ticket_key",
-    "rule_id", "symptoms", "systems", "root_cause", "resolution", "citations", "opened_at", "closed_at",
+    "rule_id", "symptoms", "systems", "root_cause", "resolution", "citations", "tags", "opened_at", "closed_at",
 )  # fmt: skip
 
 

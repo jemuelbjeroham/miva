@@ -23,7 +23,15 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from miva_config import settings
-from miva_contracts.knowledge import DocumentIngestRequest, IncidentRecord, IngestionRun, KnowledgeStats
+from miva_contracts.knowledge import (
+    DocumentIngestRequest,
+    ForgetOutcome,
+    IncidentRecord,
+    IngestionRun,
+    KnowledgeStats,
+    LearnedIncident,
+    LearningOutcome,
+)
 from miva_observability import Observability, get_logger
 
 from .application import IngestionApp
@@ -74,6 +82,23 @@ def create_app(make: Callable[[], IngestionApp] = IngestionApp, *, observability
         run = await ing(request).incidents.ingest(body, trigger=trig)
         keep(request, run)
         return run
+
+    @app.post("/learn/incident", dependencies=[Depends(service_token)])
+    async def learn_incident(body: IncidentRecord, request: Request) -> LearningOutcome:
+        """The backend's learning loop: a closed, reviewed incident -> known issue (linked) or new issue (learned)."""
+        out = await ing(request).learner.learn(body)
+        if out.run is not None:
+            keep(request, out.run)
+        return out
+
+    @app.get("/knowledge/incidents", dependencies=[Depends(service_token)])
+    async def learned(request: Request) -> list[LearnedIncident]:
+        return await ing(request).store.learned_incidents()
+
+    @app.delete("/knowledge/incidents/{incident_id}", dependencies=[Depends(service_token)])
+    async def forget(incident_id: str, request: Request) -> ForgetOutcome:
+        """Forget what MIVA learned from one incident (to run the learning loop again, e.g. for a demo)."""
+        return await ing(request).store.forget_incident(incident_id)
 
     @app.post("/ingest/documents", status_code=202, dependencies=[Depends(service_token)])
     async def ingest_documents(body: DocumentIngestRequest, request: Request) -> dict:

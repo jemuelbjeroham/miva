@@ -15,14 +15,22 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any, Literal
 
-from miva_contracts.knowledge import ChunkMetadata, IngestionRun, KnowledgeStats
+from miva_contracts.knowledge import (
+    ChunkMetadata,
+    ForgetOutcome,
+    IngestionRun,
+    KnowledgeStats,
+    KnownIssue,
+    LearnedIncident,
+)
 from miva_graph.client import GraphClient
 from miva_graph.knowledge import BY_NAME, CHUNK_LABEL, COLLECTIONS
 from neo4j import AsyncManagedTransaction
 
-from .store import Chunk, DocumentWrite, IncidentWrite
+from .store import Chunk, DocumentWrite, IncidentWrite, pick_known
 
 log = logging.getLogger(__name__)
 
@@ -119,7 +127,7 @@ class Neo4jKnowledgeStore:
             await tx.run(
                 "MATCH (i:Incident {id: $id})"
                 "-[x:AFFECTS|HAS_SYMPTOM|INVOLVES|OWNED_BY|TRACKED_IN|CITES|ORIGINATED_AT]->() "
-                "DELETE x",
+                "WHERE x.recurrence IS NULL DELETE x",  # the learning loop's links to later channels stay
                 id=r.incident_id,
             )
             await _create_chunks(tx, w.chunks, "(p:Incident {id: r.props.parent_id})", "CHUNK_OF")
@@ -246,6 +254,144 @@ class Neo4jKnowledgeStore:
                 "ms": _ms(t0),
             },
         )
+
+    # ------------------------------------------------------------------ the learning loop
+    async def same_issue(
+        self, systems: list[str], symptoms: list[str], rule_id: str | None, *, exclude: str
+    ) -> KnownIssue | None:
+        if not systems:
+            return None
+        rows = await self.g.read(
+            "MATCH (i:Incident) WHERE i.content_sha256 IS NOT NULL AND i.id <> $ex AND $sys IN coalesce(i.systems, []) "
+            "RETURN i.id AS id, i.short_description AS sd, i.systems AS systems, i.symptoms AS symptoms, "
+            "i.rule_id AS rule, i.ticket_key AS ticket, i.resolution AS resolution, "
+            "coalesce(i.occurrences, 1) AS occ, [(i)-[:AFFECTS]->(c:Channel) | c.id] AS channels",
+            {"ex": exclude, "sys": systems[0]},
+        )
+        cands = [
+            KnownIssue(
+                incident_id=r["id"],
+                short_description=r["sd"] or r["id"],
+                channels=sorted(set(r["channels"] or [])),
+                ticket_key=r["ticket"],
+                rule_id=r["rule"],
+                systems=list(r["systems"] or []),
+                symptoms=list(r["symptoms"] or []),
+                resolution=r["resolution"],
+                occurrences=int(r["occ"]),
+            )  # fmt: skip
+            for r in rows
+        ]
+        return pick_known(cands, systems, symptoms, rule_id)
+
+    async def link_recurrence(
+        self, known_id: str, incident_id: str, channel: str | None, ticket_key: str | None, at: datetime
+    ) -> None:
+        """The same issue again (another channel, or the same one): the learned incident now AFFECTS that channel
+        too, and the new incident is a RECURRENCE_OF it. Nothing is re-embedded."""
+
+        async def tx_fn(tx: AsyncManagedTransaction) -> None:
+            seen = await (
+                await tx.run(
+                    "MATCH (k:Incident {id: $k}) MERGE (n:Incident {id: $n}) "
+                    "WITH k, n, EXISTS { (n)-[:RECURRENCE_OF]->(k) } AS seen "
+                    "SET n.recurrence_of = $k MERGE (n)-[:RECURRENCE_OF]->(k) "
+                    "SET k.occurrences = coalesce(k.occurrences, 1) + CASE WHEN seen THEN 0 ELSE 1 END "
+                    "RETURN seen",
+                    k=known_id,
+                    n=incident_id,
+                )  # fmt: skip
+            ).single()
+            if channel:
+                await tx.run(
+                    "MATCH (k:Incident {id: $k}) MERGE (c:Channel {id: $ch}) MERGE (k)-[a:AFFECTS]->(c) "
+                    "ON CREATE SET a.recurrence = true "
+                    "SET a.incidents = CASE WHEN $n IN coalesce(a.incidents, []) THEN a.incidents "
+                    "ELSE coalesce(a.incidents, []) + $n END, a.last_seen = $at",
+                    k=known_id, ch=channel, n=incident_id, at=at,
+                )  # fmt: skip
+            if ticket_key:
+                await tx.run(
+                    "MATCH (n:Incident {id: $n}) MERGE (t:Ticket {id: $t}) MERGE (n)-[:TRACKED_IN]->(t)",
+                    n=incident_id, t=ticket_key,
+                )  # fmt: skip
+            log.info("recurrence linked", extra={"known": known_id, "incident_id": incident_id, "channel": channel,
+                                                 "again": bool(seen and seen["seen"])})  # fmt: skip
+
+        await self.g.write(tx_fn)
+
+    async def learned_incidents(self) -> list[LearnedIncident]:
+        rows = await self.g.read(
+            "MATCH (i:Incident) WHERE i.content_sha256 IS NOT NULL "
+            "RETURN i.id AS id, i.short_description AS sd, i.source AS source, i.systems AS systems, "
+            "i.ingested_at AS at, [(i)-[:AFFECTS]->(c:Channel) | c.id] AS channels, "
+            "COUNT { (i)<-[:CHUNK_OF]-() } AS chunks, [(r:Incident)-[:RECURRENCE_OF]->(i) | r.id] AS recs "
+            "ORDER BY i.id"
+        )
+        return [
+            LearnedIncident(
+                incident_id=r["id"],
+                short_description=r["sd"] or r["id"],
+                source=r["source"],
+                channels=sorted(set(r["channels"] or [])),
+                systems=list(r["systems"] or []),
+                chunks=int(r["chunks"]),
+                recurrences=sorted(r["recs"] or []),
+                ingested_at=r["at"].to_native() if hasattr(r["at"], "to_native") else r["at"],
+            )  # fmt: skip
+            for r in rows
+        ]
+
+    async def forget_incident(self, incident_id: str) -> ForgetOutcome:
+        """Remove what MIVA learned from an incident: its chunks (the vectors), work notes, knowledge relations and
+        the recurrences tied to it. The Incident node stays (the incident archive's history), unmarked as knowledge,
+        so retrieval and the learning loop no longer see it."""
+        out: dict[str, Any] = {}
+
+        async def tx_fn(tx: AsyncManagedTransaction) -> None:
+            row = await (
+                await tx.run(
+                    "MATCH (i:Incident {id: $id}) "
+                    "OPTIONAL MATCH (i)<-[:CHUNK_OF]-(k) WITH i, collect(k) AS ks "
+                    "OPTIONAL MATCH (i)<-[:NOTE_ON]-(n:WorkNote) WITH i, ks, collect(n) AS ns "
+                    "OPTIONAL MATCH (r:Incident)-[:RECURRENCE_OF]->(i) WITH i, ks, ns, collect(r) AS rs "
+                    "RETURN size(ks) AS chunks, size(ns) AS notes, [r IN rs | r.id] AS recs, "
+                    "i.content_sha256 IS NOT NULL OR i.recurrence_of IS NOT NULL AS known",
+                    id=incident_id,
+                )  # fmt: skip
+            ).single()
+            if row is None:
+                out.update(forgotten=False)
+                return
+            await tx.run("MATCH (i:Incident {id: $id})<-[:CHUNK_OF|NOTE_ON]-(k) DETACH DELETE k", id=incident_id)
+            await tx.run(
+                "MATCH (i:Incident {id: $id})"
+                "-[x:AFFECTS|HAS_SYMPTOM|INVOLVES|OWNED_BY|TRACKED_IN|CITES|ORIGINATED_AT|RECURRENCE_OF]->() DELETE x",
+                id=incident_id,
+            )
+            await tx.run(
+                "MATCH (r:Incident)-[x:RECURRENCE_OF]->(:Incident {id: $id}) DELETE x REMOVE r.recurrence_of",
+                id=incident_id,
+            )
+            await tx.run(  # it was itself a recurrence: drop it from the learned incident's channel links
+                "MATCH (:Incident)-[a:AFFECTS]->(:Channel) WHERE $id IN coalesce(a.incidents, []) "
+                "SET a.incidents = [x IN a.incidents WHERE x <> $id] "
+                "WITH a WHERE a.recurrence AND size(a.incidents) = 0 DELETE a",
+                id=incident_id,
+            )
+            await tx.run(
+                "MATCH (i:Incident {id: $id}) REMOVE i.content_sha256, i.recurrence_of, i.occurrences, i.source "
+                "SET i.forgotten_at = datetime()",
+                id=incident_id,
+            )
+            out.update(forgotten=bool(row["known"]), chunks=row["chunks"], work_notes=row["notes"],
+                       unlinked=sorted(row["recs"] or []))  # fmt: skip
+
+        await self.g.write(tx_fn)
+        res = ForgetOutcome(incident_id=incident_id, **out)
+        log.info("incident forgotten", extra={"incident_id": incident_id, "chunks": res.chunks,
+                                              "unlinked": res.unlinked, "forgotten": res.forgotten})  # fmt: skip
+        return res
 
     # ------------------------------------------------------------------ runs, stats, labels
     async def record_run(self, run: IngestionRun) -> None:

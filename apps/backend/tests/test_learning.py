@@ -277,16 +277,20 @@ class FakeKnowledge:
     def __init__(self, fail: bool = False) -> None:
         self.sent, self.fail = [], fail
 
-    async def ingest_incident(self, record):
-        from miva_contracts.knowledge import IngestionRun
+    async def learn_incident(self, record):
+        from miva_contracts.knowledge import LearningOutcome
 
         if self.fail:
             raise ConnectionError("ingestion service down")
         self.sent.append(record)
-        return IngestionRun(
-            run_id="RUN-1", pipeline="incidents", trigger="learning_loop", started_at=record.opened_at,
-            status="done", ingested=1, chunks={"incident_chunks": 2},
-        )  # fmt: skip
+        graph = [f"Incident {record.incident_id}"]
+        return LearningOutcome(
+            incident_id=record.incident_id,
+            decision="new",
+            chunks=2,
+            facts={"channel": record.channel or ""},
+            graph=graph,
+        )
 
 
 async def test_a_reviewed_close_is_sent_to_knowledge_ingestion_with_its_metadata():
@@ -308,7 +312,7 @@ async def test_a_reviewed_close_is_sent_to_knowledge_ingestion_with_its_metadata
         ("bridge", "worked: get_source_feed_health on A showed no input"),
         ("bridge", "worked: switch_source_input to B"),
     ]
-    assert "sent to knowledge ingestion (done, 2 chunks)" in [t.event for t in closed.timeline]
+    assert "learning loop: new issue, 2 chunks" in [t.event for t in closed.timeline]
 
 
 async def test_knowledge_ingestion_down_never_blocks_the_close():

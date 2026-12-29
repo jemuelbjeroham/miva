@@ -154,3 +154,68 @@ class KnowledgeStats(_Strict):
     relationships: int
     embedding_model: str
     embedding_dim: int
+
+
+# ------------------------------------------------------------------ the learning loop
+def same_issue(
+    a_systems: list[str], a_symptoms: list[str], a_rule: str | None,
+    b_systems: list[str], b_symptoms: list[str], b_rule: str | None,
+) -> bool:  # fmt: skip
+    """Two incidents are the same issue when the same kind of system failed (the system that was fixed: encoder,
+    playout, ...) and they share the detector rule or at least one symptom. The channel never counts: the same
+    fault on another channel is the same issue. Code, no model; used by the learning loop and the troubleshooting
+    agent alike."""
+    if not a_systems or not b_systems or a_systems[0] != b_systems[0]:
+        return False
+    return bool(a_rule and a_rule == b_rule) or bool(set(a_symptoms) & set(b_symptoms))
+
+
+class KnownIssue(_Strict):
+    """A learned incident the new one is the same issue as."""
+
+    incident_id: str
+    short_description: str
+    channels: list[str] = Field(default_factory=list)  # every channel it has affected so far
+    ticket_key: str | None = None
+    rule_id: str | None = None
+    systems: list[str] = Field(default_factory=list)
+    symptoms: list[str] = Field(default_factory=list)
+    resolution: str | None = None
+    occurrences: int = 1
+
+
+class LearningOutcome(_Strict):
+    """POST /learn/incident: what the learning loop did with a closed incident."""
+
+    incident_id: str
+    decision: Literal["known", "new", "updated"]  # updated: this incident was learned before (re-closed)
+    same_as: KnownIssue | None = None  # known: the learned incident it matches
+    channel_linked: str | None = None  # known: the channel added to it (AFFECTS)
+    facts: dict[str, str] = Field(default_factory=dict)  # what was extracted: channel, symptoms, system, ticket, ...
+    graph: list[str] = Field(default_factory=list)  # nodes / relations written, e.g. "Channel CH-07 (AFFECTS)"
+    chunks: int = 0  # chunks embedded and tied to the Incident node
+    run: IngestionRun | None = None
+
+
+class LearnedIncident(_Strict):
+    """GET /knowledge/incidents: one learned incident (to see, or forget, what MIVA knows)."""
+
+    incident_id: str
+    short_description: str
+    source: str | None = None
+    channels: list[str] = Field(default_factory=list)
+    systems: list[str] = Field(default_factory=list)
+    chunks: int = 0
+    recurrences: list[str] = Field(default_factory=list)  # incidents recorded as the same issue
+    ingested_at: datetime | None = None
+
+
+class ForgetOutcome(_Strict):
+    """DELETE /knowledge/incidents/{id}: the incident's knowledge removed (chunks, work notes, relations); its
+    history (the Incident node the incident archive keeps) stays."""
+
+    incident_id: str
+    forgotten: bool
+    chunks: int = 0
+    work_notes: int = 0
+    unlinked: list[str] = Field(default_factory=list)  # recurrences no longer tied to it

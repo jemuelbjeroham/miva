@@ -530,6 +530,25 @@ class ResumePlanOutcome(_Wire):
     detail: str = ""  # code-built: what happens next, or why not
 
 
+class ActionRecord(_Wire):
+    """POST /incidents/actions (MCP server, after an action a person approved for MIVA on the SRE console or the
+    bridge): put it on the incident it was for. `incident_hint` is the caller's incident id (on a bridge: the
+    bridge's incident; on a console: the seat, so the channel's open incident is used)."""
+
+    incident_hint: Annotated[str, Field(min_length=1, max_length=120)]
+    tool: Annotated[str, Field(min_length=1, max_length=80)]
+    args: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    agent: Annotated[str, Field(min_length=1, max_length=40)]
+    approved_by: Annotated[str | None, Field(max_length=200)] = None
+    ok: bool = True
+    result: Annotated[str | None, Field(max_length=300)] = None
+
+
+class ActionRecorded(_Wire):
+    incident_id: str | None  # None: no open incident on that channel (nothing recorded)
+    recorded: bool
+
+
 # ------------------------------------------------------------------ custom widgets
 class WidgetFilter(_Wire):
     severity: list[Severity] | None = None

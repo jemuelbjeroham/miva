@@ -1,6 +1,7 @@
 """Chaos scenarios: ready-made ways to break the estate for a demo, and the CLI that runs them.
 
     make chaos                      list the scenarios and what is broken right now
+    make gke-chaos S=encoder-crash CH=CH-07 [SIDE=A]   the same on GKE: any scenario, aimed at any channel / side
     make chaos-lipsync              break it (default channel); CH=CH-07 SIDE=B to aim elsewhere
     make chaos-clear                put everything back (CH=CH-04 for one channel)
 
@@ -95,6 +96,16 @@ SCENARIOS: dict[str, ChaosScenario] = {
             fix="Restart the playout pods on the channel (both sides).",
         ),
         # extras (not part of the five-step demo)
+        ChaosScenario(
+            name="source-loss",
+            title="Video source lost",
+            area="source",
+            description="The main path's source input loses its signal: side A goes to no signal at the very start "
+            "of the chain; everything downstream (playout, frame sync, audio, encoder) has nothing to carry.",
+            kind="source_feed_loss",
+            channel="CH-04",
+            fix="Restart the source on the channel (or change over to side B).",
+        ),
         ChaosScenario(
             name="encoder-crash",
             title="Encoder crash",

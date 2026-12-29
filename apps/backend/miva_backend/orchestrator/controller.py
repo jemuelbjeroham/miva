@@ -95,6 +95,8 @@ AGENT_OF = {
 # approvals, close) is "miva_system".
 SYSTEM = "miva_system"
 DISPLAY: dict[str, str] = {}  # agent -> feed name, when it differs from the code name
+LEARNING = "learning_loop"  # the feed's name for the learning loop's steps after a close
+
 STARTING = {  # what the agent is doing when it starts (the feed's "running" line)
     "alert_notifier": "alerting the SRE console",
     "caller_agent": "calling the on-call ladder",
@@ -104,6 +106,31 @@ STARTING = {  # what the agent is doing when it starts (the feed's "running" lin
     "summarizer": "drafting the incident summary",
     "scribe_agent": "drafting the knowledge change",
 }
+
+
+def trace_line(sit: Situation, chain: list[str], type_of: Callable[[str], str | None], probe: str | None) -> str:
+    """T1's walk along the signal path, for the feed (code-built from the topology and the situation):
+    "traced CH-01 side A: source ✓ → playout ✓ → frame sync ✓ → audio ✓ → encoder ✗ → probe (macroblocking):
+    fault at encoder-ch01-a". Upstream of the suspect is healthy (T1 localises to the first faulty component)."""
+    name = lambda c: (type_of(c) or c).replace("_", " ")  # noqa: E731
+    where = f"{sit.channel} side {sit.side.value}" if sit.side else (sit.channel or "?")
+    suspect = sit.suspected_component
+    marks, seen = [], False
+    for c in chain:
+        if c == suspect:
+            marks.append(f"{name(c)} ✗")
+            seen = True
+        else:
+            marks.append(name(c) if seen or suspect is None else f"{name(c)} ✓")
+    if probe:
+        sym = f" ({', '.join(s.replace('_', ' ') for s in sit.symptoms)})" if sit.symptoms else ""
+        marks.append(("probe ✗" if probe == suspect else "probe") + sym)
+    path = " → ".join(marks) or "no path in the topology"
+    if sit.status == "localised" and suspect:
+        verdict = f"fault at {suspect} (confidence {sit.confidence:.2f}{', confident' if sit.confident else ''})"
+    else:
+        verdict = f"{sit.status}: no single component to blame"
+    return f"traced {where}: {path}: {verdict}"
 
 
 def both_sides(before: Situation | None, now: Situation) -> Situation:
@@ -464,7 +491,8 @@ class IncidentController:
         try:
             sit = await self.correlator.situate(signal, incident_id)
             before = await self.store.get(incident_id)
-            sit = both_sides(before.situation if before else None, sit)
+            prev = before.situation if before else None
+            sit = both_sides(prev, sit)
             await self.store.put_section(incident_id, "situation", sit, writer="correlator")
         except Exception:  # noqa: BLE001 - T1 is an aid: the incident flow goes on without it
             log.warning("correlation failed", exc_info=True)
@@ -481,6 +509,13 @@ class IncidentController:
             f"T1 {sit.status}: {where} ({sit.fault_domain.value if sit.fault_domain else '?'}, confidence "
             f"{sit.confidence:.2f}{', confident' if sit.confident else ''})",
         )  # fmt: skip
+        topo = getattr(self.correlator, "topology", None)
+        moved = prev is None or (prev.suspected_component, prev.status) != (sit.suspected_component, sit.status)
+        if topo is not None and sit.channel and sit.side and moved:  # once per localisation, not per alarm
+            chain = topo.chain(sit.channel, sit.side.value)
+            line = trace_line(sit, chain, topo.type_of, topo.probe(sit.channel, sit.side.value))
+            await self.activity.note(incident_id, "correlator", line[:300], outcome="info",
+                                     detail="; ".join(sit.reasons)[:600] or None)  # fmt: skip
 
     async def _merge(self, incident_id: str, signal: Signal) -> bool:
         """Fold a repeat / related signal into the incident. True when it calls for a re-triage."""
@@ -642,18 +677,49 @@ class IncidentController:
         return True
 
     async def _send_to_knowledge(self, st: IncidentState) -> None:
-        """The knowledge ingestion service (graph + vector collections). Separate from the local memory above: a
-        failure here never stops the close, it is logged and shown on the timeline."""
+        """The learning loop on the graph (knowledge ingestion service): known issue -> the learned incident is
+        linked to this channel; new issue -> its facts go to the graph and its description is embedded. Each step is
+        narrated on MIVA's activity feed (agent `learning_loop`, built by code). A failure never stops the close."""
         assert self.knowledge is not None
+        iid, who = st.incident_id, LEARNING
+        rec = to_incident_record(st)
+        what = " ".join(x for x in (", ".join(rec.systems), "/".join(rec.symptoms)) if x) or "this issue"
+        await self.activity.note(iid, who, f"learning from the closed incident: has {what} been seen before?",
+                                 outcome="running")  # fmt: skip
         try:
-            run = await self.knowledge.ingest_incident(to_incident_record(st))
-            chunks = sum(run.chunks.values())
-            await self.store.add_timeline(
-                st.incident_id, "controller", f"sent to knowledge ingestion ({run.status}, {chunks} chunks)"
-            )
+            out = await self.knowledge.learn_incident(rec)
         except Exception as e:  # noqa: BLE001
             log.warning("knowledge ingestion failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
-            await self.store.add_timeline(st.incident_id, "controller", "knowledge ingestion failed (see logs)")
+            await self.store.add_timeline(iid, "controller", "knowledge ingestion failed (see logs)")
+            await self.activity.note(iid, who, "learning failed: the knowledge service did not answer",
+                                     outcome="failed", detail=type(e).__name__)  # fmt: skip
+            return
+        found = ", ".join(f"{k} {v}" for k, v in out.facts.items() if k in ("channel", "system", "symptoms", "ticket"))
+        if out.decision == "known" and out.same_as is not None:
+            k = out.same_as
+            before = [c for c in k.channels if c != rec.channel] or k.channels
+            await self.activity.note(
+                iid, who, f"same issue as {k.incident_id} on {', '.join(before) or 'another channel'}: "
+                f"{k.short_description[:90]}", outcome="info", detail=f"this time: {found}"[:600],
+            )  # fmt: skip
+            linked = f"{k.incident_id} now AFFECTS {out.channel_linked}" if out.channel_linked else (
+                f"{k.incident_id} already AFFECTS {rec.channel}")  # fmt: skip
+            await self.activity.note(
+                iid, who, f"graph updated: {linked}; {iid} RECURRENCE_OF {k.incident_id}; nothing new to embed",
+                outcome="ok", detail=f"seen {k.occurrences} times on {', '.join(k.channels)}"[:600],
+            )  # fmt: skip
+            await self.store.add_timeline(iid, "controller", f"learning loop: same issue as {k.incident_id} (linked)")
+            return
+        await self.activity.note(iid, who, f"{'new issue' if out.decision == 'new' else 'learned before'}: "
+                                 f"extracted {found or 'its details'}", outcome="info",
+                                 detail="; ".join(f"{a}: {b}" for a, b in out.facts.items())[:600])  # fmt: skip
+        await self.activity.note(iid, who, "graph updated: " + ", ".join(out.graph[:6])[:240], outcome="info",
+                                 detail="\n".join(out.graph)[:600])  # fmt: skip
+        await self.activity.note(
+            iid, who, f"learned: {out.chunks} chunks embedded and tied to {iid}; the next time this issue happens, "
+            "on any channel, MIVA plans from it", outcome="ok",
+        )  # fmt: skip
+        await self.store.add_timeline(iid, "controller", f"learning loop: {out.decision} issue, {out.chunks} chunks")
 
     async def _learn(self, st: IncidentState) -> IncidentState:
         """Closed incident -> incident knowledge (only what a person reviewed) -> archive (database)."""
@@ -753,6 +819,8 @@ class IncidentController:
             return {"awaiting_approval": "bridge waiting for approval"}.get(b.status, f"bridge {b.status}: {b.error}")
         if name == "troubleshooting_agent" and st.troubleshooting is not None:
             ts = st.troubleshooting
+            if ts.status == "ready" and ts.plan is not None and ts.plan.summary.startswith("Known issue:"):
+                return f"known issue, learned before: {ts.plan.summary[len('Known issue: ') :]}"[:300]
             if ts.status == "ready" and ts.plan is not None:
                 src = f" from {ts.plan.citations[0]}" if ts.plan.citations else ""
                 return f"created the plan: {len(ts.plan.steps)} steps{src} (confidence {ts.plan.confidence})"

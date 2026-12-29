@@ -145,3 +145,34 @@ async def test_documents_store_raw_images_tables_and_link_every_chunk(graph, tmp
     assert "lipsync" in r["symptoms"] and r["ch"] == ["CH-04"] and "INC-TEST-1" in r["incs"]
     data = (await g.read("MATCH (im:DocImage {document_id: 'TEST-DOC-1'}) RETURN im.data AS d"))[0]["d"]
     assert bytes(data)[:8] == b"\x89PNG\r\n\x1a\n"  # the raw image, as uploaded
+
+
+async def test_learning_loop_links_the_same_issue_and_forget_removes_only_the_knowledge(graph):
+    """On the graph: a recurrence adds AFFECTS to the learned incident (kept through its re-ingest) and a
+    RECURRENCE_OF; forget drops the chunks, notes and relations but keeps the Incident node (history)."""
+    from miva_ingestion.learning import Learner
+
+    g, store, cfg = graph
+    pipe = IncidentPipeline(store, HashEmbedder(DIM), cfg.knowledge)
+    learner = Learner(store, pipe)
+    mine = {"symptoms": ["test_only_symptom"], "source": "learning_loop"}  # matches nothing already in the graph
+    first = await learner.learn(record(**mine))
+    second = await learner.learn(record(incident_id="INC-TEST-2", channel="CH-07", ticket_key="T-TEST-2", **mine))
+    await pipe.ingest([record(description="Re-reviewed. " + record().description, **mine)])
+    rows = await g.read(
+        "MATCH (k:Incident {id: 'INC-TEST-1'})-[a:AFFECTS]->(c:Channel) RETURN c.id AS ch, a.incidents AS inc "
+        "ORDER BY ch"
+    )
+    rec = await g.read("MATCH (:Incident {id: 'INC-TEST-2'})-[:RECURRENCE_OF]->(k) RETURN k.id AS k")
+    learned = {x.incident_id: x for x in await store.learned_incidents()}
+    gone = await store.forget_incident("INC-TEST-1")
+    left = await g.read(
+        "MATCH (i:Incident {id: 'INC-TEST-1'}) RETURN i.content_sha256 AS h, COUNT { (i)<-[:CHUNK_OF]-() } AS k, "
+        "COUNT { (i)-[]->() } AS out, COUNT { ()-[:RECURRENCE_OF]->(i) } AS r"
+    )
+    assert first.decision == "new" and second.decision == "known" and second.channel_linked == "CH-07"
+    assert [r["ch"] for r in rows] == ["CH-04", "CH-07"], "the recurrence link survives the re-ingest"
+    assert rows[1]["inc"] == ["INC-TEST-2"] and rec == [{"k": "INC-TEST-1"}]
+    assert learned["INC-TEST-1"].recurrences == ["INC-TEST-2"]
+    assert gone.forgotten and gone.chunks > 0 and gone.unlinked == ["INC-TEST-2"]
+    assert left == [{"h": None, "k": 0, "out": 0, "r": 0}], "the node stays (history), its knowledge is gone"

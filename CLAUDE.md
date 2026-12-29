@@ -13,7 +13,9 @@ Read `docs/architecture.md` and `docs/build-plan.md` before starting a task.
   retrieval (`rag/`: past incidents + documents from Neo4j, vector top 10 → cross-encoder rerank → top 5 + work
   notes / section images and tables; access levels per caller in `policies/knowledge_access.yaml`; the
   troubleshooting agent searches documents at most twice and posts findings only when none is relevant), learning
-  loop (`learning/`: closed + reviewed incidents become knowledge), operator desk (`operator/`: voice report → incident → ticket, on-call,
+  loop (`learning/`: closed + reviewed incidents become knowledge; the ingestion service decides, in code, known
+  issue -> it AFFECTS the new channel, or new -> learned; narrated on the activity feed as `learning_loop`), action
+  log (`actions/`: an action a person approved for MIVA on the console / bridge lands on its incident), operator desk (`operator/`: voice report → incident → ticket, on-call,
   bridge), ticket desk (`tickets/`: one ticket per issue, cross-encoder duplicate check) and console chat
   conversations (`conversations/`: stored turns, compaction_agent every 20 min and on close).
   Context engine (`context/`): the live picture kept ready for the console agents; per reply it inserts only the

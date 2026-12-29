@@ -12,7 +12,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 
-from miva_contracts.knowledge import ChunkMetadata, IncidentRecord, IngestionRun, KnowledgeStats
+from miva_contracts.knowledge import (
+    ChunkMetadata,
+    ForgetOutcome,
+    IncidentRecord,
+    IngestionRun,
+    KnowledgeStats,
+    KnownIssue,
+    LearnedIncident,
+    same_issue,
+)
 
 from .tagging import Mentions
 
@@ -89,7 +98,24 @@ class KnowledgeStore(Protocol):
     async def record_run(self, run: IngestionRun) -> None: ...
     async def stats(self) -> KnowledgeStats: ...
     async def chunk_metadata(self) -> list[ChunkMetadata]: ...
+    # the learning loop
+    async def same_issue(
+        self, systems: list[str], symptoms: list[str], rule_id: str | None, *, exclude: str
+    ) -> KnownIssue | None: ...
+    async def link_recurrence(
+        self, known_id: str, incident_id: str, channel: str | None, ticket_key: str | None, at: datetime
+    ) -> None: ...
+    async def learned_incidents(self) -> list[LearnedIncident]: ...
+    async def forget_incident(self, incident_id: str) -> ForgetOutcome: ...
     async def aclose(self) -> None: ...
+
+
+def pick_known(candidates: list[KnownIssue], systems: list[str], symptoms: list[str], rule_id: str | None):
+    """The learned incident a new one is the same issue as (code, `same_issue`): most shared symptoms, then the one
+    seen most often."""
+    hits = [k for k in candidates if same_issue(systems, symptoms, rule_id, k.systems, k.symptoms, k.rule_id)]
+    hits.sort(key=lambda k: (len(set(k.symptoms) & set(symptoms)), k.occurrences), reverse=True)
+    return hits[0] if hits else None
 
 
 class MemoryKnowledgeStore:
@@ -98,6 +124,7 @@ class MemoryKnowledgeStore:
         self.incidents: dict[str, IncidentWrite] = {}
         self.documents: dict[str, DocumentWrite] = {}
         self.runs: dict[str, IngestionRun] = {}
+        self.recurrences: dict[str, dict[str, str | None]] = {}  # learned incident -> {same issue: its channel}
 
     async def ensure_schema(self) -> None:
         return None
@@ -144,6 +171,47 @@ class MemoryKnowledgeStore:
 
     async def chunk_metadata(self) -> list[ChunkMetadata]:
         return [c.meta for c in self.chunks()]
+
+    def _known(self, w: IncidentWrite) -> KnownIssue:
+        r, rec = w.record, self.recurrences.get(w.record.incident_id, {})
+        channels = sorted({*([r.channel] if r.channel else []), *(c for c in rec.values() if c)})
+        return KnownIssue(
+            incident_id=r.incident_id, short_description=r.short_description, channels=channels,
+            ticket_key=r.ticket_key, rule_id=r.rule_id, systems=list(r.systems), symptoms=list(r.symptoms),
+            resolution=r.resolution, occurrences=1 + len(rec),
+        )  # fmt: skip
+
+    async def same_issue(
+        self, systems: list[str], symptoms: list[str], rule_id: str | None, *, exclude: str
+    ) -> KnownIssue | None:
+        cands = [self._known(w) for i, w in self.incidents.items() if i != exclude]
+        return pick_known(cands, systems, symptoms, rule_id)
+
+    async def link_recurrence(
+        self, known_id: str, incident_id: str, channel: str | None, ticket_key: str | None, at: datetime
+    ) -> None:
+        self.recurrences.setdefault(known_id, {})[incident_id] = channel
+
+    async def learned_incidents(self) -> list[LearnedIncident]:
+        out = []
+        for i, w in sorted(self.incidents.items()):
+            k = self._known(w)
+            out.append(LearnedIncident(
+                incident_id=i, short_description=k.short_description, source=w.record.source, channels=k.channels,
+                systems=k.systems, chunks=len(w.chunks), recurrences=sorted(self.recurrences.get(i, {})),
+                ingested_at=w.ingested_at,
+            ))  # fmt: skip
+        return out
+
+    async def forget_incident(self, incident_id: str) -> ForgetOutcome:
+        w = self.incidents.pop(incident_id, None)
+        unlinked = sorted(self.recurrences.pop(incident_id, {}))
+        for rec in self.recurrences.values():
+            rec.pop(incident_id, None)
+        return ForgetOutcome(
+            incident_id=incident_id, forgotten=w is not None or bool(unlinked),
+            chunks=len(w.chunks) if w else 0, work_notes=len(w.record.work_notes) if w else 0, unlinked=unlinked,
+        )  # fmt: skip
 
     async def aclose(self) -> None:
         return None

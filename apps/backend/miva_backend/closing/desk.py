@@ -63,6 +63,8 @@ def fix_lines(st: IncidentState) -> list[str]:
         who = f", approved by {r.decided_by}" if r.decided_by and r.status not in ("rejected", "expired") else ""
         tool = f" ({r.tool})" if r.tool else ""
         out.append(_clip(f"step {r.n}: {r.action}{tool}: {r.status}{who}", 300))
+    for a in st.actions.items if st.actions else []:  # asked of MIVA on the console / bridge, outside the plan
+        out.append(_clip(a.line(), 300))
     return out[:12]
 
 
@@ -80,6 +82,9 @@ def build_draft(st: IncidentState, now: datetime) -> IncidentSummary:
         happened.append(f"MIVA ran {len(reads)} check{'s' if len(reads) != 1 else ''}.")
     for r in actions:
         happened.append(f"{r.action}" + (f" (approved by {r.decided_by})." if r.decided_by else "."))
+    asked = [a for a in (st.actions.items if st.actions else []) if a.ok]
+    for a in asked:
+        happened.append(f"{a.line()}.")
     mitigated = st.watch.mitigated_at if st.watch and st.watch.mitigated_at else now
     happened.append(f"{mitigated:%H:%M} UTC: {where} healthy again.")
     minutes = max(1, round((mitigated - st.opened_at).total_seconds() / 60))
@@ -92,8 +97,9 @@ def build_draft(st: IncidentState, now: datetime) -> IncidentSummary:
     root = None
     if sit and sit.status == "localised" and sit.confident and sit.suspected_component:
         root = f"{sit.suspected_component} failed" + (f" ({', '.join(sit.symptoms[:4])})" if sit.symptoms else "")
-    if actions:
-        resolution = "; ".join(r.action for r in actions)
+    done = [r.action for r in actions] + [a.line() for a in asked]
+    if done:
+        resolution = "; ".join(done)
     else:
         resolution = "The channel recovered; no action was run through MIVA."
     return IncidentSummary(
@@ -102,7 +108,7 @@ def build_draft(st: IncidentState, now: datetime) -> IncidentSummary:
         impact=_clip(impact, 500),
         root_cause=_clip(root, 600) if root else None,
         resolution=_clip(resolution, 600),
-        what_worked=[_clip(r.action, 300) for r in actions][:8],
+        what_worked=[_clip(x, 300) for x in done][:8],
         follow_ups=[],
     )
 
