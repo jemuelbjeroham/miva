@@ -257,10 +257,10 @@ gke-chaos:
 #   make gke-forget INC="INC-1005 INC-1017"    forget them, so the next one is learned from scratch (history stays;
 #                                              the seed job re-adds seeded tickets on the next deploy)
 gke-learned:
-	@kubectl exec -n miva deploy/ingestion -- /app/.venv/bin/python -m miva_ingestion learned $(if $(SYSTEM),--system $(SYSTEM))
+	@kubectl exec -i -n miva deploy/ingestion -- sh -s learned $(if $(SYSTEM),--system $(SYSTEM)) < deploy/scripts/ingestion_cli.sh
 gke-forget:
 	@test -n "$(INC)" || (echo 'usage: make gke-forget INC="INC-…"' && exit 2)
-	@kubectl exec -n miva deploy/ingestion -- /app/.venv/bin/python -m miva_ingestion forget $(INC)
+	@kubectl exec -i -n miva deploy/ingestion -- sh -s forget $(INC) < deploy/scripts/ingestion_cli.sh
 
 gke-down: _infra-vars  ## stop paying: uninstall MIVA (load balancer, disks), then terraform destroy everything
 	-helm uninstall miva -n miva --wait --timeout 10m
