@@ -21,6 +21,7 @@ agents:
       - ticket_search
       - resume_plan  # ask again for a step whose approval expired (the approval itself stays on the SRE console)
       - request_close  # put the close review on the SRE console (the SRE closes or monitors it there)
+      - request_restart  # a person asked for a restart: the next plan step, approved on the SRE console
   operator:
     description: "MIVA on the operator console's push-to-talk"
     tools: [check_logs_of_channel, create_ticket, call_oncall_sre, create_bridge, search_past_incidents, search_documents]

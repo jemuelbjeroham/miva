@@ -438,6 +438,51 @@ class IncidentController:
         log.info("plan resumed on request", extra={"incident_id": incident_id, "step": stopped.n, "by": requested_by})
         return "started", f"asking again for step {stopped.n} ({stopped.tool}): approve it on the SRE console"
 
+    async def request_restart(self, incident_id: str, system: str, *, requested_by: str) -> tuple[str, str]:
+        """A person asked MIVA to restart a system (MCP request_restart, on the bridge): it becomes the incident's next
+        plan revision and the executor runs it; the restart waits for Approve on the SRE console, and once it ran the
+        learning loop learns it as the fix. (outcome, detail): started | running | closed | unavailable | unknown."""
+        if self.executor is None or self.troubleshooting is None:
+            return "unavailable", "the executor is not running"
+        st = await self.store.get(incident_id)
+        if st is None:
+            return "unknown", f"no incident {incident_id}"
+        if st.status == IncidentStatus.CLOSED:
+            return "closed", f"{incident_id} is closed"
+        if incident_id in self._remediating:
+            return (
+                "running",
+                "MIVA is already running a plan step: approve or reject the waiting step on the SRE console",
+            )
+        self._remediating.add(incident_id)
+        troubleshooting = self.troubleshooting
+        try:
+            await troubleshooting.asked_restart(incident_id, system, requested_by)
+        except Exception:
+            self._remediating.discard(incident_id)
+            log.exception("asked-for plan not posted")
+            return "unavailable", "the plan could not be posted"
+        state = RemediationState(
+            incident_id=incident_id, start="execute", execute=True, max_replans=0, requested_by=requested_by,
+        )  # fmt: skip
+
+        async def work() -> None:
+            with bind_context(incident_id=incident_id):
+                try:
+                    await self.remediation.ainvoke(state)
+                except Exception:
+                    log.exception("asked-for restart failed")
+                finally:
+                    self._remediating.discard(incident_id)
+
+        task = asyncio.create_task(work(), name=f"restart-{incident_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        await self.store.add_timeline(incident_id, "controller", f"restart of the {system} asked for by {requested_by}")
+        log.info("restart asked for", extra={"incident_id": incident_id, "system": system, "by": requested_by})
+        ch = st.channel or "the channel"
+        return "started", f"the {system} restart on {ch} is waiting for Approve on the SRE console"
+
     async def start_execution(self, incident_id: str, *, requested_by: str) -> str:
         """A handoff asked the executor to run the incident's plan. Returns started | running | closed |
         unavailable (no executor) | unknown. Plans first when no plan is posted yet."""

@@ -567,3 +567,11 @@ async def test_incident_changes_reach_live_while_engaged_and_wait_for_the_next_w
     ], "context only: it never forces MIVA to speak"
     task.cancel()
     h.close()
+
+
+def test_request_restart_runs_only_when_a_person_asked_for_a_restart():
+    from miva_voice.conversation.wake import person_asked_for
+
+    assert person_asked_for("request_restart", ["MIVA, restart the encoder on channel zero one."])
+    assert person_asked_for("request_restart", ["Okay, start the encoder."])
+    assert not person_asked_for("request_restart", ["What is wrong with the encoder?", "Is it fixed?"])

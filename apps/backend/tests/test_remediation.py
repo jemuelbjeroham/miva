@@ -13,7 +13,8 @@ from miva_backend.classifiers.handoff import HandoffRouter, decide, rules
 from miva_backend.main import create_app
 from miva_backend.state.brief import incident_brief
 from miva_backend.state.store import SectionOwnershipError
-from miva_backend.testing import FakeCatalog, FakeGateway, FakeJev, FakeLLM, event, search_then_plan
+from miva_backend.testing import FakeCatalog, FakeGateway, FakeJev, FakeLLM, event
+from miva_backend.testing import search_then_plan as _search_then_plan
 from miva_contracts import ActionRequest, ActionResult, IncidentStatus, PendingAction, Side
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import (
@@ -30,6 +31,14 @@ from .conftest import fake_llms
 
 CHANNEL = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$"}
 SYSTEM = {"type": "string", "pattern": "^(playout|source|probe|encoder)$"}
+
+
+def search_then_plan(p, **kw):
+    """These plans restart the playout: they cite the approved runbook that covers it (MIVA's gate: an action must be
+    backed by a runbook or a learned fix for that system)."""
+    return _search_then_plan(p, query="playout pod crashed restart", cite="RB-PLAYOUT-002", **kw)
+
+
 SCHEMAS = {
     "check_pod_status": {
         "properties": {
@@ -437,3 +446,25 @@ def test_routes_report_handoff_brief_activity_and_executor_approvals(make_backen
             assert first["agent"] and first["id"].startswith("ACT-")
         h = c.post("/handoff", json={"text": "thanks", "requested_by": "s"}).json()
         assert h["status"] in ("no_route", "answered")
+
+
+async def test_a_restart_asked_on_the_bridge_becomes_the_next_plan_and_waits_for_approval(make_backend):
+    """MCP request_restart (a person on the bridge: "MIVA, restart the encoder"): the next plan revision, on the
+    incident's own channel; the executor runs it and the restart waits for Approve on the SRE console."""
+    tools = FakeCatalog(SCHEMAS, {"check_pod_status": pods_ok, "restart_pod": pending("tok-9")})
+    gw = FakeGateway(ActionResult(ok=True, tool="restart_pod", output={"restarted": True}))
+    async with make_backend(llms=llms(), executor_tools=tools, approvals=gw) as be:
+        inc = await open_sev1(be)
+        await decide_when_waiting(be, "tok-9", False)  # the first plan's own restart: not this one
+        await be.controller.drain()
+        rev = (await be.store.get(inc)).troubleshooting.revision
+        out, detail = await be.controller.request_restart(inc, "encoder", requested_by="miva:meeting")
+        decided = await decide_when_waiting(be, "tok-9", True)
+        await be.controller.drain()
+        st = await be.store.get(inc)
+        unknown, _ = await be.controller.request_restart("INC-nope", "encoder", requested_by="miva:meeting")
+    assert out == "started" and "SRE console" in detail and decided.ok
+    assert st.troubleshooting.revision == rev + 1 and st.troubleshooting.plan.steps[1].tool == "restart_pod"
+    assert st.execution.steps[1].args == {"channel": "CH-04", "system": "encoder"}
+    assert st.execution.status == "done" and st.execution.steps[1].status == "done"
+    assert unknown == "unknown"

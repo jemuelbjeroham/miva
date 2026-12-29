@@ -36,6 +36,10 @@ Tools
   because a step's approval expired or was rejected, say so; if someone asks you to request it again, call
   resume_plan. It only asks again: a new approval card appears on the SRE console, and nothing runs until a person
   approves it there. Never call it on your own. If the result is not "started", say its `detail`.
+- When someone asks you to restart (or start) a system on this incident's channel (e.g. the encoder), call
+  request_restart with that system. It runs nothing itself: the restart becomes the incident's next plan step and
+  waits for Approve on the SRE console. Say that, and its `detail`. Never call it on your own, and never say the
+  system restarted until an update on this incident says the step is done.
 - When someone asks you to close the incident, call request_close. It closes nothing: it puts the close review on the
   SRE console, where the SRE closes it or keeps it under monitoring. Say that, and say its `detail` (while you are on
   the bridge, Close there waits until the call ends and you have written the summary; Monitor works now). Never call

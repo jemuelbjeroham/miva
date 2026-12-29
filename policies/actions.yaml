@@ -60,6 +60,10 @@ tools:
   # close review on the SRE console; the SRE's Close / Monitor there is the decision (and Close waits, in code, until
   # MIVA has left the bridge and written the meeting summary).
   request_close:           { tier: read_only }
+  # ---- Restart asked on the bridge (2026-12-29): a person in the call asks MIVA to restart a system. It only posts
+  # the incident's next plan step: the restart_pod itself waits for Approve on the SRE console (tier above), and once
+  # it ran the learning loop learns it as the fix.
+  request_restart:         { tier: read_only }
 
   # ---- Remediation + handoff (2026-12-01). report_incident opens or joins an incident through Jev severity, like a
   # detector signal. handoff only routes a request to another MIVA agent: it changes nothing itself (anything the

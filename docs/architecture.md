@@ -29,6 +29,7 @@
 | UI → backend (review) | HTTP `GET /sre/summaries`, `POST /sre/summaries/{id}`, `POST /incidents/{id}/close` | `SummaryForReview`, `SummaryDecision` (reviewer = session), `CloseIncidentRequest` |
 | UI → backend (close review) | HTTP `GET /sre/close-reviews`, `POST /sre/close-reviews/{id}` | `CloseReviewItem`, `CloseDecision` (close / monitor + the edited details; who = session), `CloseOutcome` |
 | MCP server → backend (close) | HTTP `POST /incidents/{id}/close-via-miva` + service token | `MivaCloseRequest` (MCP `close_incident`, SRE console agent, approved on the console; seat filled by code) |
+| MCP server → backend (restart asked on the bridge) | HTTP `POST /incidents/{id}/execution/restart` + service token | `RestartRequest` → `RestartOutcome` (MCP `request_restart`, bridge agent only: the incident's next plan step on its own channel; the restart waits for Approve on the SRE console) |
 | MCP server → backend (close asked on the bridge) | HTTP `POST /incidents/{id}/close-review` + service token | `CloseReviewRequest` → `CloseReviewRequestOutcome` (MCP `request_close`, bridge agent only: opens the close review on the SRE console, closes nothing; who asked = the endpoint) |
 | MCP server → backend (ask again) | HTTP `POST /incidents/{id}/execution/resume` + service token | `ResumePlanRequest` → `ResumePlanOutcome` (MCP `resume_plan`, bridge + SRE console agents; who asked = the endpoint, filled by the MCP server) |
 | backend → Jev | HTTPS `POST /v1/systemone` | severity judgments (state built from a `Signal`) |
@@ -233,10 +234,16 @@ never counts.
   re-ingest), the new incident is `RECURRENCE_OF` it and `TRACKED_IN` its ticket; nothing is embedded again.
 - **New issue:** the facts go to the graph (Incident, Channel, Symptom, System, Ticket, Team, Component, work notes)
   and the description is chunked, embedded and tied to the Incident (`CHUNK_OF`).
-Each step is narrated on MIVA activity (agent `learning_loop`); a closed incident stays in the widget 10 min.
-Next time, when T1 is confident and a retrieved past incident is the same issue with a recorded fix, the
-troubleshooting agent's plan is that fix on the new channel (no model; it cites the incident; the actions still wait
-for approval). `GET /knowledge/incidents` / `make gke-learned` lists what was learned; `DELETE
+Each step is narrated on MIVA activity (agent `learning_loop`); a closed incident leaves the widget 15 s after the
+learning loop's last line (3 min after its last step when nothing was learned), so closed incidents never pile up.
+The first time, MIVA does not restart anything on its own: a plan step that restarts a system must be for the system
+T1 localised (a playout runbook is never the plan for an encoder fault) and backed by an approved runbook that covers
+that system or a learned incident whose fix it was, else findings only (code, `_gate`). A person then asks MIVA on
+the bridge ("MIVA, restart the encoder": MCP `request_restart`, bridge agent only, refused in code unless someone said
+it); it becomes the incident's next plan revision, the restart waits for Approve on the SRE console, and once it ran
+it is the fix the learning loop records. Next time, when T1 is confident and a retrieved past incident is the same
+issue with a recorded fix, the troubleshooting agent's plan is that fix on the new channel (no model; it cites the
+incident; the actions still wait for approval). `GET /knowledge/incidents` / `make gke-learned` lists what was learned; `DELETE
 /knowledge/incidents/{id}` / `make gke-forget INC=…` forgets one (chunks, notes, relations; the history stays). Every chunk, Document, image and table carries an `access_level` (front matter or a
 `<file>.meta.yaml` sidecar, else the default for its `doc_type`).
 

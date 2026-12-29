@@ -326,6 +326,24 @@ def register_tools(server: MCPServer, dispatcher: Dispatcher, agent: str, allowe
         target = incident or incident_id  # on a bridge the client sets incident_id to the bridge's incident
         return await call(t.REQUEST_CLOSE, incident_id, {"incident": target, "requested_by": f"miva:{agent}"})
 
+    @tool(
+        description="When a person in the meeting asks MIVA to restart (or start) a system on this incident's "
+        "channel, e.g. the encoder: MIVA's executor adds it as the incident's next plan step and a person approves "
+        "it on the SRE console before it runs (it does not run or approve anything itself). Systems: source, "
+        "playout, frame_sync, audio, encoder, probe, link. Returns started (waiting for approval), or why not."
+    )
+    async def request_restart(
+        incident_id: IncidentId,
+        system: Annotated[str, Field(pattern=SYSTEM_PATTERN)],
+        incident: Annotated[
+            str | None,
+            Field(pattern=r"^INC-[A-Za-z0-9-]{1,40}$", description="The incident; leave out on its own bridge."),
+        ] = None,
+    ) -> dict:
+        target = incident or incident_id  # on a bridge the client sets incident_id to the bridge's incident
+        args = {"incident": target, "system": system, "requested_by": f"miva:{agent}"}
+        return await call(t.REQUEST_RESTART, incident_id, args)
+
     # ------------------------------------------------------------------------------- estate + agents (SRE)
     @tool(
         description="Status of the estate's components (simulated pods): per channel, system and side, with any "

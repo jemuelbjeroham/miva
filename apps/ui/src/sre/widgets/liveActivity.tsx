@@ -22,20 +22,33 @@ const WORKING: ReadonlySet<ActivityItem["outcome"]> = new Set(["running"]);
 const EXECUTOR = "executor_agent";
 const STALE_MS = 30 * 60_000; // an incident the snapshot doesn't list: hidden once its last step is this old
 
-/** A closed incident stays this long after its last step, so the learning loop's steps (after the close) are seen. */
-export const CLOSED_LINGER_MS = 10 * 60_000;
+const LEARNING = "learning_loop";
 
-/** Only active incidents: closed ones go (the snapshot says so) once their last step is CLOSED_LINGER_MS old (the
- * learning loop narrates after the close); one the snapshot doesn't list yet stays while it is fresh (just opened),
- * so a new incident never flickers out. Console requests (no incident) always stay. */
+/** A closed incident stays this long after the learning loop finished (its last line is seen), then goes. */
+export const LEARNED_LINGER_MS = 15_000;
+/** A closed incident the learning loop never ran for (nothing reviewed to learn) goes this long after its last step. */
+export const CLOSED_LINGER_MS = 3 * 60_000;
+
+/** The learning loop's last word on this incident (ok: learned or linked; failed), if it finished. */
+function learnedAt(g: IncidentActivity): number | null {
+  const last = g.items.find((i) => i.agent === LEARNING); // newest first
+  return last && (last.outcome === "ok" || last.outcome === "failed") ? Date.parse(last.ts) : null;
+}
+
+/** Only active incidents. A closed one (the snapshot says so) goes LEARNED_LINGER_MS after the learning loop finished
+ * (it narrates after the close), or CLOSED_LINGER_MS after its last step when it never ran; one the snapshot doesn't
+ * list yet stays while it is fresh (just opened), so a new incident never flickers out. Console requests (no
+ * incident) always stay. */
 export function activeGroups(groups: IncidentActivity[], incidents: IncidentRow[] | undefined, now: number): IncidentActivity[] {
   if (!incidents) return groups;
   const status = new Map(incidents.map((i) => [i.id, i.status]));
   return groups.filter((g) => {
     if (!g.incident_id) return true;
     const s = status.get(g.incident_id);
-    if (s) return s !== "closed" || now - Date.parse(g.last) < CLOSED_LINGER_MS;
-    return now - Date.parse(g.last) < STALE_MS;
+    if (!s) return now - Date.parse(g.last) < STALE_MS;
+    if (s !== "closed") return true;
+    const learned = learnedAt(g);
+    return learned !== null ? now - learned < LEARNED_LINGER_MS : now - Date.parse(g.last) < CLOSED_LINGER_MS;
   });
 }
 

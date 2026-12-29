@@ -530,6 +530,22 @@ class ResumePlanOutcome(_Wire):
     detail: str = ""  # code-built: what happens next, or why not
 
 
+class RestartRequest(_Wire):
+    """POST /incidents/{incident_id}/execution/restart (MCP `request_restart`: MIVA on the bridge, when a person asks
+    her to restart a system). The backend posts it as the incident's next plan revision, on the incident's own
+    channel; the restart waits for a person's Approve on the SRE console like any plan step. `requested_by` is the
+    calling agent's endpoint, filled by the MCP server, never by a model."""
+
+    system: Literal["source", "playout", "frame_sync", "audio", "encoder", "probe", "link"]
+    requested_by: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class RestartOutcome(_Wire):
+    incident_id: str
+    outcome: Literal["started", "running", "closed", "unavailable", "unknown"]
+    detail: str = ""  # code-built: what happens next, or why not
+
+
 class ActionRecord(_Wire):
     """POST /incidents/actions (MCP server, after an action a person approved for MIVA on the SRE console or the
     bridge): put it on the incident it was for. `incident_hint` is the caller's incident id (on a bridge: the

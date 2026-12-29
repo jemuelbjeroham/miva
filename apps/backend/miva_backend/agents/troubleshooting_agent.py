@@ -17,6 +17,10 @@
 - Known issue (no model): T1 is confident and a past incident the learning loop recorded is the same issue (same
   system + rule or symptom, any channel; `miva_contracts.knowledge.same_issue`) with a recorded fix: the plan is that
   fix on THIS channel, citing the past incident. Tried first; its actions still wait for approval.
+- Actions are backed, checked in code (`_gate`): a step that changes the estate (restart_pod) on a system must be
+  for the system T1 localised (a playout runbook never restarts the playout for an encoder fault), and backed by an
+  approved runbook that covers that system or a learned incident whose fix it was. Otherwise findings only: MIVA has
+  not learned that fix yet, and a person asks for it (the bridge's `request_restart` -> `asked_restart`).
 - No model: one search by code with the incident's issue; a low-confidence plan from the best runbook's numbered
   steps, else findings from the evidence.
 - Advisory only: it never calls a tool that changes anything. Writes only the `troubleshooting` section.
@@ -61,6 +65,9 @@ from .meeting_manager import incident_facts
 
 log = get_logger(__name__)
 NAME = "troubleshooting_agent"
+ACTION_TOOLS = frozenset({"restart_pod"})  # steps that change the estate: backed by a runbook or a learned fix
+POD_TOOLS = frozenset({"check_pod_status", "restart_pod"})  # steps aimed at one system's pods (a runbook's own system)
+SYSTEMS = ("source", "playout", "frame_sync", "audio", "encoder", "probe", "link")  # miva_contracts.estate.System
 
 
 def _log_line(e) -> str:
@@ -252,6 +259,68 @@ def known_issue(
         if fx and same_issue([sit.component_type], sit.symptoms, rule, p.systems, p.symptoms, p.rule_id):
             return p, fx
     return None
+
+
+def step_systems(text: str) -> set[str]:
+    """The estate systems a step's words name ("frame sync" or "frame_sync")."""
+    t = text.lower().replace("frame sync", "frame_sync")
+    return {x for x in SYSTEMS if re.search(rf"\b{x}\b", t)}
+
+
+def wrong_system(plan: TroubleshootingPlan, component: str | None, tools: frozenset[str] = ACTION_TOOLS) -> list[str]:
+    """Steps (with one of `tools`) aimed at another system than the one T1 localised (e.g. a playout runbook's
+    restart for an encoder fault). Empty when T1 named no component."""
+    if not component:
+        return []
+    return [
+        f"{s.tool} {'/'.join(sorted(sy))}"
+        for s in plan.steps
+        if s.tool in tools and (sy := step_systems(s.action)) and component not in sy
+    ]
+
+
+def unbacked_actions(
+    plan: TroubleshootingPlan, searches: list[DocumentSearchResult], past: list[RetrievedIncident]
+) -> list[str]:
+    """Action steps nothing MIVA learned or was given backs: a cited learned incident whose recorded fix was this
+    tool on this system, or a cited approved runbook that covers the system. Code only."""
+    cited = set(plan.citations)
+    runbooks = [d for s in searches for d in s.hits if d.document_id in cited and d.doc_type == "runbook"]
+    fixes = {f for p in past if p.incident_id in cited for f in learned_fixes(p)}
+    out = []
+    for s in plan.steps:
+        if s.tool not in ACTION_TOOLS:
+            continue
+        for system in sorted(step_systems(s.action)) or ["(no system named)"]:
+            covered = any(system in f"{d.title} {' '.join(h.text for h in d.hits)}".lower() for d in runbooks)
+            if (s.tool, system) not in fixes and not covered:
+                out.append(f"{s.tool} {system}")
+    return out
+
+
+def plan_from_request(st: IncidentState, system: str, by: str) -> TroubleshootingPlan:
+    """A person asked MIVA to restart a system (on the bridge): a plan of that, on this incident's channel, built by
+    code. The restart still waits for Approve on the SRE console; once it ran, the learning loop learns it as the
+    fix."""
+    ch = st.channel or "the channel"
+    who = by.split(":", 1)[-1] or "a person"
+    steps = [
+        TroubleshootStep(n=1, action=f"Check the {system} pods on {ch} (check_pod_status)", tool="check_pod_status",
+                         why=f"See the {system} state before acting"),
+        TroubleshootStep(n=2, action=f"Restart the {system} on {ch} (restart_pod)", tool="restart_pod",
+                         why=f"Asked for by a person ({who})", expected=f"{ch} output clean again"),
+        TroubleshootStep(n=3, action=f"Confirm {ch} is clean on the multiviewer", tool=None,
+                         why="A person confirms the picture and sound"),
+    ]  # fmt: skip
+    return TroubleshootingPlan(
+        summary=f"Asked for on {ch}: restart the {system}. MIVA has no learned fix for this issue yet; once it "
+        "works, the learning loop records it.",
+        hypotheses=[Hypothesis(cause=f"{system} fault on {ch}", likelihood="medium",
+                               evidence=[_clip(x, 300) for x in (st.situation.reasons[:4] if st.situation else [])])],
+        steps=steps,
+        citations=[],
+        confidence="medium",
+    )  # fmt: skip
 
 
 def plan_from_known_issue(st: IncidentState, p: RetrievedIncident, fx: list[tuple[str, str]]) -> TroubleshootingPlan:
@@ -505,6 +574,10 @@ class TroubleshootingAgent:
                          sit.fault_domain else '?'}, confidence {sit.confidence:.2f}); steps from approved runbook "
                         f"{d.document_id} ({d.title}).",
             )  # fmt: skip
+            if plan is not None and (off := wrong_system(plan, sit.component_type, POD_TOOLS)):
+                log.info("runbook skipped: its actions are for another system",
+                         extra={"runbook": d.document_id, "suspect": sit.component_type, "steps": off})  # fmt: skip
+                continue
             if plan is not None:
                 log.info("plan from T1 + runbook, no model", extra={"runbook": d.document_id,
                                                                      "suspect": sit.suspected_component})  # fmt: skip
@@ -524,16 +597,25 @@ class TroubleshootingAgent:
         docs = {x.document_id for s in d.searches if s.sufficient for x in s.hits}
         grounded = bool(set(d.plan.citations) & (docs | {p.incident_id for p in ev.past}))
         confident = bool(sit and sit.confident) or d.plan.confidence == "high"
-        if grounded and confident:
+        localised = sit.component_type if sit and sit.status == "localised" else None
+        off, unbacked = wrong_system(d.plan, localised), unbacked_actions(d.plan, d.searches, ev.past)
+        if grounded and confident and not off and not unbacked:
             return d
         why, missing = [], []
+        if off:
+            why.append(f"its actions are for another system than the {localised} T1 localised ({', '.join(off)})")
+        if unbacked:
+            why.append(f"MIVA has not learned {', '.join(unbacked)} for this issue yet (no approved runbook or "
+                       "learned incident backs it): ask MIVA for it if you decide to")  # fmt: skip
+            missing.append(f"an approved runbook or a learned fix for {', '.join(unbacked)}")
         if not grounded:
             why.append("no approved runbook or similar past incident supports a plan")
             missing.append("an approved runbook or past incident resolution for this fault")
         if not confident:
             t1 = f"T1 {sit.status}, confidence {sit.confidence:.2f}" if sit else "no T1 localisation"
             why.append(f"not confident enough to act ({t1}; plan confidence {d.plan.confidence})")
-        log.warning("plan held back: findings only", extra={"grounded": grounded, "confident": confident})
+        log.warning("plan held back: findings only", extra={"grounded": grounded, "confident": confident,
+                                                             "wrong_system": off, "unbacked": unbacked})  # fmt: skip
         d.findings = findings_from_plan(
             d.plan,
             d.searches,
@@ -580,6 +662,18 @@ class TroubleshootingAgent:
                    "searches": len(d.searches), "revision": revision},
         )  # fmt: skip
         return section
+
+    async def asked_restart(self, incident_id: str, system: str, by: str) -> TroubleshootingSection:
+        """A person asked for a restart: the next plan revision is that (code-built, no model, no gate: the person
+        decided; the restart itself still waits for Approve on the SRE console)."""
+        st = await self.store.get(incident_id)
+        if st is None:
+            raise ValueError(f"unknown incident {incident_id}")
+        prev = st.troubleshooting
+        revision = prev.revision + 1 if prev is not None else 0
+        log.info("plan asked for by a person", extra={"system": system, "by": by, "revision": revision})
+        d = Decision(plan=plan_from_request(st, system, by), source="asked")
+        return await self._post(incident_id, d, Evidence(), revision=revision, reason=f"asked: restart the {system}")
 
     async def replan(self, incident_id: str) -> TroubleshootingSection:
         """The executor handed back: write the next revision of the plan (fresh evidence + what already ran)."""

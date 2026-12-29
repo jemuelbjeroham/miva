@@ -217,6 +217,36 @@ async def test_request_close_is_the_bridge_agents_alone_and_only_opens_the_revie
     assert desk.requests == [("INC-1a2b3c4d", "miva:meeting")]
 
 
+class FakeRestartDesk:
+    def __init__(self):
+        self.requests = []
+
+    async def request_restart(self, incident_id, req):
+        from miva_contracts.console import RestartOutcome
+
+        self.requests.append((incident_id, req.system, req.requested_by))
+        return RestartOutcome(incident_id=incident_id, outcome="started", detail="waiting for Approve")
+
+
+async def test_request_restart_is_the_bridge_agents_and_only_posts_the_plan_step():
+    """A person on the bridge asks MIVA to restart the encoder: the backend posts it as the next plan step (whose
+    restart_pod waits for Approve on the SRE console). No approval card for the request itself; who asked comes from
+    the endpoint; only an estate system is accepted."""
+    desk = FakeRestartDesk()
+    adapters = MivaAdapters(tickets=SimulatedTicketing(), pager=SimulatedPager(), desk=desk)  # type: ignore[arg-type]
+    app = create_app(Settings(_env_file=None, mcp_internal_token="itok"), observability=False, adapters=adapters)
+    for agent in ("operator", "sre", "backend"):
+        async with Client(app.state.mcp_servers[agent]) as c:
+            assert t.REQUEST_RESTART not in {x.name for x in (await c.list_tools()).tools}, agent
+    async with Client(app.state.mcp_servers["meeting"]) as c:
+        tool = next(x for x in (await c.list_tools()).tools if x.name == t.REQUEST_RESTART)
+        assert "requested_by" not in tool.input_schema["properties"], "the model never names who asked"
+        out = await c.call_tool(t.REQUEST_RESTART, {"incident_id": "INC-1a2b3c4d", "system": "encoder"})
+        bad = await c.call_tool(t.REQUEST_RESTART, {"incident_id": "INC-1a2b3c4d", "system": "rm -rf"})
+    assert not out.is_error and bad.is_error
+    assert desk.requests == [("INC-1a2b3c4d", "encoder", "miva:meeting")]
+
+
 class FakeActionDesk:
     def __init__(self):
         self.records = []

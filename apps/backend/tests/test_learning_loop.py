@@ -5,15 +5,24 @@ learned record names what was fixed -> the same issue on another channel -> the 
 
 from miva_backend.actions.log import ActionLog
 from miva_backend.agents.executor_agent import fill_args
-from miva_backend.agents.troubleshooting_agent import known_issue, plan_from_known_issue
+from miva_backend.agents.troubleshooting_agent import (
+    POD_TOOLS,
+    known_issue,
+    plan_from_known_issue,
+    plan_from_request,
+    plan_from_runbook,
+    step_systems,
+    unbacked_actions,
+    wrong_system,
+)
 from miva_backend.closing.desk import build_draft, fix_lines
 from miva_backend.learning.records import fixes, issue_systems, to_incident_record
 from miva_backend.orchestrator.controller import trace_line
 from miva_backend.state.store import MemoryStateStore
 from miva_contracts import FaultDomain, IncidentStatus, Side
 from miva_contracts.console import ActionRecord
-from miva_contracts.incident import ClosureSection, Situation
-from miva_contracts.retrieval import RetrievedIncident
+from miva_contracts.incident import ClosureSection, Hypothesis, Situation, TroubleshootingPlan, TroubleshootStep
+from miva_contracts.retrieval import DocumentSearchResult, RetrievedDocument, RetrievedIncident, SearchStats
 
 from .test_agents import incident
 
@@ -90,3 +99,52 @@ async def test_the_same_issue_on_another_channel_gets_last_times_fix_on_this_cha
     assert fill_args(check, CHECK, st)[0] == {"channel": "CH-04", "system": "encoder"}
     unsure = st.model_copy(update={"situation": encoder_situation().model_copy(update={"confident": False})})
     assert known_issue(unsure, [learned]) is None, "T1 not confident: the model and the gate decide"
+
+
+PLAYOUT_RUNBOOK = """1. Check the playout pods on the channel: which side is down (check_pod_status).
+2. Read the playout and router logs (query_logs).
+3. Restart the crashed playout pod on the lost side (restart_pod, medium risk, needs approval).
+4. Confirm the probes are clean on both sides."""
+
+
+def test_a_runbook_for_another_system_never_plans_an_encoder_fault():
+    """GKE rehearsal 2026-12-29: an encoder crash got the playout-crash runbook, and MIVA restarted the playout."""
+    plan = plan_from_runbook("RB-PLAYOUT-002", "Playout pod crashed", PLAYOUT_RUNBOOK, {"check_pod_status",
+                             "restart_pod"}, summary="s", confidence="high", cause="c", evidence=[])  # fmt: skip
+    assert wrong_system(plan, "encoder", POD_TOOLS) == ["check_pod_status playout", "restart_pod playout"]
+    assert wrong_system(plan, "playout", POD_TOOLS) == [], "a playout fault still gets its runbook"
+    assert step_systems("Restart the frame sync on CH-04") == {"frame_sync"}
+
+
+def test_a_new_issue_gets_no_restart_until_miva_has_learned_it():
+    """Run 1 of the demo: nothing MIVA learned or was given backs restarting the encoder, so no plan step does it
+    (findings only, a person asks); run 2: the learned incident backs it."""
+    restart = TroubleshootStep(n=2, action="Restart the encoder pod on CH-04 (restart_pod)", tool="restart_pod",
+                               why="vendor notes say a restart clears it")  # fmt: skip
+    model_plan = TroubleshootingPlan(summary="s", hypotheses=[Hypothesis(cause="encoder hung", likelihood="high")],
+                                     steps=[restart], citations=["DOC-ENCODER-NOTES"],
+                                     confidence="high")  # fmt: skip
+    notes = DocumentSearchResult(
+        query="encoder", hits=[RetrievedDocument(document_id="DOC-ENCODER-NOTES", title="Encoder field notes",
+                                                 doc_type="vendor_manual", score=0.9)],
+        sufficient=True, stats=SearchStats(candidates=1, reranker="lexical", min_score=0.3, best_score=0.9),
+    )  # fmt: skip
+    assert unbacked_actions(model_plan, [notes], []) == ["restart_pod encoder"]
+    learned = RetrievedIncident(incident_id="INC-0001aaaa", score=0.8, short_description="CH-01 encoder crash",
+                                tags=["fix:restart_pod:encoder"])  # fmt: skip
+    cites = model_plan.model_copy(update={"citations": ["INC-0001aaaa"]})
+    assert unbacked_actions(cites, [], [learned]) == [], "the learned fix backs it"
+    other = learned.model_copy(update={"tags": ["fix:restart_pod:playout"]})
+    assert unbacked_actions(cites, [], [other]) == ["restart_pod encoder"], "a fix for another system does not"
+
+
+async def test_a_restart_a_person_asks_for_is_the_next_plan_on_this_channel():
+    store = MemoryStateStore()
+    iid = await incident(store, rule="component_reports_fault", domain=FaultDomain.PLAYOUT)
+    await store.put_section(iid, "situation", encoder_situation(), writer="correlator")
+    st = await store.get(iid)
+    plan = plan_from_request(st, "encoder", "miva:meeting")
+    [check, restart, confirm] = plan.steps
+    assert (check.tool, restart.tool, confirm.tool) == ("check_pod_status", "restart_pod", None)
+    assert fill_args(restart, RESTART, st) == ({"channel": "CH-04", "system": "encoder"}, [])
+    assert plan.citations == [] and "no learned fix" in plan.summary

@@ -49,7 +49,9 @@ END_CALL = re.compile(
     r"|\bhang up\b|\bleave the (call|meeting)\b",
     re.IGNORECASE,
 )
-GUARDED_TOOLS = {"meet_end": END_CALL}
+# A restart is approved on the SRE console anyway; this only stops Live asking for one nobody in the call asked for.
+RESTART = re.compile(r"\b(re-?start|start|reboot|bounce|power[- ]cycle|cycle)\b", re.IGNORECASE)
+GUARDED_TOOLS = {"meet_end": END_CALL, "request_restart": RESTART}
 
 
 def person_asked_for(tool: str, said: list[str]) -> bool:

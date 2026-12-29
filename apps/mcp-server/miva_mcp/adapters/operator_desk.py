@@ -15,6 +15,8 @@ from miva_contracts.console import (
     CloseReviewRequest,
     CloseReviewRequestOutcome,
     MivaCloseRequest,
+    RestartOutcome,
+    RestartRequest,
     ResumePlanOutcome,
     ResumePlanRequest,
 )
@@ -94,6 +96,10 @@ class BackendOperatorDesk:
     async def resume_plan(self, incident_id: str, req: ResumePlanRequest) -> ResumePlanOutcome:
         path = f"/incidents/{quote(incident_id, safe='')}/execution/resume"
         return ResumePlanOutcome.model_validate(await self._call("POST", path, json=req.model_dump(mode="json")))
+
+    async def request_restart(self, incident_id: str, req: RestartRequest) -> RestartOutcome:
+        path = f"/incidents/{quote(incident_id, safe='')}/execution/restart"
+        return RestartOutcome.model_validate(await self._call("POST", path, json=req.model_dump(mode="json")))
 
     async def request_close(self, incident_id: str, req: CloseReviewRequest) -> CloseReviewRequestOutcome:
         path = f"/incidents/{quote(incident_id, safe='')}/close-review"

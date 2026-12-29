@@ -97,7 +97,7 @@ describe("LiveActivity: active incidents and earlier steps", () => {
     const items = [
       item({ incident_id: "INC-open", agent: "troubleshooting_agent", summary: "created the plan: 6 steps from RB-PLAYOUT-002 (confidence high)" }),
       item({ incident_id: "INC-done", agent: "miva_system", summary: "incident closed by sre", ts: new Date(NOW - 11 * 60_000).toISOString() }),
-      item({ incident_id: "INC-learning", agent: "learning_loop", summary: "new issue: extracted channel CH-01 side A, system encoder" }),
+      item({ incident_id: "INC-learning", agent: "learning_loop", summary: "new issue: extracted channel CH-01 side A, system encoder", outcome: "info" }),
       item({ incident_id: "INC-new", agent: "miva_system", summary: "opened the incident on CH-11 (channel_off_air)" }),
       item({ incident_id: "INC-old", agent: "miva_system", summary: "old", ts: new Date(NOW - 3 * 3600_000).toISOString() }),
     ];
@@ -110,6 +110,22 @@ describe("LiveActivity: active incidents and earlier steps", () => {
     expect(screen.queryByRole("region", { name: "INC-old" })).toBeNull();
     expect(within(screen.getByRole("region", { name: "INC-open" })).getByText("troubleshooting_agent")).toBeTruthy();
     expect(screen.getByText(/3 active incidents/)).toBeTruthy();
+  });
+
+  it("drops a closed incident shortly after its learning loop finished, so incidents do not pile up", () => {
+    const at = (ms: number) => new Date(NOW - ms).toISOString();
+    const items = [
+      item({ incident_id: "INC-learned", agent: "learning_loop", summary: "learned: 2 chunks embedded", outcome: "ok", ts: at(20_000) }),
+      item({ incident_id: "INC-linked", agent: "learning_loop", summary: "graph updated: INC-1 now AFFECTS CH-07", outcome: "ok", ts: at(5_000) }),
+      item({ incident_id: "INC-learning", agent: "learning_loop", summary: "learning from the closed incident", outcome: "running", ts: at(60_000) }),
+      item({ incident_id: "INC-unlearned", agent: "miva_system", summary: "incident closed by sre", ts: at(4 * 60_000) }),
+    ];
+    const incidents = ["INC-learned", "INC-linked", "INC-learning", "INC-unlearned"].map((id) => row(id, "closed"));
+    render(<LiveActivity items={items} link="live" decide={vi.fn()} history={vi.fn()} now={NOW} incidents={incidents} />);
+    expect(screen.queryByRole("region", { name: "INC-learned" })).toBeNull(); // learned 20 s ago: gone
+    expect(screen.getByRole("region", { name: "INC-linked" })).toBeTruthy(); // its last line is still on screen
+    expect(screen.getByRole("region", { name: "INC-learning" })).toBeTruthy(); // the loop is still running
+    expect(screen.queryByRole("region", { name: "INC-unlearned" })).toBeNull(); // closed, nothing to learn, 4 min ago
   });
 
   it("opens every step of the incident on 'earlier steps', then folds back", async () => {

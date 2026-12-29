@@ -30,6 +30,8 @@ Endpoints
 - POST /incidents/actions               <- MCP server: an action a person approved for MIVA -> on its incident
 - POST /incidents/{id}/close-review     <- MCP request_close (MIVA on the bridge): the close review card on the console
 - POST /incidents/{id}/execution/resume <- MCP resume_plan: ask again for the step whose approval expired / was rejected
+- POST /incidents/{id}/execution/restart <- MCP request_restart: a person on the bridge asked for a restart (next plan
+  revision; the restart waits for Approve on the SRE console)
 - WS   /events                          -> ConsoleEvent / AlertEvent frames (consoles, voice agent)
 
 Operator desk (MCP operator tools and the voice agent's console session; bearer MEET_BOT_TOKEN when set):
@@ -142,6 +144,8 @@ from miva_contracts.console import (
     PhoneEventFeed,
     PhoneEventFrame,
     PhoneOwnerDecision,
+    RestartOutcome,
+    RestartRequest,
     ResumePlanOutcome,
     ResumePlanRequest,
     SourceDetail,
@@ -614,6 +618,16 @@ def create_app(make_backend: Callable[[], BackendApp] = BackendApp, *, observabi
         )
         log.info("resume plan", extra={"incident_id": incident_id, "outcome": outcome, "by": body.requested_by})
         return ResumePlanOutcome(incident_id=incident_id, outcome=outcome, detail=detail)  # type: ignore[arg-type]
+
+    @app.post("/incidents/{incident_id}/execution/restart", dependencies=[Depends(service_token)])
+    async def request_restart(incident_id: str, body: RestartRequest, request: Request) -> RestartOutcome:
+        """MCP `request_restart`: a person on the bridge asked MIVA to restart a system. It becomes the incident's next
+        plan revision; the restart waits for a person's Approve on the SRE console (checked in the MCP server)."""
+        outcome, detail = await be(request).controller.request_restart(
+            incident_id, body.system, requested_by=body.requested_by
+        )
+        log.info("restart requested", extra={"incident_id": incident_id, "outcome": outcome, "by": body.requested_by})
+        return RestartOutcome(incident_id=incident_id, outcome=outcome, detail=detail)  # type: ignore[arg-type]
 
     @app.get("/sre/triage")
     async def triage_notices(request: Request, limit: int = Query(50, ge=1, le=200)) -> list[TriageNotice]:

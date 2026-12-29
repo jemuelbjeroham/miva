@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from miva_contracts import CreateMeetingRequest
 from miva_contracts.caller import PhoneCallRequest
-from miva_contracts.console import CloseReviewRequest, MivaCloseRequest, ResumePlanRequest
+from miva_contracts.console import CloseReviewRequest, MivaCloseRequest, RestartRequest, ResumePlanRequest
 from miva_contracts.handoff import HandoffRequest
 from miva_contracts.incident import IncidentReport
 from miva_contracts.operator import BridgeRequest, OnCallPageRequest, OperatorReport
@@ -58,6 +58,7 @@ SEARCH_PAST_INCIDENTS = "search_past_incidents"
 SEARCH_DOCUMENTS = "search_documents"
 CLOSE_INCIDENT = "close_incident"
 RESUME_PLAN = "resume_plan"
+REQUEST_RESTART = "request_restart"
 REQUEST_CLOSE = "request_close"
 
 
@@ -153,6 +154,10 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         req = ResumePlanRequest(requested_by=requested_by)
         return (await _need(a.desk, "the operator desk").resume_plan(incident, req)).model_dump(mode="json")
 
+    async def request_restart(incident: str, system: str, requested_by: str) -> dict:
+        req = RestartRequest(system=system, requested_by=requested_by)  # type: ignore[arg-type]
+        return (await _need(a.desk, "the operator desk").request_restart(incident, req)).model_dump(mode="json")
+
     async def request_close(incident: str, requested_by: str) -> dict:
         req = CloseReviewRequest(requested_by=requested_by)
         return (await _need(a.desk, "the operator desk").request_close(incident, req)).model_dump(mode="json")
@@ -210,6 +215,7 @@ def bind_miva_tools(registry: ToolRegistry, a: MivaAdapters) -> None:
         SEARCH_DOCUMENTS: search_documents,
         CLOSE_INCIDENT: close_incident,
         RESUME_PLAN: resume_plan,
+        REQUEST_RESTART: request_restart,
         REQUEST_CLOSE: request_close,
     }.items():
         registry.register(name, fn)
