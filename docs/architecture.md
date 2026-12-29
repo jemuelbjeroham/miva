@@ -75,6 +75,10 @@ Meet bot (Playwright + Chrome; in-page audio bridge on the Mac, PulseAudio on th
 streaming transcription, diarization from Meet's active-speaker highlight + per-track audio (never voiceprints),
 keyframe capture (pHash + colour + text-change, settle, rate limit). Gemini Live is connected **only** after
 "MIVA, …", with context assembled on the fly (recent transcript + latest 3 redacted keyframes, 250 ms budget).
+The transcriber gives exactly one final per speech segment, in order, even when the next segment starts before the
+last one's final is back. On the bridge, Live's speech goes to a playback queue of its own, so its events (tool
+calls, `interrupted`, turn complete) are handled as they arrive; an interruption or a person speaking over MIVA
+drops the queued rest of that turn.
 
 Console push-to-talk (`miva_voice/console/`): the operator or SRE presses talk; Gemini Live opens on the first
 speech with that console's prompt and its agent's tools, plus a brief of what is on screen (fenced alarms) and

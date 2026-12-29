@@ -156,6 +156,55 @@ async def test_gemini_stream_emits_one_final_with_full_text():
     assert got[-1].text == "MIVA, what is the status of channel two?"
 
 
+async def test_gemini_stream_keeps_each_final_when_the_next_segment_starts_before_it_arrives():
+    """Bridge 2026-12-29: "MIVA, you're there?" then "MIVA" 3 s later. The second segment began before the first's
+    final came back; the second's final was then sent as an interim, so every final after it arrived one segment late
+    and MIVA woke only when someone spoke again."""
+    from google.genai import types
+    from miva_voice.transcription.gemini_live import _GeminiStream
+
+    def sc(**kw):
+        return types.LiveServerMessage(server_content=types.LiveServerContent(**kw))
+
+    started = asyncio.Event()
+
+    class Session:
+        async def send_realtime_input(self, **kw):
+            pass
+
+        async def receive(self):
+            await started.wait()  # both segments are open before any result comes back
+            for m in (
+                sc(input_transcription=types.Transcription(text="MIVA, you're there?")),
+                sc(generation_complete=True),
+                sc(turn_complete=True),
+                sc(generation_complete=True),  # a segment with nothing recognised
+                sc(turn_complete=True),
+                sc(interim_input_transcription=types.Transcription(text="MIVA")),
+                sc(input_transcription=types.Transcription(text="MIVA.")),
+                sc(generation_complete=True),
+                sc(turn_complete=True),
+            ):
+                yield m
+            await asyncio.sleep(3600)
+
+    class CM:
+        async def __aexit__(self, *a):
+            pass
+
+    stream = _GeminiStream(CM(), Session(), 16_000)
+    for _ in range(3):
+        await stream.begin_segment()
+    started.set()
+    got = []
+    async for r in stream.results():
+        got.append((r.text, r.is_final))
+        if sum(f for _, f in got) == 3:
+            break
+    await stream.close()
+    assert got == [("MIVA, you're there?", True), ("", True), ("MIVA", False), ("MIVA.", True)]
+
+
 def test_join_handles_case_changes_between_cumulative_interims():
     from miva_voice.transcript.pipeline import _join
 

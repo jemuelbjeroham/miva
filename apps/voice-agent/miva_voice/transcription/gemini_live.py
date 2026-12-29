@@ -47,12 +47,22 @@ class _GeminiStream:
     def __init__(self, cm: contextlib.AbstractAsyncContextManager, session, rate: int) -> None:
         self._cm, self._s, self._mime = cm, session, f"audio/pcm;rate={rate}"
         self._q: asyncio.Queue[TranscriptResult | None] = asyncio.Queue()
-        self._final_sent = True  # no segment open yet
+        # Segments still waiting for their final. A count, not a flag: the next segment often begins before the
+        # last one's final arrives (people keep talking), and a flag then lost that next final -> every final
+        # after it came one segment late (MIVA woke only when someone spoke again; seen live 2026-12-29).
+        self._pending = 0
+        self._turn_final = False  # the server's current turn (one per segment, in order) has had its final
+        self._turn_ended = False  # generation_complete seen; its turn_complete must not end the next turn
         self._reader = asyncio.create_task(self._read(), name="transcriber-reader")
 
     async def begin_segment(self) -> None:
-        self._final_sent = False
+        self._pending += 1
         await self._s.send_realtime_input(activity_start=types.ActivityStart())
+
+    def _final(self, text: str) -> TranscriptResult:
+        self._pending -= 1
+        self._turn_final = True
+        return TranscriptResult(text, True)
 
     async def send(self, pcm: bytes) -> None:
         await self._s.send_realtime_input(audio=types.Blob(data=pcm, mime_type=self._mime))
@@ -71,15 +81,20 @@ class _GeminiStream:
                         await self._q.put(TranscriptResult(sc.interim_input_transcription.text, False))
                     # Observed (gemini-3.5-transcribe-live): cumulative interim_input_transcription while audio
                     # flows, then after activity_end one input_transcription with the full text (no `finished`
-                    # flag), then generation_complete. Emit exactly one final per segment.
+                    # flag), then generation_complete, then turn_complete. Exactly one final per segment, in order.
                     it = sc.input_transcription
                     if it and it.text:
-                        done = it.finished is not False and not self._final_sent
-                        self._final_sent |= done
-                        await self._q.put(TranscriptResult(it.text, done))
-                    if (sc.generation_complete or sc.turn_complete) and not self._final_sent:
-                        self._final_sent = True
-                        await self._q.put(TranscriptResult("", True))
+                        final = it.finished is not False and not self._turn_final and self._pending > 0
+                        await self._q.put(self._final(it.text) if final else TranscriptResult(it.text, False))
+                    # The turn ends at generation_complete (or turn_complete if that is all that comes): a segment
+                    # with nothing recognised still ends, and the next text belongs to the next segment.
+                    ends = sc.generation_complete or (sc.turn_complete and not self._turn_ended)
+                    if ends:
+                        if not self._turn_final and self._pending > 0:
+                            await self._q.put(self._final(""))
+                        self._turn_final, self._turn_ended = False, True
+                    if sc.turn_complete:
+                        self._turn_ended = False
         except asyncio.CancelledError:
             raise
         except Exception:

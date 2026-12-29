@@ -38,6 +38,8 @@ WORDS = ["miva", "meeva", "mee va", "neva"]
         ("okay, meeva: status", "status"),
         ("MIVA?", "?"),
         ("Mee va, read the logs", "read the logs"),
+        ("Hello MIVA, are you there?", "are you there?"),
+        ("I'm MIVA, you're there?", "you're there?"),  # "Hi MIVA" as the transcriber heard it (2026-12-29)
     ],
 )
 def test_wake_word_at_start(text, query):
@@ -355,6 +357,77 @@ async def test_live_interrupted_event_flushes(bus, clock, tmp_path):
     await h.responder.sessions[0].interrupt()
     await h.settle()
     assert h.out.flushes == 1
+    h.close()
+
+
+class RealTimeAudioOut(FakeAudioOut):
+    """Plays at real time like the meeting's audio sink: Live sends a turn far faster than this."""
+
+    async def play(self, pcm: bytes, sample_rate: int) -> None:
+        await asyncio.sleep(0.05)
+        self.played.append(pcm)
+
+
+OLD, NEW = b"\x01\x00" * 800, b"\x02\x00" * 800
+
+
+async def test_an_interruption_drops_the_queued_answer_instead_of_playing_it_first(bus, clock, tmp_path):
+    """Bridge 2026-12-29: events were read at playback speed, so Live's 'interrupted' only landed after the old answer
+    had played in full, then the new answer said it again (heard as MIVA repeating herself)."""
+    from miva_voice.conversation.responder import ResponderEvent
+
+    h = Harness(bus, clock, tmp_path, reply=[])
+    h.out = h.ctl.out = RealTimeAudioOut()
+    h.audio(0.5)
+    h.say("MIVA, can we close the incident?")
+    await h.settle()
+    s = h.responder.sessions[0]
+    await s.push(*[ResponderEvent("audio", pcm=OLD)] * 40, ResponderEvent("turn_complete"))  # 2 s of speech
+    await h.settle(0.12)
+    assert h.ctl._speaking and h.state.state == ConvState.ENGAGED
+    await s.push(ResponderEvent("interrupted"), ResponderEvent("audio", pcm=NEW), ResponderEvent("turn_complete"))
+    await h.settle(0.3)
+    assert h.out.played.count(OLD) < 10, "the rest of the old answer was dropped, not played"
+    assert h.out.played[-1] == NEW and h.out.flushes >= 1
+    h.close()
+
+
+async def test_a_tool_call_runs_while_the_answer_before_it_still_plays(bus, clock, tmp_path):
+    from miva_voice.conversation.responder import ResponderEvent
+
+    h = Harness(bus, clock, tmp_path, reply=[])
+    h.out = h.ctl.out = RealTimeAudioOut()
+    box = FakeToolbox({"request_close": {"ok": True, "status": "done"}})
+    h.ctl.toolbox = box
+    h.audio(0.5)
+    h.say("MIVA, close the incident")
+    await h.settle()
+    s = h.responder.sessions[0]
+    call = ToolCall("call-1", "request_close", {})
+    await s.push(*[ResponderEvent("audio", pcm=OLD)] * 40, ResponderEvent("tool_call", calls=(call,)))
+    await h.settle(0.15)
+    assert box.calls == [call] and len(h.out.played) < 10, "the tool ran at once, not after 2 s of playback"
+    h.close()
+
+
+async def test_a_person_speaking_over_miva_drops_the_rest_of_her_turn(bus, clock, tmp_path):
+    from miva_voice.conversation.responder import ResponderEvent
+
+    h = Harness(bus, clock, tmp_path, reply=[])
+    h.out = h.ctl.out = RealTimeAudioOut()
+    h.audio(0.5)
+    h.say("MIVA, explain the incident")
+    await h.settle()
+    s = h.responder.sessions[0]
+    await s.push(*[ResponderEvent("audio", pcm=OLD)] * 20)  # Live still sending this turn
+    await h.settle(0.12)
+    h.say("hang on", final=False, seg="SEG-2", who="Tom Okafor")
+    await h.settle()
+    played = len(h.out.played)
+    await s.push(*[ResponderEvent("audio", pcm=OLD)] * 5, ResponderEvent("turn_complete"))  # the rest of that turn
+    await s.push(ResponderEvent("audio", pcm=NEW), ResponderEvent("turn_complete"))  # her next turn plays
+    await h.settle(0.3)
+    assert h.out.played[played:] == [NEW] and not h.ctl._speaking
     h.close()
 
 

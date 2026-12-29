@@ -13,6 +13,11 @@ Incident  : on an incident's bridge, each change to its live brief while ENGAGED
 Screen    : each keyframe saved WHILE engaged (a share started or changed after the wake word) is sent to Live
             too, redacted like the wake-time ones, so MIVA sees the screen as it is now, not as it was at wake.
 ENGAGED  : stream audio; play responses; any human speech while MIVA talks -> flush playback.
+Playback : Live sends speech faster than it plays. Its audio goes to a playback queue (its own task), so Live's
+           events (tool calls, interrupted, turn complete) are read the moment they arrive: reading them at playback
+           speed made every answer queue behind the last, minutes late by the end of a call, and an interruption
+           only arrived after the old answer had been played in full (heard as MIVA repeating herself, 2026-12-29).
+           A cut-off (interrupted, or a person speaking over her) drops what is queued and the rest of that turn.
            What MIVA says (Live's output transcription) is handed to `on_reply` once per turn, so the meeting
            transcript holds both sides. MIVA's own lines never wake, stop or interrupt it.
 Tools    : Live may call tools (served by the MCP server via `Toolbox`). Calls run in the background so audio
@@ -89,7 +94,11 @@ class ConversationController:
         self._reply: list[str] = []  # output transcription of the current MIVA turn
         self._reply_start: datetime | None = None
         self.session: ResponderSession | None = None
-        self._speaking = False
+        self._speaking = False  # a turn is being spoken or still queued for playback
+        self._turn_open = False  # Live is still sending the current turn
+        self._muted = False  # the current turn was cut off: drop the rest of its audio
+        self._playq: asyncio.Queue[bytes] = asyncio.Queue()
+        self._player: asyncio.Task | None = None
         self._pump: asyncio.Task | None = None
         self._said: list[str] = []  # what people said since the wake (final transcripts + Live's input transcript)
         self._live_heard: list[str] = []  # Live's input transcription of the current turn
@@ -155,8 +164,7 @@ class ConversationController:
             elif self._speaking and p.text and p.segment_id not in self._old_segments:
                 # a person started speaking while MIVA talks -> MIVA stops. Late interims of speech that began
                 # before her reply (the transcriber lags seconds) must not cut her off.
-                await self.out.flush()
-                self._speaking = False
+                await self._cut_off()
 
     async def run_utterances(self) -> None:
         async for ev in self.utterances:
@@ -175,12 +183,14 @@ class ConversationController:
                 self.state.activity()
                 self._said.append(u.text)
                 if self._speaking and self._reply_start is not None and u.ts >= self._reply_start:
-                    await self.out.flush()  # a human spoke over MIVA: stop talking
+                    await self._cut_off()  # a human spoke over MIVA: stop talking
 
     async def run_timer(self, every_s: float = 0.25) -> None:
         while True:
             await self.clock.sleep(every_s)
             before = self.state.state
+            if not self._playq.empty():
+                self.state.activity()  # never close Live while her answer is still being played
             self.state.tick()
             if before != ConvState.LISTENING and self.state.state == ConvState.LISTENING:
                 await self._close_live("engaged window expired")
@@ -208,6 +218,7 @@ class ConversationController:
                 return
             self.live_connects += 1
             self.session = session
+            self._player = asyncio.create_task(self._play_loop(), name="live-playback")
             await session.send_context(ctx)
             # Only the wake utterance itself: the final transcript can land seconds after it ended, and speech
             # after it in the same blob made Live answer, cut itself off and answer again. Later speech is in the
@@ -256,18 +267,44 @@ class ConversationController:
                     },
                 )
             if ev.kind == "audio":
-                self._speaking = True
-                await self.out.play(ev.pcm, self.output_rate)
+                self._turn_open = True
+                if not self._muted:
+                    self._speaking = True
+                    self._playq.put_nowait(ev.pcm)
             elif ev.kind == "transcript":
                 self._reply.append(ev.text)
             elif ev.kind == "interrupted":
-                self._speaking = False
-                await self.out.flush()
+                await self._cut_off()
+                self._turn_open = self._muted = False
                 self._record_reply(interrupted=True)
             elif ev.kind == "turn_complete":
-                self._speaking = False
+                self._turn_open = self._muted = False
                 self.state.activity()
                 self._record_reply(interrupted=False)
+                self._maybe_done_speaking()
+
+    async def _play_loop(self) -> None:
+        """Plays queued speech at its own pace (the audio sink blocks at real time)."""
+        while True:
+            pcm = await self._playq.get()
+            try:
+                await self.out.play(pcm, self.output_rate)
+            except Exception:  # noqa: BLE001 - a cut-off may kill the player mid-write; the next turn restarts it
+                log.debug("playback write failed", exc_info=True)
+            self._maybe_done_speaking()
+
+    def _maybe_done_speaking(self) -> None:
+        if self._speaking and self._playq.empty() and not self._turn_open:
+            self._speaking = False
+            self.state.activity()  # the engaged window counts from when she stopped talking, not when Live sent it
+
+    async def _cut_off(self) -> None:
+        """Stop talking now: drop the queued speech and the rest of this turn (a new turn plays again)."""
+        while not self._playq.empty():
+            self._playq.get_nowait()
+        self._muted = self._turn_open
+        self._speaking = False
+        await self.out.flush()
 
     async def _call_tool(self, call: ToolCall) -> dict:
         said = [*self._said, "".join(self._live_heard)]
@@ -302,7 +339,7 @@ class ConversationController:
             self.on_reply(text, start, self.clock.now(), interrupted)
 
     async def stop(self, reason: str) -> None:
-        await self.out.flush()
+        await self._cut_off()
         self.state.stop()
         await self._close_live(reason)
         if self.on_stop:
@@ -315,6 +352,14 @@ class ConversationController:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._pump
             self._pump = None
+        if self._player:
+            self._player.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._player
+            self._player = None
+        while not self._playq.empty():
+            self._playq.get_nowait()
+        self._turn_open = self._muted = False
         self._record_reply(interrupted=True)  # closed mid-turn: keep what MIVA said so far
         if session:
             await session.close()

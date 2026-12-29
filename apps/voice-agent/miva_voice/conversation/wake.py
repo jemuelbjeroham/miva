@@ -1,4 +1,5 @@
-"""Wake-word check in code (no model). "MIVA" must START a sentence of the utterance (optionally after hey/ok/okay):
+"""Wake-word check in code (no model). "MIVA" must START a sentence of the utterance (optionally after hey/hi/hello/
+ok/okay, or "I'm": the transcriber hears "Hi MIVA" as "I'm MIVA"):
 the first one, or one after . ! ? (a final may hold "the restart's done. MIVA, what's next?"), so "we asked miva
 yesterday" or a sentence on a shared screen never wakes it. Waking grants no approval rights."""
 
@@ -7,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-_PREFIX = r"(?:(?:hey|hi|ok|okay|so|um|uh)[\s,]+)?"
+_PREFIX = r"(?:(?:hey|hi|hello|ok|okay|so|um|uh|i'm|im)[\s,]+)?"
 
 
 @dataclass(frozen=True, slots=True)
