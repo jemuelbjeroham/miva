@@ -78,7 +78,3 @@ make infra-test                         # offline check, no GCP account needed
 See `docs/architecture.md`, `docs/build-plan.md` and `CLAUDE.md`.
 
 > Broadcast systems are **simulated** behind adapter interfaces. No employer systems, data or code are used.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
